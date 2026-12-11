@@ -1,0 +1,148 @@
+# std.stream
+
+Status: STDSTREAM-1 to STDSTREAM-15. Rules marked **agreed** restate the
+[module table](modules.md) (STD-33) and its operations table (STD-34), owner,
+2026-12-11; the rest are **proposed**. No export is declared yet (STD-36). Examples are not executed.
+
+`std.stream` is the contract page of the module (STD-16). The
+[library shape](library.md) says what a module is.
+
+## What the module covers
+
+Streams over time: what a stream has published so far, and when a value is
+passed on, from one stream or several. Each operation keeps state or
+controls activation, so each is a temporal function or operator.
+
+| Category | Covers | Example functions |
+| --- | --- | --- |
+| Aggregate of a stream's ticks | A result built from the values published so far, or from the ticks themselves | `running_sum`; a count of ticks; running statistics: a mean, a least, a greatest |
+| History of one stream | A value an earlier tick published, or whether a tick repeats the one before | A lag, dropping repeats |
+| Timing of one stream | A value passed on at another time | A delay |
+| Activation | Which tick passes a value on | `sample`, a gate |
+| Several streams | One result from the ticks of more than one stream | A merge, a fallback |
+
+Only `running_sum` and `sample` are contracts here (STD-34). The other
+examples show what belongs in the module; they declare nothing and decide
+for none whether it is core's or the library's (STD-33, STD-8).
+
+## Rules
+
+- **STDSTREAM-1.** Agreed (STD-33). An operation belongs to `std.stream` when
+  it is about the ticks, time or history of one stream or of several: what
+  they have published, or which tick passes a value on. A merge and a
+  fallback are of several.
+- **STDSTREAM-2.** Proposed. A `const fn` that a stream reaches by lifting is
+  preferred where possible (STD-37, STD-19, FN-6). An operation that controls
+  no activation, keeps no state between invocations and needs no `start` or
+  `stop` is a candidate for one, in the module of its subject. Both
+  contracts here are temporal: `running_sum` keeps state, and `sample`
+  controls activation.
+- **STDSTREAM-3.** Proposed. `std.stream` adds no tolerance, rounding or
+  fallback to a call (STD-21). `running_sum` and `sample` declare no failure
+  code: a failure is the language's or core's.
+
+### running_sum
+
+```hgl
+fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
+```
+
+- **STDSTREAM-4.** Agreed (STD-34). `running_sum` is a function: one body
+  serves every `T` that has `add_(T, T) -> T` (STD-17). It is HGL over core's
+  `state` and `+`.
+- **STDSTREAM-5.** Agreed (STD-34). It gives the sum of the values `value`
+  has published, and writes at each tick of `value`.
+- **STDSTREAM-6.** Proposed. The first value `value` publishes is the
+  sum: the only requirement on `T` is `add_(T, T) -> T`, and the first
+  publication seeds the sum. Before that tick `running_sum` has written nothing and its
+  result is not valid. Each later write is `add_(prior_sum, current_value)`,
+  in that order.
+- **STDSTREAM-7.** Proposed. Every tick of `value` is a write, one that
+  leaves the sum equal included (`running_sum` of `0` after `5` writes `5`).
+  A tick is whole: `value` is an `atomic<T>`, so a collection, a tuple or a
+  struct is added as one value, and a published null of an `atomic<W?>` is
+  that value (TYPE-16).
+- **STDSTREAM-8.** Proposed. The sum is `add_`'s and nothing else's:
+  `running_sum` adds no guard against overflow, NaN or a null, and a failure
+  of `add_` fails the node (STD-21).
+
+Illustration, not executed:
+
+```hgl
+assert eval running_sum(change: [5, 3, _, 0, -2]) == [5, 8, _, 8, 6]
+```
+
+`_` is a cycle where `change` does not tick and nothing is written. The
+fourth value leaves the sum at 8 and is still a write.
+
+### sample
+
+```hgl
+operator sample<T>(trigger: signal, value: T) -> T
+```
+
+- **STDSTREAM-9.** Agreed (STD-34). `sample` is an operator: its candidates
+  are by kind, and differ by what a whole read needs (STD-17, STD-34). It is HGL over core's
+  `modified`, `valid` and `all_valid`.
+- **STDSTREAM-10.** Agreed (STD-34). It gives the value `value` holds, read
+  whole, and writes at each tick of `trigger` at which `value` is read
+  whole. A tick of `value` alone writes nothing.
+- **STDSTREAM-11.** Proposed. A value is read whole where it is admitted
+  (TIME-1). `sample` has a candidate for each kind below and for no other:
+
+  | Candidate takes | `value` is read where it is |
+  | --- | --- |
+  | A scalar or an enum | `valid` |
+  | An unsized list, `list<V>` | `valid` |
+  | A set | `valid` |
+  | A dictionary | `valid` |
+  | A struct | `all_valid` |
+  | A fixed list, `list<V, N>` | `all_valid` |
+
+  Where it is not admitted at a tick of `trigger`, `sample` writes nothing at
+  it. A type of no kind above has no candidate until one is added, and a call
+  that gives one rejects: a tuple, a window (TYPE-11) and a nullable
+  value among them.
+- **STDSTREAM-12.** Proposed. `trigger` is a `signal`: only that it ticks is
+  used, never what it carries. `value` is held whole, and `sample` has no
+  candidate for `T?` or `result<T, error>` yet: a nullable value cannot be
+  sampled until one is added (STD-17).
+- **STDSTREAM-13.** Proposed. Admitted, a value is read as the language reads
+  it, and `sample` adds no guard (STD-21). A `list<V>` with a position that
+  holds no value reads NaN there for an `f64`. For an element type with no
+  such value, `list<i64>` for one, the read fails the node
+  (`value.unset_read`, TIME-1), and nothing is written at that trigger.
+- **STDSTREAM-14.** Proposed. Whether a write is a tick is the language's and
+  core's (TIME-7, END-5). `sample` adds nothing to it: where the value it
+  writes is one that is no tick, a set that holds the members it wrote
+  before, an empty list or dictionary given to a valid empty one, the
+  trigger's tick leaves it silent.
+- **STDSTREAM-15.** Proposed. `sample` writes at a tick of `trigger` where
+  `value` is read whole (STDSTREAM-10), whether or not `value` ticks in that
+  cycle: a tick of `value` in the same cycle gives the value it then holds.
+  A tick of `value` alone writes nothing, and the values `value` takes
+  between two ticks of `trigger` are not written.
+
+Illustration, not executed. `trigger` and `value` over seven cycles; `-` is
+no tick:
+
+| Cycle | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `trigger` | tick | - | tick | - | tick | tick | tick |
+| `value` (`f64`) | - | 1.5 | - | 2.5 | - | - | 3.5 |
+| `sample(trigger, value)` | - | - | 1.5 | - | 2.5 | 2.5 | 3.5 |
+
+Cycle 1: `value` is not `valid`, so nothing. Cycles 2 and 4: `value` alone
+ticks, so nothing. Cycle 6: the trigger ticks again over a value that has
+not, and writes the value held. Cycle 7: both tick, and `sample` writes
+the new value.
+
+For a struct `Quote { bid: f64, ask: f64 }`, `sample` writes at a trigger
+only once every field has a value (`all_valid`): with `bid` set and `ask`
+not, it is silent.
+
+## Core boundary
+
+`std.stream` is HGL over `state`, `+`, `modified`, `valid` and `all_valid`
+and needs no native (STD-2). It requires core's exports as their contracts
+state them.
