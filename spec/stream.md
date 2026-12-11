@@ -130,8 +130,8 @@ no tick:
 
 Cycle 1: `value` is not `valid`, so nothing. Cycles 2 and 4: `value` alone
 ticks, so nothing. Cycle 6: the trigger ticks again over a value that has
-not, and writes the value held. Cycle 7: both tick, and  writes the
-new value.
+not, and writes the value held. Cycle 7: both tick, and `sample` writes
+the new value.
 
 For a struct `Quote { bid: f64, ask: f64 }`, `sample` writes at a trigger
 only once every field has a value (`all_valid`): with `bid` set and `ask`
