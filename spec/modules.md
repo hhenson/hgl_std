@@ -17,23 +17,62 @@ Status: proposed, STD-32 to STD-34. No module is declared yet. The
 
 ## First operations
 
-| Module | Declaration | Gives | Ticks | Written over |
+| Module | Declaration | Gives | Writes | Written over |
 | --- | --- | --- | --- | --- |
-| `std.stream` | `fn running_sum<T>(value: T) -> T requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
-| `std.stream` | `fn sample<T>(trigger: signal, value: T) -> T` | The value `value` holds | At each tick of `trigger`, once `value` is valid | `modified`, `valid` |
-| `std.collection` | `fn keyed<K, V>(key: K, value: V) -> dict<K, V>` | A dictionary that holds, under each key `key` has held, the last value published with it | At each tick of `value`, as a change to that one entry | `delta_value`, a dictionary's delta |
-| `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's or a set's members, or of a dictionary's values; of none, zero. First for `i64` and `f64` | As a connection, when its collection changes | `reduce`, `add_` |
-| `std.source` | `fn paced<T>(const values: list<delta<T>>, const period: duration = 1s) -> T` | Each of `values` in turn, and then nothing | The first one `period` after the start, the rest `period` apart | `yield` |
+| `std.stream` | `fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
+| `std.stream` | `operator sample<T>(trigger: signal, value: T) -> T` | The value `value` holds, read whole | At each tick of `trigger` at which `value` is read whole. A tick of `value` alone writes nothing | `modified`, `valid`, `all_valid` |
+| `std.collection` | `fn keyed<K, V>(key: K, value: atomic<V>) -> dict<K, atomic<V>>` | A dictionary that holds, under each key, the last value written under it. It removes no entry | At each tick of `value` while `key` is valid: the entry under the key `key` then holds. A tick of `key` alone writes nothing, and a value that ticks while `key` is not valid is dropped | `delta_value`, a dictionary's delta |
+| `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's members or of a dictionary's values; of none, zero | As the paragraph below has it | `reduce`, `add_` |
+| `std.source` | `fn paced<T>(const values: list<delta<T>>, const period: duration) -> T` | Each of `values` in turn, and then nothing | The first one `period` after the start, the rest `period` apart | `yield` |
 | `std.source` | `fn every(const period: duration) -> datetime` | Its evaluation time | Each `period`, the first one `period` after the start | `yield`, `clock` |
+
+A write is a `return` of that value in its cycle. Whether a write is a tick
+is the language's and core's (TIME-7, END-5), and the library adds nothing
+to it. A set given the members it holds, an empty list or dictionary given
+to a valid empty one, and a delta that names no change where the result is
+valid are no tick: `sample` of an unchanged set is silent, and so is an
+entry of `paced` that changes nothing. A value is read whole where it is
+`valid`, and a struct, a tuple or a fixed list where it is `all_valid`
+(TIME-1).
 
 Rule families (STD-16): `STREAM` for `std.stream`, `COLLECT` for
 `std.collection`, `SRC` for `std.source`.
 
-`running_sum`, `sample`, `keyed`, `paced` and `every` are functions: one
-body serves every type. `sum` is an operator: its candidates differ by
-collection, and a program adds one for a type of its own (STD-17). `sum` of
-ordinary values is a value candidate; of a connection, a temporal candidate
-over core's `reduce`, which holds what the value candidate gives (STD-19).
+`running_sum`, `keyed`, `paced` and `every` are functions: one body serves
+every type (STD-17). `running_sum` and `keyed` take a value held whole, an
+`atomic<T>`, which a scalar is: what is written is then the value and its
+delta alike, whatever `key` does between two ticks, and a collection or a
+struct is given as an `atomic`.
+
+`sample` is an operator: its candidates differ by what a whole read needs.
+One takes a struct and one a fixed list, each read where it is
+`all_valid`; one takes every other type, read where it is `valid`. A tuple
+has none yet, and a call that gives one rejects. A window is not sampled:
+its result takes arrivals alone (TYPE-11).
+
+`sum` is an operator: its candidates differ by collection, and a program
+adds one for a type of its own. Its first candidates take a `list<V>`, a
+`list<V, N>` and a `dict<K, V>`, for V an `i64` or an `f64`. A set has
+none yet, and no set holds an `f64` (TYPE-1).
+
+- Of ordinary values it is a value candidate: every member is added, a
+  list's in its order.
+- Of a connection it is a temporal candidate, which a call selects before
+  a lift (GEN-5): core's tree `reduce` of `add_` from zero. It ticks as
+  that `reduce` does.
+- The two differ in what follows, which the contract of `sum` states
+  (STD-19). The temporal candidate adds the members that are valid: a
+  position of a list that holds no value adds nothing, where the value
+  candidate given that list whole reads NaN for an `f64` and fails for an
+  `i64` (RED-2, TIME-1). Over `f64` its grouping is the implementation's
+  (RED-3, RED-7), so its last digits may differ from the value candidate's
+  and between implementations. A caller that needs one grouping of a list
+  writes core's ordered `reduce`.
+
+`paced` and `every` require a period above zero:
+`expect period > 0s raises "std.source.period"` (FN-20, STD-21). Their
+timing rests on SOURCE-2 and SOURCE-3, whose timing sentences are proposed
+in the language.
 
 ## Later subjects
 

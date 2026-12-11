@@ -1,6 +1,7 @@
 # First example: a desk
 
-Status: proposed, STD-35 and STD-36. It is the practical example the
+Status: proposed, STD-35 and STD-36, but for the prerequisite STD-36
+cites, which is the owner's ruling. It is the practical example the
 [first modules](modules.md) are declared for.
 
 A desk nets its fills into positions by instrument, values each position at
@@ -13,9 +14,10 @@ no real-time adaptor (STD-10).
   is kept in `examples/desk/` as a program that names the library as a
   build does, and its tests run with the library's (STD-31).
 - **STD-36.** Proposed: Its six operations are the library's first exports
-  (STD-33). Each is declared once an implementation runs it and its tests
-  (STD-31): `sum` so waits for core's `reduce` over a collection that
-  changes.
+  (STD-33), declared together. None is declared before an implementation
+  runs core's `map` and `reduce` over a collection that changes: owner
+  ruling, 2026-11-27, recorded in
+  [#1](https://github.com/hhenson/hgl_std/issues/1).
 
 ## The program
 
@@ -51,14 +53,16 @@ export fn exposures(fill: atomic<Fill>, prices: dict<str, f64>) -> dict<str, f64
 export fn total_exposure(fill: atomic<Fill>, prices: dict<str, f64>) -> f64 =>
     sum(exposures(fill, prices))
 
-/** The desk's exposure over replayed fills and prices, reported each `report`. */
+/** The desk's exposure over fills and prices replayed `feed` apart, reported each `report`. */
 export fn desk(
     const fills: list<Fill>, const prices: list<delta<dict<str, f64>>>,
-    const report: duration = 2s,
+    const feed: duration = 1s, const report: duration = 2s,
 ) -> f64 =>
     sample(
         every(report),
-        total_exposure(paced<atomic<Fill>>(fills), paced<dict<str, f64>>(prices)),
+        total_exposure(
+            paced<atomic<Fill>>(fills, feed), paced<dict<str, f64>>(prices, feed),
+        ),
     )
 
 test a_position_nets_its_fills {
@@ -106,8 +110,9 @@ eval desk(
 | `total_exposure` | `sum`: the values of a dictionary that changes | `reduce` and `add_` beneath it (RED-3, RED-4, RED-7) |
 | `desk` | `paced`: the two feeds. `every` and `sample`: the report | The run's time |
 
-The program writes what is of its subject, `Fill` and `exposure` (STD-9),
-and imports the rest by name (STD-13). `running_sum<i64>` writes its generic
+The program writes what is of its subject, `Fill`, `exposure` and the
+periods of its feeds and its report (STD-9), and imports the rest by name
+(STD-13). `keyed` and `running_sum` take each quantity whole, an `i64`. `running_sum<i64>` writes its generic
 argument: it is given to `map` as a function, and resolving one given bare
 there is a proposed rule of core (MAP-2). In the second test the price of
 `MSFT` arrives a cycle after its fill: the total is silent in between, and

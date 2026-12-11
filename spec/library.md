@@ -14,28 +14,31 @@ Rule IDs of the language and of core are theirs:
 
 ```mermaid
 flowchart TB
-    P[Program] -->|use std.name| S[hgl_std: HGL only]
-    P -->|prelude| C[hgl_core: module core, every native declaration]
+    P[Program] -->|use std.name| S[hgl_std: HGL over core by default]
+    P -->|prelude| C[hgl_core: module core, the native declarations]
     S -->|prelude| C
     C --> I[Implementation: compiler, engine, native providers]
 ```
 
 - **STD-7.** Proposed: An operation is the library's where a program could
   have written it: it is HGL over core's exports, no syntax form binds it,
-  and no run wires it. Core holds every other operation, and what core
-  exports stays core's.
+  and no run wires it. Core holds every other operation, an exception the
+  owner agrees aside (STD-2, STD-23). What core exports stays core's.
 - **STD-8.** Proposed: An operation that needs a native is not written here
   another way. The library proposes it in core's tracker and offers it once
-  core declares it. No HGL approximation stands in for what a platform
+  core declares it, or once the owner agrees it as an exception (STD-23).
+  No HGL approximation stands in for what a platform
   computes: a square root, a logarithm, a text search.
 - **STD-9.** Proposed: The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
 - **STD-10.** The first inventory has no real-time adaptor: no feed, socket
   or queue. Those wait for core's contract for outside events.
-- **STD-11.** Proposed: An implementation that conforms to core runs the
-  library unchanged. The library has no provider part and no source for one
-  target. An implementation may compile a declaration any way that keeps
+- **STD-11.** Proposed: A module that requires no native runs unchanged on
+  an implementation that conforms to core: it has no provider part and no
+  source for one target. A module with an agreed exception runs where a
+  provider supplies the natives its contract lists (STD-23), and nowhere
+  else. An implementation may compile a declaration any way that keeps
   every observation (RUN-5).
 
 ## Modules and imports
@@ -70,10 +73,11 @@ flowchart TB
   is a value function or a value candidate, and its use on connections is
   its lift (FN-6). A temporal body is written for what is of the stream
   itself: its ticks, its time, what it keeps. A temporal candidate beside a
-  value candidate holds, after each cycle it ticks in, what the value
-  candidate gives for its inputs then. An operation over a stream's history
-  takes a name of its own: `sum` is of a collection's members and
-  `running_sum` of a stream's values.
+  value candidate is the same operation, and no lift. Its contract states
+  what it needs valid, which members of a collection it takes, and each
+  result that is not the value candidate's for the values its inputs hold.
+  An operation over a stream's history takes a name of its own: `sum` is of
+  a collection's members and `running_sum` of a stream's values.
 - **STD-20.** Proposed: Names are whole words in `snake_case`, with no
   trailing underscore: that form is for the identities core binds to
   syntax. An option is a configuration parameter with a default (FN-18),
@@ -90,7 +94,7 @@ flowchart TB
 
 ## Natives
 
-The library declares none (STD-2).
+By default the library declares none (STD-2), and it declares none today.
 
 - **STD-23.** Proposed: A proposal for an exception to STD-2 states why core
   should not hold the operation, and gives its contract page, its `native`
@@ -164,9 +168,9 @@ fn balance(change: i64) -> i64 => stream::running_sum(change)
 
 `sum` is an operator, so `examples.ledger` adds its candidate for a list of
 `Money`. `running_sum` is a function: it already takes any type that has
-`+`. Deliberate rejection: `export fn map(value: i64) -> i64` in a module
-of the library, a prelude name (`name.duplicate`, UNIT-12). Not admitted in
-a module of the library, though the language takes each:
+`+`, held whole. Deliberate rejection: `export fn map(value: i64) -> i64`
+in a module of the library, a prelude name (`name.duplicate`, UNIT-12). Not
+admitted in a module of the library, though the language takes each:
 `impl const fn add_(lhs: i64?, rhs: i64?) -> i64?`, a candidate of core's
 operator over the language's types (STD-18), and
 `native const fn sqrt(value: f64) -> f64` with no agreed exception (STD-2,
@@ -176,4 +180,5 @@ STD-23). No execution is claimed.
 
 Core supplies the prelude, every native declaration, and all runtime
 conformance. The library requires core's exports as their contracts state
-them and nothing of an implementation beside core.
+them. Of an implementation it requires nothing beside core, but for the
+natives an agreed exception lists (STD-23).
