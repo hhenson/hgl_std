@@ -101,7 +101,7 @@ flowchart TB
   a value candidate, and its use on connections is its lift (FN-6): the
   library writes no temporal candidate beside it. A temporal body is
   written for what is of the stream itself: its ticks, its time, what it
-  keeps.
+  keeps. An operation over a stream's history takes a name of its own.
 - **STD-20.** Proposed: Names are whole words in `snake_case`, with no
   trailing underscore: that form is for the identities core binds to
   syntax. An option is a configuration parameter with a default (FN-18),
