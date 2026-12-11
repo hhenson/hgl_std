@@ -1,0 +1,114 @@
+/** Streams over time: what a stream has published so far, and when a value is passed on. */
+module std.stream
+
+/**
+The sum of the values `value` has published.
+
+Ticks at each tick of `value`, with the sum so far. The first tick gives that
+value itself, and each later one adds the value to the sum before it with `+`.
+A tick whose value equals the one before is still a tick.
+
+Type Args:
+    T: The type of `value` and of the sum. It has `+`.
+
+Args:
+    value: The stream to sum. Each tick is read whole.
+
+Returns:
+    The sum of every value `value` has published.
+
+Ticks:
+    At each tick of `value`.
+
+Validity:
+    Valid from the first tick of `value`.
+
+Examples:
+    ~~~hgl
+    assert eval running_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
+    ~~~
+
+Rules:
+    STD-17, STD-34
+*/
+export fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T {
+    state total: T? = null
+    when {
+        let before = total
+        let next = if before == null { value } else { before + value }
+        total = next
+        return next
+    }
+}
+
+/**
+The value `value` holds, read whole, at each tick of `trigger`.
+
+A tick of `value` alone writes nothing. A tick of `trigger` while `value` is
+not readable writes nothing either: the candidate for a struct and the one for
+a fixed list read `value` where it is `all_valid`, and the candidates for a
+scalar, an enum, an unsized list, a set and a dictionary where it is `valid`
+(TIME-1). A tuple has no candidate yet, and a window is not sampled (TYPE-11):
+a call that gives either rejects. A program adds a candidate for a type of its
+own (GEN-4).
+
+Type Args:
+    T: The type of `value`, and of the result.
+
+Args:
+    trigger: The stream whose ticks say when to write.
+    value: The stream to read.
+
+Returns:
+    The value `value` holds at the tick of `trigger`.
+
+Ticks:
+    At each tick of `trigger` at which `value` is read whole.
+
+Validity:
+    Valid from the first such tick.
+
+Examples:
+    ~~~hgl
+    fn sampled(beat: bool, value: i64) -> i64 => sample(beat, value)
+
+    assert eval sampled(beat: [_, true, _, true], value: [5, 6, 7, _]) == [_, 6, _, 7]
+    ~~~
+
+Rules:
+    STD-17, STD-34
+*/
+export operator sample<T>(trigger: signal, value: T) -> T
+
+/** The candidate for a scalar or an enum, read where it is `valid`. */
+impl fn sample<T>(trigger: signal, value: T) -> T
+    requires T in {bool, i64, f64, str, bytes, date, time, datetime, duration, civil_datetime, timezone, zoned_datetime, zoned_time, tenor}
+        || T in enum
+{
+    when modified(trigger) && valid(value) { return value }
+}
+
+/** The candidate for an unsized list, read where it is `valid`. */
+impl fn sample<V>(trigger: signal, value: list<V>) -> list<V> {
+    when modified(trigger) && valid(value) { return value }
+}
+
+/** The candidate for a set, read where it is `valid`. */
+impl fn sample<E>(trigger: signal, value: set<E>) -> set<E> {
+    when modified(trigger) && valid(value) { return value }
+}
+
+/** The candidate for a dictionary, read where it is `valid`. */
+impl fn sample<K, V>(trigger: signal, value: dict<K, V>) -> dict<K, V> {
+    when modified(trigger) && valid(value) { return value }
+}
+
+/** The candidate for a struct, read where it is `all_valid`. */
+impl fn sample<S>(trigger: signal, value: S) -> S requires S in struct {
+    when modified(trigger) && all_valid(value) { return value }
+}
+
+/** The candidate for a fixed list, read where it is `all_valid`. */
+impl fn sample<V, const N: i64>(trigger: signal, value: list<V, N>) -> list<V, N> {
+    when modified(trigger) && all_valid(value) { return value }
+}
