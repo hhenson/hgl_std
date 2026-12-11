@@ -67,9 +67,12 @@ END-5), and the library adds nothing to it.
   and core say a publication does (TIME-7, END-5). A delta that names no
   change where the result is valid is no tick: a set given the members it
   holds, an empty list or dictionary given to a valid empty one. Where the
-  result of a set, a list or a dictionary was never published or was
-  wholly invalidated, an empty delta makes it a valid empty value. A
-  growing list whose last valid position lost its value keeps its size: an
+  result of a set, a growing list (`list<V>`) or a dictionary was never
+  published or was wholly invalidated, an empty delta makes it a valid
+  empty value. A fixed list (`list<V, N>`, N above zero) is valid where a
+  position is, and an empty delta sets none: it leaves the list as it is
+  and is no tick; a `list<V, 0>` is as an empty collection is (TIME-7).
+  A growing list whose last valid position lost its value keeps its size: an
   empty delta leaves it invalid and is no tick, until an entry gives a
   position a value or truncates it with `size_modified: 0`, which
   publishes a valid empty list (TIME-7).
