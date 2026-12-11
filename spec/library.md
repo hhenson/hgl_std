@@ -21,7 +21,8 @@ Proposed:
 - In the rules above, the text after "Proposed:".
 
 Where natives live (answer C) is STD-2 in the [foundation](foundation.md), which
-is agreed. STD-7, STD-8 and STD-23 spell it out and are proposed. The
+is agreed. STD-7, STD-23 and the part of STD-8 after "Proposed:" spell it out
+and are proposed. The
 [modules](modules.md) and the [first example](first-example.md) give their own
 status.
 
