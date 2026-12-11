@@ -22,10 +22,11 @@ say which of their rules are agreed and which are proposed.
   historical source or experiment record.
 - **STD-6.** Track open questions and pending decisions in issues, outside
   specification and explanation documents.
-- **STD-37.** Value functions first. Where possible, an operation is provided as
-  a `const fn` (FN-1) that temporal code reaches by lifting (core's LIFT
-  rules). It is possible when the operation controls no activation, keeps no
-  state between invocations and needs no `start` or `stop`. A `const fn`
+- **STD-37.** Value functions first. A `const fn` (FN-1) that temporal code
+  reaches by lifting (core's LIFT rules) is the preferred implementation,
+  chosen where possible. An operation that controls no activation, keeps no
+  state between invocations and needs no `start` or `stop` is a candidate
+  for one. A `const fn`
   nests inside other value functions and any code can call it; it has no
   knowledge of the graph. The preference does not apply to graph-style
   temporal operations. Owner, 2026-12-11.
