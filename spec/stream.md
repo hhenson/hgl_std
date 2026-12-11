@@ -82,27 +82,31 @@ operator sample<T>(trigger: signal, value: T) -> T
 ```
 
 - **STDSTREAM-9.** Agreed (STD-34). `sample` is an operator: its candidates
-  differ by what a whole read needs (STD-17). It is HGL over core's
+  are by kind, and differ by what a whole read needs (STD-17, STD-34). It is HGL over core's
   `modified`, `valid` and `all_valid`.
 - **STDSTREAM-10.** Agreed (STD-34). It gives the value `value` holds, read
   whole, and writes at each tick of `trigger` at which `value` is read
   whole. A tick of `value` alone writes nothing.
 - **STDSTREAM-11.** Proposed. A value is read whole where it is admitted
-  (TIME-1), and each candidate admits a type as the table says:
+  (TIME-1). `sample` has a candidate for each kind below and for no other:
 
   | Candidate takes | `value` is read where it is |
   | --- | --- |
+  | A scalar or an enum | `valid` |
+  | An unsized list, `list<V>` | `valid` |
+  | A set | `valid` |
+  | A dictionary | `valid` |
   | A struct | `all_valid` |
   | A fixed list, `list<V, N>` | `all_valid` |
-  | Every other type | `valid` |
 
   Where it is not admitted at a tick of `trigger`, `sample` writes nothing at
-  it. A tuple has no candidate yet, and a call that gives one rejects. A
-  window is not sampled: its result takes arrivals alone (TYPE-11).
+  it. A type of no kind above has no candidate until one is added, and a call
+  that gives one rejects: a tuple, a window (TYPE-11) and a nullable
+  value among them.
 - **STDSTREAM-12.** Proposed. `trigger` is a `signal`: only that it ticks is
-  used, never what it carries. `value` is held whole whatever it is, a
-  published null among its values (TYPE-16), so `sample` needs no candidate
-  for `T?` or `result<T, error>` (STD-17).
+  used, never what it carries. `value` is held whole, and `sample` has no
+  candidate for `T?` or `result<T, error>` yet: a nullable value cannot be
+  sampled until one is added (STD-17).
 - **STDSTREAM-13.** Proposed. Admitted, a value is read as the language reads
   it, and `sample` adds no guard (STD-21). A `list<V>` with a position that
   holds no value reads NaN there for an `f64`. For an element type with no
