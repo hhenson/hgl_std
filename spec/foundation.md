@@ -1,6 +1,8 @@
 # Standard-library foundation
 
-Date: 2026-11-01. Status: agreed boundary; module inventory remains open.
+Date: 2026-11-01. Status: agreed boundary. The [library shape](library.md),
+the [modules](modules.md) and the [first example](first-example.md) are
+proposed.
 
 ## Agreed
 
