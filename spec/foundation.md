@@ -1,8 +1,8 @@
 # Standard-library foundation
 
-Date: 2026-11-01. Status: agreed boundary. The [library shape](library.md),
-the [modules](modules.md) and the [first example](first-example.md) each
-say which of their rules are agreed and which are proposed.
+Date: 2026-11-01. Status: agreed. The rules of the
+[library shape](library.md), the [modules](modules.md) and the
+[first example](first-example.md) are agreed too (owner, 2026-12-11).
 
 ## Agreed
 
@@ -22,3 +22,20 @@ say which of their rules are agreed and which are proposed.
   historical source or experiment record.
 - **STD-6.** Track open questions and pending decisions in issues, outside
   specification and explanation documents.
+- **STD-37.** Value functions first. A `const fn` (FN-1) that temporal code
+  reaches by lifting (core's LIFT rules) is the preferred implementation,
+  chosen where possible. An operation that controls no activation, keeps no
+  state between invocations and needs no `start` or `stop` is a candidate
+  for one. A `const fn`
+  nests inside other value functions and any code can call it; it has no
+  knowledge of the graph. The preference does not apply to graph-style
+  temporal operations. Owner, 2026-12-11.
+
+  ```hgl
+  const fn midpoint(a: f64, b: f64) -> f64 => (a + b) / 2.0
+  ```
+
+  `midpoint(1.0, 3.0)` is `2.0` in any value function. In composition,
+  `midpoint(bid, ask)` over two temporal inputs is lifted: once both are
+  valid, it publishes when either input does (LIFT-2, LIFT-4). A running total keeps state between invocations, so it
+  cannot be a `const fn`.
