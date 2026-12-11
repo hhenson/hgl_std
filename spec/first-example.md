@@ -110,7 +110,7 @@ eval desk(
 | --- | --- | --- |
 | `positions` | `keyed`: each fill's quantity under its instrument. `running_sum`: one position's net | `map`: a child for each instrument (MAP-7) |
 | `exposures` | Nothing | `map` over two dictionaries joined by key (MAP-5); `exposure` lifted (FN-6) |
-| `total_exposure` | `sum`: the values of a dictionary that changes | `reduce` and `add_` beneath it (RED-3, RED-4, RED-7) |
+| `total_exposure` | `sum`: the values of a dictionary that changes | Its value candidate lifted over the dictionary (FN-6, FN-12) |
 | `desk` | `paced`: the two feeds. `every` and `sample`: the report | The run's time |
 
 The program writes what is of its subject, `Fill`, `exposure` and the
@@ -123,6 +123,6 @@ then holds both exposures.
 
 ## Core boundary
 
-The example uses core's `map`, `reduce`, `add_`, the endpoint operations
-and the run's clock, through the library and directly. It needs no native
+The example uses core's `map`, `add_`, the endpoint operations and the
+run's clock, through the library and directly. It needs no native
 beyond core's.

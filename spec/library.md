@@ -4,11 +4,13 @@ Status: proposed, STD-7 to STD-31, but for STD-10, which is agreed: owner
 ruling, 2026-12-11, recorded in
 [core's #395](https://github.com/hhenson/hgl_core/issues/395). The owner's
 answers of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1), are what three groups
-of these rules word, and their wording is proposed: a name means one thing
+[#1](https://github.com/hhenson/hgl_std/issues/1), are what four groups
+of these rules word, and their wording is proposed: a name means one
+thing, and what is of a collection's members is lifted onto connections
 (STD-14, STD-19); basic operations are core's, and behaviour that is truly
 not core's may stand here with a native, each case agreed with the owner
-(STD-7, STD-8, STD-23); the library tags its own releases in the project's
+(STD-7, STD-8, STD-23); a native is proposed when a practical example
+needs it (STD-8); the library tags its own releases in the project's
 format, each naming its release pair (STD-24 to STD-27). The
 [foundation](foundation.md) is agreed. The [modules](modules.md) and the
 [first example](first-example.md) are proposed with this page.
@@ -39,8 +41,9 @@ flowchart TB
   tracker and builds on it once core declares it. One whose behaviour is
   truly not core's, advanced mathematics for example, may stand in the
   library's module for its subject with a native of its own: the exception
-  of STD-2, in the form of STD-23. Which of the two an operation is, the
-  owner agrees, case by case, when a practical example needs it (STD-32).
+  of STD-2, in the form of STD-23. A native of either kind is proposed
+  when a practical example needs it, and not before (STD-32). Which of the
+  two an operation is, the owner then agrees, case by case.
 - **STD-9.** Proposed: The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
@@ -90,13 +93,11 @@ flowchart TB
   what a call over the language's and core's types selects (STD-3).
 - **STD-19.** Proposed: An operation that has a meaning for ordinary values
   is a value function or a value candidate, and its use on connections is
-  its lift (FN-6). A temporal body is written for what is of the stream
-  itself: its ticks, its time, what it keeps. A temporal candidate beside a
-  value candidate is the same operation, and no lift. Its contract states
-  what it needs valid, which members of a collection it takes, and each
-  result that is not the value candidate's for the values its inputs hold.
-  An operation over a stream's history takes a name of its own: `sum` is of
-  a collection's members and `running_sum` of a stream's values.
+  its lift (FN-6): the library writes no temporal candidate beside it. A
+  temporal body is written for what is of the stream itself: its ticks,
+  its time, what it keeps. An operation over a stream's history takes a
+  name of its own: `sum` is of a collection's members and `running_sum` of
+  a stream's values.
 - **STD-20.** Proposed: Names are whole words in `snake_case`, with no
   trailing underscore: that form is for the identities core binds to
   syntax. An option is a configuration parameter with a default (FN-18),

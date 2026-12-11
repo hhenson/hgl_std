@@ -23,7 +23,7 @@ Status: proposed, STD-32 to STD-34. No module is declared yet. The
 | `std.stream` | `fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
 | `std.stream` | `operator sample<T>(trigger: signal, value: T) -> T` | The value `value` holds, read whole | At each tick of `trigger` at which `value` is read whole. A tick of `value` alone writes nothing | `modified`, `valid`, `all_valid` |
 | `std.collection` | `fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>>` | A dictionary that holds, under each key, the last value written under it. It removes no entry | At each tick of `value` while `key` is valid: the entry under the key `key` then holds. A tick of `key` alone writes nothing, and a value that ticks while `key` is not valid is dropped | `delta_value`, a dictionary's delta |
-| `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's members or of a dictionary's values; of none, zero | As the paragraphs below have it | `reduce`, `add_` |
+| `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's members or of a dictionary's values; of none, zero | As a connection, at each tick of its collection the lift is given | `for`, `+` |
 | `std.source` | `fn paced<T>(const values: list<delta<T>>, const period: duration) -> T` | Each of `values` in turn, and then nothing | The first one `period` after the start, the rest `period` apart | `yield` |
 | `std.source` | `fn every(const period: duration) -> datetime` | Its evaluation time | Each `period`, the first one `period` after the start | `yield`, `clock` |
 
@@ -61,29 +61,27 @@ has none yet, and a call that gives one rejects. A window is not sampled:
 its result takes arrivals alone (TYPE-11).
 
 `sum` is an operator: its candidates differ by collection, and a program
-adds one for a type of its own. Its first candidates take a `list<V>`, a
-`list<V, N>` with N above zero, and a `dict<K, V>`, for V an `i64` or an
-`f64`. A `list<V, 0>` has none, value or temporal: core's tree `reduce`
-takes no list of no positions (RED-3). A set has none yet, and no set holds
-an `f64` (TYPE-1).
+adds one for a type of its own. Its first candidates are value candidates,
+for a `list<V>`, a `list<V, N>` and a `dict<K, V>`, with V an `i64` or an
+`f64`. A set has none yet, and no set holds an `f64` (TYPE-1). Every member
+is added from zero: a list's in its order, and a dictionary's values in
+the order it gives, which the language does not fix (CTRL-12), so the last
+digits of an `f64` sum of one may differ between implementations.
 
-- Of ordinary values it is a value candidate: every member is added, a
-  list's in its order.
-- Of a connection it is a temporal candidate, which a call selects before
-  a lift (GEN-5): core's tree `reduce` of `add_`, given zero. It ticks as
-  that `reduce` does, and with no valid member it is zero (RED-2).
-- The two differ in what follows, which the contract of `sum` states
-  (STD-19).
+On a connection `sum` is the lift of those candidates and nothing else
+(STD-19, FN-6). It is evaluated at each tick of its collection, and writes
+the sum, an equal one included.
 
-| Collection | The temporal candidate adds | Where the value candidate differs |
+| Collection | The lift is given it | What is added |
 | --- | --- | --- |
-| `list<V>` | The positions that are valid, in the grouping the implementation chooses (RED-2, RED-3) | Given the list whole, it reads a position that holds no value as NaN for an `f64` and fails for an `i64` (TIME-1). It adds in list order, so the last digits of an `f64` sum may differ (RED-7) |
-| `list<V, N>`, N above zero | The positions that are valid, in position order from the first that is (RED-2, RED-3) | It is given the list only where it is `all_valid` (FN-12) |
-| `dict<K, V>` | The values that are valid, in the grouping the implementation chooses (RED-2, RED-4) | It adds in the order the dictionary gives, which the language does not fix (CTRL-12) |
+| `list<V>` | Where it is `valid` (FN-12) | Every position. One that holds no value is NaN for an `f64`, and so is the sum; for an `i64` the read fails the node (`value.unset_read`, TIME-1) |
+| `list<V, N>` | Where it is `all_valid` (FN-12) | Every position |
+| `dict<K, V>` | Where it is `valid` (FN-12) | The value of each entry that has one (TIME-1) |
 
-Where the implementation chooses the grouping, the last digits of an `f64`
-sum may differ between implementations. A caller that needs one grouping
-of a list writes core's ordered `reduce`.
+A growing `list<i64>` that holds 1 and 3 with a gap between them so fails,
+and gives no 4. A caller that wants the members that are valid added as
+each changes writes core's `reduce(add_, items, 0)`, which is another
+operation (RED-2).
 
 `paced` and `every` require a period above zero:
 `expect period > 0s raises "std.source.period"` (FN-20, STD-21). Their
@@ -108,5 +106,4 @@ the list it holds (FN-12), so `std.collection` serves it.
 ## Core boundary
 
 Each operation of the first table is HGL over the core exports its last
-column names. `sum` of a collection that changes needs an implementation
-that runs core's `reduce` over one (RED-1 to RED-7).
+column names.
