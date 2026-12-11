@@ -6,8 +6,9 @@ Status: proposed, STD-32 to STD-34. No module is declared yet. The
 ## Rules
 
 - **STD-32.** Proposed: A module or an export is added when a practical
-  example needs it, in one change with its contract page, its HGL and its
-  tests. Nothing is exported ahead of them.
+  example needs it. Its contract page may land first, as proposed. Its HGL
+  and its tests land in one change, and nothing is exported without all
+  three.
 - **STD-33.** Proposed: The first modules are `std.stream`,
   `std.collection` and `std.source`, with the six operations of the first
   table: what the [first example](first-example.md) needs.
@@ -42,8 +43,8 @@ read as the language reads it, and the library adds no guard: a
 (`value.unset_read`, TIME-1). `sample` of a `list<i64>` with a gap so
 fails at its trigger, and writes nothing.
 
-Rule families (STD-16): `STREAM` for `std.stream`, `COLLECT` for
-`std.collection`, `SRC` for `std.source`.
+Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
+`std.collection`, `STDSOURCE` for `std.source`.
 
 `running_sum`, `keyed`, `paced` and `every` are functions: one body serves
 every type (STD-17). `running_sum` and `keyed` take what is held whole, an
@@ -98,7 +99,7 @@ in the language.
 | `std.source` | Streams from constants and the run's time | One value at the start, a value at a time | Nothing |
 | `std.math` | Numbers | A sign, a clamp, the smaller and the larger of two | A root, a power, an exponential and a logarithm need natives (STD-8) |
 | `std.text` | Text | Splitting, searching, case, trimming | Natives throughout (STD-8): no module before core declares them |
-| `std.time` | Dates and times | The parts of a date and of a time | Natives (STD-8) |
+| `std.calendar` | Dates and times | The parts of a date and of a time | Natives (STD-8) |
 | `std.testing` | A program's tests | Value functions over a trace: its values, its times, closeness | Nothing |
 
 A window needs no module: a `rolling_window` given to a value function is

@@ -16,7 +16,7 @@ Rule IDs of the language and of core are theirs:
 flowchart TB
     P[Program] -->|use std.name| S[hgl_std: HGL over core by default]
     P -->|prelude| C[hgl_core: module core, the native declarations]
-    S -->|prelude| C
+    S -->|prelude, use| C
     C --> I[Implementation: compiler, engine, native providers]
 ```
 
@@ -52,13 +52,14 @@ flowchart TB
 - **STD-14.** Proposed: A name is exported by one module of the library,
   and means one thing. Two selective imports from the library never
   collide.
-- **STD-15.** Proposed: A module uses core through the prelude and another
-  module of the library through a `use`. It imports nothing else.
+- **STD-15.** Proposed: A module imports modules of core and of the
+  library, and nothing else. Core's mandatory module it has through the
+  prelude.
 - **STD-16.** Proposed: `hgl/` is the library's one source root.
   `hgl/std/<name>.hgl` is the module `std.<name>`; further files of that
   module are its parts, `hgl/std/<name>/<part>.hgl`. `spec/<name>.md` is
-  the module's contract, whose rules have a family of their own that
-  neither the language nor core uses.
+  the module's contract. Its rules have a family of their own, `STD` and
+  the module's name: `STDSTREAM-1` is the first rule of `std.stream`.
 
 ## Declarations
 
@@ -66,6 +67,9 @@ flowchart TB
   type its `requires` admits, read through named operator requirements
   (GEN-16). It is an operator where its candidates differ by type, or where
   a program gives it a type of its own by adding a candidate (GEN-4).
+  Support for a `T?` or a `result<T, error>` is one more candidate, which
+  takes it whole, tests it and gives the rest to the candidate for T. Where
+  T has none, neither have they.
 - **STD-18.** Proposed: The library adds a candidate to an operator of core
   only for a type the library declares. No candidate of the library changes
   what a call over the language's and core's types selects (STD-3).
