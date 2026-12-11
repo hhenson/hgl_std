@@ -6,8 +6,15 @@ mandatory [core](https://github.com/hhenson/hgl_core) and
 
 Read the [foundation charter](spec/foundation.md). The
 [library shape](spec/library.md), the [modules](spec/modules.md) and the
-[first example](spec/first-example.md) are agreed (owner, 2026-12-11). This repository is a scaffold; no library
-modules or executable tests have been added.
+[first example](spec/first-example.md) are agreed (owner, 2026-12-11).
+
+The library's HGL is in `hgl/` (STD-16): `std.stream` (`running_sum`,
+`sample`) and `std.collection` (`keyed`, `sum`). Its tests are in `tests/`
+(STD-29). Run them with the library's own roots:
+
+```text
+hgl test hgl tests --target hgraph
+```
 
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.
