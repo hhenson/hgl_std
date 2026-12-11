@@ -1,17 +1,14 @@
 # Modules
 
-Status: STD-32 is agreed, but for its sentences from "Proposed:" on: the
-owner's answer D of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1). STD-33 and STD-34 are
-proposed. No module is declared yet. The [library shape](library.md) says
-what a module is.
+Status: proposed, STD-32 to STD-34. No module is declared yet. The
+[library shape](library.md) says what a module is.
 
 ## Rules
 
-- **STD-32.** A module or an export is added when a practical example
-  needs it: the owner's answer D. Proposed: Its contract page may land
-  first, as proposed. Its HGL and its tests land in one change, and nothing
-  is exported without all three.
+- **STD-32.** Proposed: A module or an export is added when a practical
+  example needs it. Its contract page may land first, as proposed. Its HGL
+  and its tests land in one change, and nothing is exported without all
+  three.
 - **STD-33.** Proposed: The first modules are `std.stream`,
   `std.collection` and `std.source`, with the six operations of the first
   table: what the [first example](first-example.md) needs.
