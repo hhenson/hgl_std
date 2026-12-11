@@ -1,8 +1,8 @@
 # std.stream
 
 Status: STDSTREAM-1 to STDSTREAM-15. Rules marked **agreed** restate the
-[operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
-**proposed**. No export is declared yet (STD-36). Examples are not executed.
+[module table](modules.md) (STD-33) and its operations table (STD-34), owner,
+2026-12-11; the rest are **proposed**. No export is declared yet (STD-36). Examples are not executed.
 
 `std.stream` is the contract page of the module (STD-16). The
 [library shape](library.md) says what a module is.
@@ -15,8 +15,8 @@ controls activation, so each is a temporal function or operator.
 
 | Category | Covers | Example functions |
 | --- | --- | --- |
-| Aggregate of a stream's values | A result built from every value published so far | `running_sum`; a count of ticks; running statistics: a mean, a least, a greatest |
-| History of one stream | A value from an earlier tick | Dropping repeats, a lag |
+| Aggregate of a stream's ticks | A result built from the values published so far, or from the ticks themselves | `running_sum`; a count of ticks; running statistics: a mean, a least, a greatest |
+| History of one stream | A value an earlier tick published, or whether a tick repeats the one before | A lag, dropping repeats |
 | Timing of one stream | A value passed on at another time | A delay |
 | Activation | Which tick passes a value on | `sample`, a gate |
 | Several streams | One result from the ticks of more than one stream | A merge, a fallback |
@@ -28,12 +28,15 @@ for none whether it is core's or the library's (STD-33, STD-8).
 ## Rules
 
 - **STDSTREAM-1.** Agreed (STD-33). An operation belongs to `std.stream` when
-  it is about a stream's own ticks, time or history: what it has published,
-  or which tick passes a value on.
-- **STDSTREAM-2.** Proposed. No export of `std.stream` is a `const fn`. An
-  operation that controls no activation, keeps no state between invocations
-  and needs no `start` or `stop` is a value function in the module of its
-  subject, and a stream reaches it by lifting (STD-37, STD-19, FN-6).
+  it is about the ticks, time or history of one stream or of several: what
+  they have published, or which tick passes a value on. A merge and a
+  fallback are of several.
+- **STDSTREAM-2.** Proposed. A `const fn` that a stream reaches by lifting is
+  preferred where possible (STD-37, STD-19, FN-6). An operation that controls
+  no activation, keeps no state between invocations and needs no `start` or
+  `stop` is a candidate for one, in the module of its subject. Both
+  contracts here are temporal: `running_sum` keeps state, and `sample`
+  controls activation.
 - **STDSTREAM-3.** Proposed. `std.stream` adds no tolerance, rounding or
   fallback to a call (STD-21). `running_sum` and `sample` declare no failure
   code: a failure is the language's or core's.
@@ -49,10 +52,11 @@ fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
   `state` and `+`.
 - **STDSTREAM-5.** Agreed (STD-34). It gives the sum of the values `value`
   has published, and writes at each tick of `value`.
-- **STDSTREAM-6.** Proposed. The first value `value` publishes is the sum:
-  `add_` is the only operation `T` has, so there is no zero to start from.
-  Before that tick `running_sum` has written nothing and its result is not
-  valid. Each later write adds the value of that tick to the sum before it.
+- **STDSTREAM-6.** Proposed. The first value `value` publishes is the
+  sum: `T` is required to have `add_` and no additive identity, so the first
+  value seeds it. Before that tick `running_sum` has written nothing and its
+  result is not valid. Each later write is `add_(prior_sum, current_value)`,
+  in that order.
 - **STDSTREAM-7.** Proposed. Every tick of `value` is a write, one that
   leaves the sum equal included (`running_sum` of `0` after `5` writes `5`).
   A tick is whole: `value` is an `atomic<T>`, so a collection, a tuple or a
@@ -109,22 +113,25 @@ operator sample<T>(trigger: signal, value: T) -> T
   writes is one that is no tick, a set that holds the members it wrote
   before, an empty list or dictionary given to a valid empty one, the
   trigger's tick leaves it silent.
-- **STDSTREAM-15.** Proposed. `sample` writes at a tick of `trigger` and at
-  no tick of `value`. The values `value` takes between two ticks of
-  `trigger` are not written; the one it holds at the trigger is.
+- **STDSTREAM-15.** Proposed. `sample` writes at a tick of `trigger` where
+  `value` is read whole (STDSTREAM-10), whether or not `value` ticks in that
+  cycle: a tick of `value` in the same cycle gives the value it then holds.
+  A tick of `value` alone writes nothing, and the values `value` takes
+  between two ticks of `trigger` are not written.
 
-Illustration, not executed. `trigger` and `value` over six cycles; `-` is no
-tick:
+Illustration, not executed. `trigger` and `value` over seven cycles; `-` is
+no tick:
 
-| Cycle | 1 | 2 | 3 | 4 | 5 | 6 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `trigger` | tick | - | tick | - | tick | tick |
-| `value` (`f64`) | - | 1.5 | - | 2.5 | - | - |
-| `sample(trigger, value)` | - | - | 1.5 | - | 2.5 | 2.5 |
+| Cycle | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `trigger` | tick | - | tick | - | tick | tick | tick |
+| `value` (`f64`) | - | 1.5 | - | 2.5 | - | - | 3.5 |
+| `sample(trigger, value)` | - | - | 1.5 | - | 2.5 | 2.5 | 3.5 |
 
 Cycle 1: `value` is not `valid`, so nothing. Cycles 2 and 4: `value` alone
 ticks, so nothing. Cycle 6: the trigger ticks again over a value that has
-not, and writes the value held.
+not, and writes the value held. Cycle 7: both tick, and  writes the
+new value.
 
 For a struct `Quote { bid: f64, ask: f64 }`, `sample` writes at a trigger
 only once every field has a value (`all_valid`): with `bid` set and `ask`
