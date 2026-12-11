@@ -2,6 +2,8 @@ module std_tests.stream
 
 use std.stream::{running_sum, sample}
 
+enum Side { buy, sell }
+
 struct Money {
     minor: i64
 }
@@ -21,6 +23,12 @@ fn sampled_pair(beat: bool, value: list<f64, 2>) -> list<f64, 2> => sample(beat,
 
 fn sampled_text(beat: bool, value: str) -> str => sample(beat, value)
 
+fn sampled_side(beat: bool, value: Side) -> Side => sample(beat, value)
+
+fn sampled_items(beat: bool, value: list<i64>) -> list<i64> => sample(beat, value)
+
+fn sampled_members(beat: bool, value: set<i64>) -> set<i64> => sample(beat, value)
+
 fn sampled_prices(beat: bool, value: dict<str, f64>) -> dict<str, f64> => sample(beat, value)
 
 # Rejection case, STD-34: a tuple has no candidate of `sample` yet.
@@ -37,13 +45,14 @@ fn sampled_window(beat: bool, value: rolling_window<f64, 3>) -> rolling_window<f
 
 /**
 The first tick of `running_sum` gives the value itself, and each later one the
-sum so far; silence in `value` is silence in the result.
+sum so far; silence in `value` is silence in the result. The sum is agreed
+(STDSTREAM-5); the first value as the sum is proposed (STDSTREAM-6).
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-5, STDSTREAM-6
 
 Status:
-    agreed
+    proposed
 */
 test running_sum_adds_each_published_value {
     assert eval running_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
@@ -55,10 +64,10 @@ A value equal to the one before is still a tick, and the sum moves on with it.
 A zero adds nothing and still ticks.
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-7
 
 Status:
-    agreed
+    proposed
 */
 test running_sum_ticks_for_an_equal_value {
     assert eval running_sum(value: [2, 2, 0, 0]) == [2, 4, 4, 4]
@@ -69,10 +78,10 @@ test running_sum_ticks_for_an_equal_value {
 it: the first tick is the value, not zero added to it.
 
 Rules:
-    STD-17, STD-34
+    STD-17, STD-34, STDSTREAM-4, STDSTREAM-6
 
 Status:
-    agreed
+    proposed
 */
 test running_sum_serves_a_type_with_addition {
     assert eval running_sum<Money>(value: [Money(minor: 3), Money(minor: 4)]) ==
@@ -81,13 +90,14 @@ test running_sum_serves_a_type_with_addition {
 
 /**
 `sample` writes the value held at each tick of the trigger, and a tick of the
-value alone writes nothing.
+value alone writes nothing. That is agreed (STDSTREAM-10); the same-cycle
+read is proposed (STDSTREAM-15).
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-10, STDSTREAM-15
 
 Status:
-    agreed
+    proposed
 */
 test sample_writes_at_the_trigger {
     assert eval sampled_int(beat: [_, true, _, true], value: [5, 6, 7, _]) == [_, 6, _, 7]
@@ -98,10 +108,10 @@ A trigger tick before `value` has ever ticked writes nothing: there is no
 value to read.
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-11
 
 Status:
-    agreed
+    proposed
 */
 test sample_is_silent_while_the_value_is_not_valid {
     assert eval sampled_int(beat: [true, _, true], value: [_, 9, _]) == [_, _, 9]
@@ -111,7 +121,7 @@ test sample_is_silent_while_the_value_is_not_valid {
 An equal value sampled at two triggers writes at both.
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-10
 
 Status:
     agreed
@@ -126,10 +136,10 @@ value writes nothing, and nor does the tick that fills it with no trigger. The
 next trigger writes the struct whole.
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-11
 
 Status:
-    agreed
+    proposed
 */
 test sample_reads_a_struct_only_when_all_valid {
     assert eval sampled_quote(
@@ -143,10 +153,10 @@ A fixed list is sampled where it is `all_valid`: a trigger while a position
 has no value writes nothing, and one after it is filled writes the list.
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-11
 
 Status:
-    agreed
+    proposed
 */
 test sample_reads_a_fixed_list_only_when_all_valid {
     assert eval sampled_pair(
@@ -160,14 +170,87 @@ A dictionary is sampled where it is `valid`: the entries held at the trigger
 are written whole, and a later change alone writes nothing.
 
 Rules:
-    STD-34
+    STD-34, STDSTREAM-11
 
 Status:
-    agreed
+    proposed
 */
 test sample_reads_a_dictionary_whole {
     assert eval sampled_prices(
         beat: [true, _, true],
         value: [["a": 1.0], delta<dict<str, f64>>(updated: ["b": 2.0]), _],
     ) == [["a": 1.0], _, ["a": 1.0, "b": 2.0]]
+}
+
+/**
+An enum is sampled where it is `valid`: the member held at the trigger is
+written, and an equal member at a second trigger is written again.
+
+Rules:
+    STD-34, STDSTREAM-11
+
+Status:
+    proposed
+*/
+test sample_reads_an_enum_where_valid {
+    assert eval sampled_side(
+        beat: [true, _, true, true],
+        value: [Side.buy, Side.sell, _, _],
+    ) == [Side.buy, _, Side.sell, Side.sell]
+}
+
+/**
+An unsized list is sampled where it is `valid`: the list held at the trigger
+is written whole, and a change of it alone writes nothing.
+
+Rules:
+    STD-34, STDSTREAM-11
+
+Status:
+    proposed
+*/
+test sample_reads_an_unsized_list_whole {
+    assert eval sampled_items(
+        beat: [true, _, true],
+        value: [[1, 2], delta<list<i64>>(updated: [0: 5]), _],
+    ) == [[1, 2], _, [5, 2]]
+}
+
+/**
+An unsized `list<i64>` that holds 1 and 3 with a gap between them has no value
+to read at the gap: the read fails the node at the trigger, and `sample` adds
+no guard.
+
+Rules:
+    STD-34, STDSTREAM-11, STDSTREAM-13
+
+Status:
+    proposed
+*/
+test sample_of_an_unsized_list_with_a_gap_fails_at_the_trigger {
+    assert raises("value.unset_read") {
+        eval sampled_items(
+            beat: [_, _, true],
+            value: [delta<list<i64>>(updated: [0: 1]), delta<list<i64>>(updated: [2: 3]), _],
+        )
+    }
+}
+
+/**
+A set is sampled where it is `valid`: the members held at the trigger are
+written whole. A second trigger on the same members writes the same set, which
+is no tick, so it stays silent; a later change alone writes nothing, and the
+next trigger writes the set it made.
+
+Rules:
+    STD-34, STDSTREAM-11, STDSTREAM-14
+
+Status:
+    proposed
+*/
+test sample_of_an_unchanged_set_stays_silent {
+    assert eval sampled_members(
+        beat: [true, true, _, true],
+        value: [[1, 2], _, delta<set<i64>>(added: [3]), _],
+    ) == [[1, 2], _, _, [1, 2, 3]]
 }
