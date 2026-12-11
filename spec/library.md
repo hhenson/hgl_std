@@ -1,0 +1,179 @@
+# Library shape
+
+Status: proposed, STD-7 to STD-31, but for STD-10, which is agreed: owner
+ruling, 2026-12-11, recorded in
+[core's #395](https://github.com/hhenson/hgl_core/issues/395). The
+[foundation](foundation.md) is agreed. The [modules](modules.md) and the
+[first example](first-example.md) are proposed with this page.
+
+Rule IDs of the language and of core are theirs:
+[language](https://github.com/hhenson/hgl_spec),
+[core](https://github.com/hhenson/hgl_core).
+
+## Scope
+
+```mermaid
+flowchart TB
+    P[Program] -->|use std.name| S[hgl_std: HGL only]
+    P -->|prelude| C[hgl_core: module core, every native declaration]
+    S -->|prelude| C
+    C --> I[Implementation: compiler, engine, native providers]
+```
+
+- **STD-7.** Proposed: An operation is the library's where a program could
+  have written it: it is HGL over core's exports, no syntax form binds it,
+  and no run wires it. Core holds every other operation, and what core
+  exports stays core's.
+- **STD-8.** Proposed: An operation that needs a native is not written here
+  another way. The library proposes it in core's tracker and offers it once
+  core declares it. No HGL approximation stands in for what a platform
+  computes: a square root, a logarithm, a text search.
+- **STD-9.** Proposed: The library is general: each operation serves a
+  program of any subject. What belongs to one subject, a pricing model, an
+  order book, a venue's protocol, is another library's.
+- **STD-10.** The first inventory has no real-time adaptor: no feed, socket
+  or queue. Those wait for core's contract for outside events.
+- **STD-11.** Proposed: An implementation that conforms to core runs the
+  library unchanged. The library has no provider part and no source for one
+  target. An implementation may compile a declaration any way that keeps
+  every observation (RUN-5).
+
+## Modules and imports
+
+- **STD-12.** Proposed: A module is `std.<name>`: one level below `std`,
+  named in the singular for its subject. There is no module `std`.
+- **STD-13.** Proposed: Nothing of the library is bound without a `use`. A
+  program imports what it names, `use std.stream::{sample}`, or qualifies
+  it, `use std.stream as stream`. The library adds nothing to the prelude
+  and takes no prelude name (UNIT-11, UNIT-12).
+- **STD-14.** Proposed: A name is exported by one module of the library,
+  and means one thing. Two selective imports from the library never
+  collide.
+- **STD-15.** Proposed: A module uses core through the prelude and another
+  module of the library through a `use`. It imports nothing else.
+- **STD-16.** Proposed: `hgl/` is the library's one source root.
+  `hgl/std/<name>.hgl` is the module `std.<name>`; further files of that
+  module are its parts, `hgl/std/<name>/<part>.hgl`. `spec/<name>.md` is
+  the module's contract, whose rules have a family of their own that
+  neither the language nor core uses.
+
+## Declarations
+
+- **STD-17.** Proposed: An export is a function where one body serves every
+  type its `requires` admits, read through named operator requirements
+  (GEN-16). It is an operator where its candidates differ by type, or where
+  a program gives it a type of its own by adding a candidate (GEN-4).
+- **STD-18.** Proposed: The library adds a candidate to an operator of core
+  only for a type the library declares. No candidate of the library changes
+  what a call over the language's and core's types selects (STD-3).
+- **STD-19.** Proposed: An operation that has a meaning for ordinary values
+  is a value function or a value candidate, and its use on connections is
+  its lift (FN-6). A temporal body is written for what is of the stream
+  itself: its ticks, its time, what it keeps. A temporal candidate beside a
+  value candidate holds, after each cycle it ticks in, what the value
+  candidate gives for its inputs then. An operation over a stream's history
+  takes a name of its own: `sum` is of a collection's members and
+  `running_sum` of a stream's values.
+- **STD-20.** Proposed: Names are whole words in `snake_case`, with no
+  trailing underscore: that form is for the identities core binds to
+  syntax. An option is a configuration parameter with a default (FN-18),
+  of core's enum where core has one for the choice. What is fixed where the
+  graph is built is `const`.
+- **STD-21.** Proposed: A module declares its failure codes in its one
+  `errors` block (ERR-16), each `std.<name>.<condition>`. A declaration
+  states what it needs of a call with `requires` and `expect` (FN-20). It
+  adds no tolerance, rounding or fallback a call does not ask for.
+- **STD-22.** Proposed: Every export has a documentation comment in the
+  language's form (SDOC-1 to SDOC-10), written as core writes its own:
+  what it gives, when it ticks, what it needs valid, the rules it rests on,
+  and an example that runs.
+
+## Natives
+
+The library declares none (STD-2).
+
+- **STD-23.** Proposed: A proposal for an exception to STD-2 states why core
+  should not hold the operation, and gives its contract page, its `native`
+  declaration, and what a provider must supply. Once the owner agrees it,
+  the declaration stands in the part `native` of its module,
+  `hgl/std/<name>/native.hgl`, and nowhere else, and the module's contract
+  lists it under a heading `Natives`. A contract with no such heading
+  requires none.
+
+## Releases
+
+- **STD-24.** Proposed: A release is a tag `MAJOR.MINOR.PATCH` of this
+  repository. It names the one release pair of the language and core
+  (FND-11) it is written against, and is used with a compiler that names
+  the same pair. With any other pair nothing is claimed.
+- **STD-25.** Proposed: A release is its `hgl/` tree: source, and no built
+  artifact. A build is given it as a source root. How a build names its
+  roots is the implementation's. A build that does not name the library
+  has none of it.
+- **STD-26.** Proposed: Between releases the library pins one core commit,
+  the submodule `spec/hgl_core`, and with it the language revision core
+  pins. A release's pin is its pair's.
+- **STD-27.** Proposed: The first of these that applies gives a release its
+  number. MAJOR rises where an export is removed or renamed, or where a
+  correct program observes a change. MINOR rises where an export or a
+  module is added, or where the pair alone changes. PATCH rises otherwise.
+
+## Tests
+
+- **STD-28.** Proposed: The library's tests check what its contracts add to
+  core. Each rule of a module's contract has a test that names it and fails
+  without it. No test restates a rule of core. A failure that is core's
+  behaviour is reported to core, where its conformance case belongs
+  (STD-5), and the library works round none.
+- **STD-29.** Proposed: A module's tests are of two kinds. Each export's
+  comment has an example that runs (SDOC-9): its common use. The module
+  `std_tests.<name>`, in `tests/<name>.hgl`, imports the library as a
+  program does and holds the rest: silence, equal ticks, an input that is
+  not valid, an empty collection, start and stop, and each failure. A
+  test's comment ends with `Rules:`, as a case of core does.
+- **STD-30.** Proposed: A test is value code or an `eval` over written
+  traces. None reads a wall clock, waits in real time, or declares a
+  native.
+- **STD-31.** Proposed: A release passes every test on one implementation at
+  its pair, built with core's source at the pin, and names that
+  implementation. The library claims no conformance of an implementation:
+  core's packs are that evidence.
+
+## Examples
+
+Proposed illustration, complete module (STD-13, STD-17), over the library's
+[first modules](modules.md). A program imports two operations, and gives
+one a type of its own:
+
+```hgl
+module examples.ledger
+
+use std.collection::{sum}
+use std.stream as stream
+
+struct Money { minor: i64 }
+
+impl const fn sum(items: list<Money>) -> Money {
+    var total = 0
+    for item in items { total += item.minor }
+    return Money(minor: total)
+}
+
+fn balance(change: i64) -> i64 => stream::running_sum(change)
+```
+
+`sum` is an operator, so `examples.ledger` adds its candidate for a list of
+`Money`. `running_sum` is a function: it already takes any type that has
+`+`. Deliberate rejection: `export fn map(value: i64) -> i64` in a module
+of the library, a prelude name (`name.duplicate`, UNIT-12). Not admitted in
+a module of the library, though the language takes each:
+`impl const fn add_(lhs: i64?, rhs: i64?) -> i64?`, a candidate of core's
+operator over the language's types (STD-18), and
+`native const fn sqrt(value: f64) -> f64` with no agreed exception (STD-2,
+STD-23). No execution is claimed.
+
+## Core boundary
+
+Core supplies the prelude, every native declaration, and all runtime
+conformance. The library requires core's exports as their contracts state
+them and nothing of an implementation beside core.
