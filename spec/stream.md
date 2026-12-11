@@ -53,8 +53,8 @@ fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
 - **STDSTREAM-5.** Agreed (STD-34). It gives the sum of the values `value`
   has published, and writes at each tick of `value`.
 - **STDSTREAM-6.** Proposed. The first value `value` publishes is the
-  sum: `T` is required to have `add_` and no additive identity, so the first
-  value seeds it. Before that tick `running_sum` has written nothing and its
+  sum: the only requirement on `T` is `add_(T, T) -> T`, and the first
+  publication seeds the sum. Before that tick `running_sum` has written nothing and its
   result is not valid. Each later write is `add_(prior_sum, current_value)`,
   in that order.
 - **STDSTREAM-7.** Proposed. Every tick of `value` is a write, one that
