@@ -15,11 +15,25 @@ struct Quote {
 
 fn sampled_int(beat: bool, value: i64) -> i64 => sample(beat, value)
 
-fn sampled_quote(beat: bool, value: atomic<Quote>) -> atomic<Quote> => sample(beat, value)
+fn sampled_quote(beat: bool, value: Quote) -> Quote => sample(beat, value)
 
 fn sampled_pair(beat: bool, value: list<f64, 2>) -> list<f64, 2> => sample(beat, value)
 
 fn sampled_text(beat: bool, value: str) -> str => sample(beat, value)
+
+fn sampled_prices(beat: bool, value: dict<str, f64>) -> dict<str, f64> => sample(beat, value)
+
+# Rejection case, STD-34: a tuple has no candidate of `sample` yet.
+fn sampled_tuple(beat: bool, value: atomic<tuple<i64, f64>>) -> atomic<tuple<i64, f64>> {
+    # expect-error(operator, "operator.no_candidate")
+    return sample(beat, value)
+}
+
+# Rejection case, STD-34: a window is not sampled (TYPE-11).
+fn sampled_window(beat: bool, value: rolling_window<f64, 3>) -> rolling_window<f64, 3> {
+    # expect-error(operator, "operator.no_candidate")
+    return sample(beat, value)
+}
 
 /**
 The first tick of `running_sum` gives the value itself, and each later one the
@@ -108,7 +122,8 @@ test sample_writes_an_equal_value_at_each_trigger {
 
 /**
 A struct is sampled where it is `all_valid`: a trigger while one field has no
-value writes nothing.
+value writes nothing, and nor does the tick that fills it with no trigger. The
+next trigger writes the struct whole.
 
 Rules:
     STD-34
@@ -116,11 +131,11 @@ Rules:
 Status:
     agreed
 */
-test sample_reads_a_struct_whole {
+test sample_reads_a_struct_only_when_all_valid {
     assert eval sampled_quote(
-        beat: [true, true],
-        value: [Quote(bid: 1.0, ask: 2.0), _],
-    ) == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 1.0, ask: 2.0)]
+        beat: [true, _, true, true],
+        value: [delta<Quote>(bid: 1.0), delta<Quote>(ask: 2.0), _, delta<Quote>(bid: 3.0)],
+    ) == [_, _, Quote(bid: 1.0, ask: 2.0), Quote(bid: 3.0, ask: 2.0)]
 }
 
 /**
@@ -138,4 +153,21 @@ test sample_reads_a_fixed_list_only_when_all_valid {
         beat: [true, _, true],
         value: [delta<list<f64, 2>>(updated: [0: 1.0]), delta<list<f64, 2>>(updated: [1: 2.0]), _],
     ) == [_, _, [1.0, 2.0]]
+}
+
+/**
+A dictionary is sampled where it is `valid`: the entries held at the trigger
+are written whole, and a later change alone writes nothing.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test sample_reads_a_dictionary_whole {
+    assert eval sampled_prices(
+        beat: [true, _, true],
+        value: [["a": 1.0], delta<dict<str, f64>>(updated: ["b": 2.0]), _],
+    ) == [["a": 1.0], _, ["a": 1.0, "b": 2.0]]
 }
