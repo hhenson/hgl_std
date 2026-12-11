@@ -2,22 +2,22 @@
 
 Status: STDCOLLECTION-1 to STDCOLLECTION-20. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
-**proposed**. `keyed` and `sum` are declared with their tests in
-[hgl_std#21](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/21). Examples are not executed.
+**proposed**. `keyed` and `sum` are declared with their tests as soon as
+both are ready (STD-36), in
+[hgl_std#24](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/pulls/24). Examples are not executed.
 
 `std.collection` is the contract page of the module (STD-16). The
 [library shape](library.md) says what a module is.
 
 ## What the module covers
 
-A collection's members: building a collection and summarising one. An
-operation that controls no activation and keeps no state is a value
-function, and a connection reaches it by lifting (STD-37).
+A collection's members: building a collection and summarising one. Value
+functions where possible, lifted onto connections (STD-37).
 
 | Category | Covers | Example functions |
 | --- | --- | --- |
 | Building | A collection made from the values a program has | `keyed` |
-| Summary of members | One value from a collection's members, where an empty collection has a defined result | `sum`; a mean, the least, the greatest |
+| Summary of members | One value from a collection's members | `sum`; a mean, the least, the greatest |
 | Order | The members in an order | An order |
 | Position | Where a member is. These need core's `len`, `in` and `remove`, not yet declared ([hgl_core#281](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/281), [hgl-compiler#1339](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1339)) | The position of a member |
 
@@ -34,11 +34,12 @@ every value it has published, is `std.stream`'s (STD-19).
 - **STDCOLLECTION-1.** Agreed (STD-33). An operation belongs to
   `std.collection` when it is about a collection's members: building a
   collection or summarising one.
-- **STDCOLLECTION-2.** Proposed. Where an operation has a meaning for
-  ordinary values, it is a value function or a value candidate, and its use on
-  a connection is its lift: the module writes no temporal candidate beside it
-  (STD-37, STD-19, FN-6). An operation that keeps state between invocations,
-  `keyed` for one, cannot be a `const fn`, and is a temporal function.
+- **STDCOLLECTION-2.** Proposed. Value functions first (STD-37): where an
+  operation controls no activation, keeps no state between invocations and
+  needs no `start` or `stop`, it is a `const fn` or a value candidate where
+  possible, and a connection reaches it by lifting (FN-6). A temporal body is
+  for what is of the stream itself (STD-19). `keyed` keeps state between
+  invocations, so it is a temporal function.
 - **STDCOLLECTION-3.** Proposed. `std.collection` adds no tolerance,
   rounding or fallback to a call (STD-21). `keyed` and `sum` declare no
   failure code: a failure is the language's or core's.
