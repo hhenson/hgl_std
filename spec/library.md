@@ -2,29 +2,9 @@
 
 ## Status
 
-Agreed by the owner on 2026-12-11:
-
-- **STD-10:** the first library has no real-time adaptor. Ruling recorded on
-  [hgl_core#395](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/395).
-- **STD-14 and STD-19, first part:** a name means one thing. `sum` is over a
-  collection's members; `running_sum` is over a stream's values. Answer B on
-  [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1).
-- **STD-8, first part:** a native is proposed only when a practical example
-  needs it. Answer D.
-- **STD-24, and the first parts of STD-25 and STD-27:** the library tags its own
-  releases as `YEAR.MONTH.COUNT`, each release names the spec and core pair it
-  targets, and a build is given a release's source. Answer E.
-
-Proposed:
-
-- Every other rule from STD-7 to STD-31.
-- In the rules above, the text after "Proposed:".
-
-Where natives live (answer C) is STD-2 in the [foundation](foundation.md), which
-is agreed. STD-7, STD-23 and the part of STD-8 after "Proposed:" spell it out
-and are proposed. The
-[modules](modules.md) and the [first example](first-example.md) give their own
-status.
+Agreed: STD-7 to STD-31, by the owner on 2026-12-11. The owner's answers
+they record are on [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1), and STD-10's ruling on
+[hgl_core#395](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/395).
 
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
@@ -40,7 +20,7 @@ flowchart TB
     C --> I[Implementation: compiler, engine, native providers]
 ```
 
-- **STD-7.** Proposed: Core holds what a syntax form binds, what a run
+- **STD-7.** Core holds what a syntax form binds, what a run
   wires, and the basic operations, basic mathematics among them. An
   operation beyond those is the library's, and by default it is one a
   program could have written: HGL over core's exports. Where that line
@@ -48,7 +28,7 @@ flowchart TB
   exports stays core's.
 - **STD-8.** A native, core's or the library's own, is proposed when a
   practical example needs it, and not before: the owner's answer D.
-  Proposed: An operation that needs a native is not written here
+  An operation that needs a native is not written here
   another way: no HGL approximation stands in for what a platform
   computes. A basic one is core's: the library proposes it in core's
   tracker and builds on it once core declares it. One whose behaviour is
@@ -56,12 +36,12 @@ flowchart TB
   library's module for its subject with a native of its own: the exception
   of STD-2, in the form of STD-23. Which of the two an operation is, the
   owner agrees, case by case, when the native is proposed.
-- **STD-9.** Proposed: The library is general: each operation serves a
+- **STD-9.** The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
 - **STD-10.** The first inventory has no real-time adaptor: no feed, socket
   or queue. Those wait for core's contract for outside events.
-- **STD-11.** Proposed: A module that requires no native runs unchanged on
+- **STD-11.** A module that requires no native runs unchanged on
   an implementation that conforms to core: it has no provider part and no
   source for one target. A module with an agreed exception runs where a
   provider supplies the natives its contract lists (STD-23), and nowhere
@@ -70,19 +50,19 @@ flowchart TB
 
 ## Modules and imports
 
-- **STD-12.** Proposed: A module is `std.<name>`: one level below `std`,
+- **STD-12.** A module is `std.<name>`: one level below `std`,
   named in the singular for its subject. There is no module `std`.
-- **STD-13.** Proposed: Nothing of the library is bound without a `use`. A
+- **STD-13.** Nothing of the library is bound without a `use`. A
   program imports what it names, `use std.stream::{sample}`, or qualifies
   it, `use std.stream as stream`. The library adds nothing to the prelude
   and takes no prelude name (UNIT-11, UNIT-12).
-- **STD-14.** A name means one thing: the owner's answer B. Proposed: It
+- **STD-14.** A name means one thing: the owner's answer B. It
   is exported by one module of the library, so two selective imports from
   the library never collide.
-- **STD-15.** Proposed: A module imports modules of core and of the
+- **STD-15.** A module imports modules of core and of the
   library, and nothing else. Core's mandatory module it has through the
   prelude.
-- **STD-16.** Proposed: `hgl/` is the library's one source root.
+- **STD-16.** `hgl/` is the library's one source root.
   `hgl/std/<name>.hgl` is the module `std.<name>`; further files of that
   module are its parts, `hgl/std/<name>/<part>.hgl`. `spec/<name>.md` is
   the module's contract. Its rules have a family of their own, `STD` and
@@ -90,7 +70,7 @@ flowchart TB
 
 ## Declarations
 
-- **STD-17.** Proposed: An export is a function where one body serves every
+- **STD-17.** An export is a function where one body serves every
   type its `requires` admits, read through named operator requirements
   (GEN-16). It is an operator where its candidates differ by type, or where
   a program gives it a type of its own by adding a candidate (GEN-4).
@@ -100,28 +80,28 @@ flowchart TB
   T has none, neither have they. A function that stores or forwards its
   value whole needs no such candidate: its one body takes them as it takes
   any type.
-- **STD-18.** Proposed: The library adds a candidate to an operator of core
+- **STD-18.** The library adds a candidate to an operator of core
   only for a type the library declares. No candidate of the library changes
   what a call over the language's and core's types selects (STD-3).
 - **STD-19.** An aggregate of a collection's members and one of a stream's
   values take different names. `sum` is of a collection's members, lifted
   onto connections, and `running_sum` of a stream's values, and so for a
-  mean, a least and a greatest: the owner's answer B. Proposed: Every
+  mean, a least and a greatest: the owner's answer B. Every
   operation that has a meaning for ordinary values is a value function or
   a value candidate, and its use on connections is its lift (FN-6): the
   library writes no temporal candidate beside it. A temporal body is
   written for what is of the stream itself: its ticks, its time, what it
   keeps. An operation over a stream's history takes a name of its own.
-- **STD-20.** Proposed: Names are whole words in `snake_case`, with no
+- **STD-20.** Names are whole words in `snake_case`, with no
   trailing underscore: that form is for the identities core binds to
   syntax. An option is a configuration parameter with a default (FN-18),
   of core's enum where core has one for the choice. What is fixed where the
   graph is built is `const`.
-- **STD-21.** Proposed: A module declares its failure codes in its one
+- **STD-21.** A module declares its failure codes in its one
   `errors` block (ERR-16), each `std.<name>.<condition>`. A declaration
   states what it needs of a call with `requires` and `expect` (FN-20). It
   adds no tolerance, rounding or fallback a call does not ask for.
-- **STD-22.** Proposed: Every export has a documentation comment in the
+- **STD-22.** Every export has a documentation comment in the
   language's form (SDOC-1 to SDOC-10), written as core writes its own:
   what it gives, when it ticks, what it needs valid, the rules it rests on,
   and an example that runs.
@@ -130,7 +110,7 @@ flowchart TB
 
 By default the library declares none (STD-2), and it declares none today.
 
-- **STD-23.** Proposed: A proposal for an exception to STD-2 states why the
+- **STD-23.** A proposal for an exception to STD-2 states why the
   operation's behaviour is not core's (STD-8), and gives its contract page,
   its `native` declaration, and what a provider must supply. Once the
   owner agrees it, the declaration stands in the part `native` of its
@@ -149,44 +129,44 @@ By default the library declares none (STD-2), and it declares none today.
   other pair nothing is claimed. The owner's answer E.
 - **STD-25.** A user fetches the release for their compiler's pair, and a
   build is given its `hgl/` tree as a source root: the owner's answer E.
-  Proposed: A release is that tree: source, and no built artifact. How a
+  A release is that tree: source, and no built artifact. How a
   build names its roots is the implementation's. A build that does not
   name the library has none of it.
-- **STD-26.** Proposed: Between releases the library pins one core commit,
+- **STD-26.** Between releases the library pins one core commit,
   the submodule `spec/hgl_core`, and with it the language revision core
   pins. A release's pin is its pair's.
 - **STD-27.** A release's number is the library's own. It is no compiler's
   and no pair's, and it tells when the release was made, not what it
   changes. A release needs no compiler release, so several may name one
   pair: the greatest number among them is the latest. The owner's answer
-  E. Proposed: a release's notes state its pair, each export it removes or
+  E. A release's notes state its pair, each export it removes or
   renames, each change a correct program observes, and each export or
   module it adds.
 
 ## Tests
 
-- **STD-28.** Proposed: The library's tests check what its contracts add to
+- **STD-28.** The library's tests check what its contracts add to
   core. Each rule of a module's contract has a test that names it and fails
   without it. No test restates a rule of core. A failure that is core's
   behaviour is reported to core, where its conformance case belongs
   (STD-5), and the library works round none.
-- **STD-29.** Proposed: A module's tests are of two kinds. Each export's
+- **STD-29.** A module's tests are of two kinds. Each export's
   comment has an example that runs (SDOC-9): its common use. The module
   `std_tests.<name>`, in `tests/<name>.hgl`, imports the library as a
   program does and holds the rest: silence, equal ticks, an input that is
   not valid, an empty collection, start and stop, and each failure. A
   test's comment ends with `Rules:`, as a case of core does.
-- **STD-30.** Proposed: A test is value code or an `eval` over written
+- **STD-30.** A test is value code or an `eval` over written
   traces. None reads a wall clock, waits in real time, or declares a
   native.
-- **STD-31.** Proposed: A release passes every test on one implementation at
+- **STD-31.** A release passes every test on one implementation at
   its pair, built with core's source at the pin, and names that
   implementation. The library claims no conformance of an implementation:
   core's packs are that evidence.
 
 ## Examples
 
-Proposed illustration, complete module (STD-13, STD-17), over the library's
+Illustration, complete module (STD-13, STD-17), over the library's
 [first modules](modules.md). A program imports two operations, and gives
 one a type of its own:
 

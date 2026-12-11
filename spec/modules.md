@@ -1,22 +1,38 @@
 # Modules
 
-Status: proposed, STD-32 to STD-34. No module is declared yet. The
+Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The
 [library shape](library.md) says what a module is.
 
 ## Rules
 
-- **STD-32.** Proposed: A module or an export is added when a practical
+- **STD-32.** A module or an export is added when a practical
   example needs it. Its contract page may land first, as proposed. Its HGL
   and its tests land in one change, and nothing is exported without all
   three.
-- **STD-33.** Proposed: The first modules are `std.stream`,
-  `std.collection` and `std.source`, with the six operations of the first
-  table: what the [first example](first-example.md) needs.
-- **STD-34.** Proposed: The second table names the subjects later
-  operations go under. It reserves those module names. It agrees no
-  operation, and for none whether it is core's or the library's (STD-8).
+- **STD-33.** The library's modules are those of the module
+  table. Each holds the operations its description covers. The examples
+  show what belongs in a module; they declare nothing, and decide for none
+  whether it is core's or the library's (STD-8).
+- **STD-34.** The operations table declares the library's first
+  operations: the six the [first example](first-example.md) needs. Each is
+  HGL over the core exports its last column names.
 
-## First operations
+## Module table
+
+| Module | Covers | For example |
+| --- | --- | --- |
+| `std.stream` | One stream over time: what it has published so far, and when a value is passed on. These keep state or control activation, so they are temporal functions | `running_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
+| `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37) | `sum`, `keyed`; a mean, the least and the greatest, an order, the position of a member |
+| `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
+| `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | Special functions, statistical distributions |
+| `std.text` | Text. Natives throughout, by the same agreement | Splitting, searching, changing case, trimming |
+| `std.calendar` | Dates and times. Natives, by the same agreement | The year, month or weekday of a date; the hour of a time |
+| `std.testing` | A program's tests: value functions over a trace | A trace's values, its times, whether two values are close |
+
+A window needs no module: a `rolling_window` given to a value function is
+the list it holds (FN-12), so `std.collection` serves it.
+
+## Operations
 
 | Module | Declaration | Gives | Writes | Written over |
 | --- | --- | --- | --- | --- |
@@ -87,23 +103,3 @@ operation (RED-2).
 `expect period > 0s raises "std.source.period"` (FN-20, STD-21). Their
 timing rests on SOURCE-2 and SOURCE-3, whose timing sentences are proposed
 in the language.
-
-## Later subjects
-
-| Module | Subject | What a later example may bring | Waits on |
-| --- | --- | --- | --- |
-| `std.stream` | One stream's ticks | A count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics | Nothing |
-| `std.collection` | Building and summarising collections | A mean, the least and the greatest, an order, a position of a member | Core's `len`, `in` and `remove` for some |
-| `std.source` | Streams from constants and the run's time | One value at the start, a value at a time | Nothing |
-| `std.math` | Numbers | Mathematics beyond core's basic operations | The owner's agreement, case by case, of what is core's and what is the library's with a native (STD-8) |
-| `std.text` | Text | Splitting, searching, case, trimming | Natives throughout: the same agreement (STD-8) |
-| `std.calendar` | Dates and times | The parts of a date and of a time | Natives: the same agreement (STD-8) |
-| `std.testing` | A program's tests | Value functions over a trace: its values, its times, closeness | Nothing |
-
-A window needs no module: a `rolling_window` given to a value function is
-the list it holds (FN-12), so `std.collection` serves it.
-
-## Core boundary
-
-Each operation of the first table is HGL over the core exports its last
-column names.
