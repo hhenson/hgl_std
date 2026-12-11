@@ -4,11 +4,13 @@ Status: proposed, STD-7 to STD-31, but for STD-10, which is agreed: owner
 ruling, 2026-12-11, recorded in
 [core's #395](https://github.com/hhenson/hgl_core/issues/395). The owner's
 answers of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1), are what two groups of
-these rules word, and their wording is proposed: a name means one thing
+[#1](https://github.com/hhenson/hgl_std/issues/1), are what three groups
+of these rules word, and their wording is proposed: a name means one thing
 (STD-14, STD-19); basic operations are core's, and behaviour that is truly
 not core's may stand here with a native, each case agreed with the owner
-(STD-7, STD-8, STD-23). The [foundation](foundation.md) is agreed. The [modules](modules.md) and the
+(STD-7, STD-8, STD-23); the library tags its own releases in the project's
+format, each naming its release pair (STD-24 to STD-27). The
+[foundation](foundation.md) is agreed. The [modules](modules.md) and the
 [first example](first-example.md) are proposed with this page.
 
 Rule IDs of the language and of core are theirs:
@@ -123,10 +125,13 @@ By default the library declares none (STD-2), and it declares none today.
 
 ## Releases
 
-- **STD-24.** Proposed: A release is a tag `MAJOR.MINOR.PATCH` of this
-  repository. It names the one release pair of the language and core
-  (FND-11) it is written against, and is used with a compiler that names
-  the same pair. With any other pair nothing is claimed.
+- **STD-24.** Proposed: A release is a tag of this repository in the
+  project's release format, `YEAR.MONTH.COUNT` with no prefix: the year and
+  the month it is made in, and its count among the library's releases of
+  that month, from 1. `2026.12.1` is the first of December 2026. It names
+  the one release pair of the language and core (FND-11) it is written
+  against, and is used with a compiler that names the same pair. With any
+  other pair nothing is claimed.
 - **STD-25.** Proposed: A release is its `hgl/` tree: source, and no built
   artifact. A build is given it as a source root. How a build names its
   roots is the implementation's. A build that does not name the library
@@ -134,10 +139,12 @@ By default the library declares none (STD-2), and it declares none today.
 - **STD-26.** Proposed: Between releases the library pins one core commit,
   the submodule `spec/hgl_core`, and with it the language revision core
   pins. A release's pin is its pair's.
-- **STD-27.** Proposed: The first of these that applies gives a release its
-  number. MAJOR rises where an export is removed or renamed, or where a
-  correct program observes a change. MINOR rises where an export or a
-  module is added, or where the pair alone changes. PATCH rises otherwise.
+- **STD-27.** Proposed: A release's number is the library's own. It is no
+  compiler's and no pair's, and it tells when the release was made, not
+  what it changes. A release needs no compiler release, so several may
+  name one pair: the greatest number among them is the latest. A release's
+  notes state its pair, each export it removes or renames, each change a
+  correct program observes, and each export or module it adds.
 
 ## Tests
 
