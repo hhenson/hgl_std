@@ -63,7 +63,9 @@ Returns:
     The value `value` holds at the tick of `trigger`.
 
 Ticks:
-    At each tick of `trigger` at which `value` is read whole.
+    At each tick of `trigger` at which `value` is read whole, unless the value
+    written is one that is no tick (TIME-7): a set that holds the members it
+    wrote before, an empty list or dictionary given to a valid empty one.
 
 Validity:
     Valid from the first such tick.
