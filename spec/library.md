@@ -77,9 +77,12 @@ flowchart TB
   type its `requires` admits, read through named operator requirements
   (GEN-16). It is an operator where its candidates differ by type, or where
   a program gives it a type of its own by adding a candidate (GEN-4).
-  Support for a `T?` or a `result<T, error>` is one more candidate, which
+  Where an operation works on the T inside a `T?` or a
+  `result<T, error>`, its support for them is one more candidate, which
   takes it whole, tests it and gives the rest to the candidate for T. Where
-  T has none, neither have they.
+  T has none, neither have they. A function that stores or forwards its
+  value whole needs no such candidate: its one body takes them as it takes
+  any type.
 - **STD-18.** Proposed: The library adds a candidate to an operator of core
   only for a type the library declares. No candidate of the library changes
   what a call over the language's and core's types selects (STD-3).
