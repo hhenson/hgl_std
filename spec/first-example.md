@@ -1,10 +1,11 @@
 # First example: a desk
 
-Status: proposed, STD-35 and STD-36, but for two owner rulings recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1): the desk is the first
-practical example (2026-12-11), and the prerequisite STD-36 cites
-(2026-11-27). It is the practical example the
-[first modules](modules.md) are declared for.
+Status: STD-35 is agreed, but for its sentence that begins "Proposed:":
+the owner's answer A of 2026-12-11, recorded in
+[#1](https://github.com/hhenson/hgl_std/issues/1). STD-36 is proposed, but
+for the prerequisite it cites, the owner's ruling of 2026-11-27 recorded
+there. It is the practical example the [first modules](modules.md) are
+declared for.
 
 A desk nets its fills into positions by instrument, values each position at
 its price, and reports the total each period. It runs in simulation, with
@@ -12,9 +13,10 @@ no real-time adaptor (STD-10).
 
 ## Rules
 
-- **STD-35.** Proposed: The first practical example is the desk below. It
-  is kept in `examples/desk/` as a program that names the library as a
-  build does, and its tests run with the library's (STD-31).
+- **STD-35.** The first practical example is the desk below: the owner's
+  answer A. Proposed: It is kept in `examples/desk/` as a program that
+  names the library as a build does, and its tests run with the library's
+  (STD-31).
 - **STD-36.** Proposed: Its six operations are the library's first exports
   (STD-33), declared together. None is declared before
   [hgl-compiler#370](https://github.com/hhenson/hgl-compiler/issues/370),
