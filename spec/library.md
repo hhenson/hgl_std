@@ -1,20 +1,29 @@
 # Library shape
 
-Status: STD-10 and STD-24 are agreed. In STD-8, STD-14, STD-19, STD-25
-and STD-27 what stands before "Proposed:" is agreed, and what follows it
-is proposed. The other rules of STD-7 to STD-31 are proposed. The agreed
-text is the owner's. STD-10 is the ruling of 2026-12-11 recorded in
-[core's #395](https://github.com/hhenson/hgl_core/issues/395). The rest
-are the answers of 2026-12-11 recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1): B, a name means one
-thing, and an aggregate of a collection and one of a stream take
-different names (STD-14, STD-19); D, a native is proposed when a
-practical example needs it (STD-8); E, the library tags its own releases
-in the project's format, each naming its release pair, and a build is
-given a release's source (STD-24, STD-25, STD-27). Answer C is STD-2 of
-the [foundation](foundation.md), which is agreed: STD-7, STD-23 and the
-rest of STD-8 word it, and are proposed. The [modules](modules.md) and
-the [first example](first-example.md) state their own status.
+## Status
+
+Agreed by the owner on 2026-12-11:
+
+- **STD-10:** the first library has no real-time adaptor. Ruling recorded on
+  [hgl_core#395](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/395).
+- **STD-14 and STD-19, first part:** a name means one thing. `sum` is over a
+  collection's members; `running_sum` is over a stream's values. Answer B on
+  [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1).
+- **STD-8, first part:** a native is proposed only when a practical example
+  needs it. Answer D.
+- **STD-24, and the first parts of STD-25 and STD-27:** the library tags its own
+  releases as `YEAR.MONTH.COUNT`, each release names the spec and core pair it
+  targets, and a build is given a release's source. Answer E.
+
+Proposed:
+
+- Every other rule from STD-7 to STD-31.
+- In the rules above, the text after "Proposed:".
+
+Where natives live (answer C) is STD-2 in the [foundation](foundation.md), which
+is agreed. STD-7, STD-8 and STD-23 spell it out and are proposed. The
+[modules](modules.md) and the [first example](first-example.md) give their own
+status.
 
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),

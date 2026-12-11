@@ -1,11 +1,14 @@
 # First example: a desk
 
-Status: STD-35 is agreed, but for its sentence that begins "Proposed:":
-the owner's answer A of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1). STD-36 is proposed, but
-for the prerequisite it cites, the owner's ruling of 2026-11-27 recorded
-there. It is the practical example the [first modules](modules.md) are
-declared for.
+## Status
+
+- **Agreed (owner, 2026-12-11):** the desk is the first practical example: the
+  first sentence of STD-35. Answer A on [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1).
+- **Agreed (owner, 2026-11-27):** the desk waits for `map` and `reduce` on the
+  C++ target, the prerequisite STD-36 cites.
+- **Proposed:** the rest of STD-35, and STD-36.
+
+The [first modules](modules.md) are declared for this example.
 
 A desk nets its fills into positions by instrument, values each position at
 its price, and reports the total each period. It runs in simulation, with
