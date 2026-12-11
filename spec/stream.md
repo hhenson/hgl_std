@@ -33,13 +33,10 @@ for none whether it is core's or the library's (STD-33, STD-8).
 - **STDSTREAM-2.** Proposed. No export of `std.stream` is a `const fn`. An
   operation that controls no activation, keeps no state between invocations
   and needs no `start` or `stop` is a value function in the module of its
-  subject, and a stream reaches it by lifting (STD-37, STD-19, FN-6). Nothing
-  of `std.stream` is written twice, once as a value function and once as a
-  temporal one.
+  subject, and a stream reaches it by lifting (STD-37, STD-19, FN-6).
 - **STDSTREAM-3.** Proposed. `std.stream` adds no tolerance, rounding or
-  fallback to a call (STD-21). Of the two operations, `sample` declares no
-  failure code and `running_sum` none: a failure is the language's or
-  core's.
+  fallback to a call (STD-21). `running_sum` and `sample` declare no failure
+  code: a failure is the language's or core's.
 
 ### running_sum
 
@@ -113,8 +110,8 @@ operator sample<T>(trigger: signal, value: T) -> T
   before, an empty list or dictionary given to a valid empty one, the
   trigger's tick leaves it silent.
 - **STDSTREAM-15.** Proposed. `sample` writes at a tick of `trigger` and at
-  no tick of `value`, so two triggers in one cycle write once, and a value
-  that changes between triggers is seen only at the next.
+  no tick of `value`. The values `value` takes between two ticks of
+  `trigger` are not written; the one it holds at the trigger is.
 
 Illustration, not executed. `trigger` and `value` over six cycles; `-` is no
 tick:
@@ -136,6 +133,5 @@ not, it is silent.
 ## Core boundary
 
 `std.stream` is HGL over `state`, `+`, `modified`, `valid` and `all_valid`
-and needs no native (STD-2). A call to it from a connection is a call of a
-temporal function, and a value function lifted over a connection is not one
-(STD-19). It requires core's exports as their contracts state them.
+and needs no native (STD-2). It requires core's exports as their contracts
+state them.
