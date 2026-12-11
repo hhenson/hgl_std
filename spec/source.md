@@ -67,8 +67,12 @@ END-5), and the library adds nothing to it.
   and core say a publication does (TIME-7, END-5). A delta that names no
   change where the result is valid is no tick: a set given the members it
   holds, an empty list or dictionary given to a valid empty one. Where the
-  result is not valid, an empty delta of a set, a list or a dictionary
-  makes it a valid empty value (TIME-7).
+  result of a set, a list or a dictionary was never published or was
+  wholly invalidated, an empty delta makes it a valid empty value. A
+  growing list whose last valid position lost its value keeps its size: an
+  empty delta leaves it invalid and is no tick, until an entry gives a
+  position a value or truncates it with `size_modified: 0`, which
+  publishes a valid empty list (TIME-7).
 - **STDSOURCE-4.** Proposed: After its last entry `paced` finishes
   (SOURCE-4) and writes nothing. Its result keeps the last value and is not
   invalidated (TIME-7). An empty `values` never ticks and leaves the result
