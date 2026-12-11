@@ -1,11 +1,13 @@
 # First example: a desk
 
-Status: STD-35 is agreed, but for its sentence that begins "Proposed:":
-the owner's answer A of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1). STD-36 is proposed, but
-for the prerequisite it cites, the owner's ruling of 2026-11-27 recorded
-there. It is the practical example the [first modules](modules.md) are
-declared for.
+## Status
+
+- **Agreed (owner, 2026-12-11):** STD-35 and STD-36. The desk is the first
+  practical example. Answer A on [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1).
+- **Agreed (owner, 2026-12-11):** when each operation is declared, STD-36.
+  `map` and `reduce` on the C++ target are no prerequisite.
+
+The [first modules](modules.md) are declared for this example.
 
 A desk nets its fills into positions by instrument, values each position at
 its price, and reports the total each period. It runs in simulation, with
@@ -14,19 +16,22 @@ no real-time adaptor (STD-10).
 ## Rules
 
 - **STD-35.** The first practical example is the desk below: the owner's
-  answer A. Proposed: It is kept in `examples/desk/` as a program that
+  answer A. It is kept in `examples/desk/` as a program that
   names the library as a build does, and its tests run with the library's
   (STD-31).
-- **STD-36.** Proposed: Its six operations are the library's first exports
-  (STD-33), declared together. None is declared before
-  [hgl-compiler#370](https://github.com/hhenson/hgl-compiler/issues/370),
-  the native candidates of core's `map` and `reduce` on the C++ target:
-  owner ruling, 2026-11-27, recorded in
-  [#1](https://github.com/hhenson/hgl_std/issues/1).
+- **STD-36.** Its six operations are the library's first exports
+  (STD-34). `running_sum`, `sample`, `keyed` and `sum` are declared as soon
+  as their HGL and tests are ready (STD-32). `paced` and `every` are declared
+  once [hgl-compiler#1563](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1563) (a source's `while`),
+  [hgl-compiler#1331](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1331) and
+  [hgl-compiler#1332](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1332) (`expect`) and
+  [hgl-compiler#1301](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1301) (a module's `errors`)
+  have landed. Owner rulings, 2026-12-11, recorded in
+  [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1).
 
 ## The program
 
-Proposed illustration, complete module and application. Conformance is
+Illustration, complete module and application. Conformance is
 planned; no execution is claimed.
 
 ```hgl

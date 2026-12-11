@@ -1,0 +1,158 @@
+# std.collection
+
+Status: STDCOLLECTION-1 to STDCOLLECTION-20. Rules marked **agreed** restate
+the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
+**proposed**. `keyed` and `sum` are declared with their tests as soon as
+both are ready (STD-36), in
+[hgl_std#24](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/pulls/24). Examples are not executed.
+
+`std.collection` is the contract page of the module (STD-16). The
+[library shape](library.md) says what a module is.
+
+## What the module covers
+
+A collection's members: building a collection and summarising one. Value
+functions where possible, lifted onto connections (STD-37).
+
+| Category | Covers | Example functions |
+| --- | --- | --- |
+| Building | A collection made from the values a program has | `keyed` |
+| Summary of members | One value from a collection's members | `sum`; a mean, the least, the greatest |
+| Order | The members in an order | An order |
+| Position | Where a member is. These need core's `len`, `in` and `remove`, not yet declared ([hgl_core#281](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/281), [hgl-compiler#1339](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1339)) | The position of a member |
+
+A window needs no module: a `rolling_window` given to a value function is
+the list it holds (FN-12), so `std.collection` serves it.
+
+Only `keyed` and `sum` are contracts here (STD-34). The other examples show
+what belongs in the module; they declare nothing and decide for none whether
+it is core's or the library's (STD-33, STD-8). A stream's own aggregate, over
+every value it has published, is `std.stream`'s (STD-19).
+
+## Rules
+
+- **STDCOLLECTION-1.** Agreed (STD-33). An operation belongs to
+  `std.collection` when it is about a collection's members: building a
+  collection or summarising one.
+- **STDCOLLECTION-2.** Proposed. Value functions first (STD-37): where an
+  operation controls no activation, keeps no state between invocations and
+  needs no `start` or `stop`, it is a `const fn` or a value candidate where
+  possible, and a connection reaches it by lifting (FN-6). A temporal body is
+  for what is of the stream itself (STD-19). `keyed` keeps state between
+  invocations, so it is a temporal function.
+- **STDCOLLECTION-3.** Proposed. `std.collection` adds no tolerance,
+  rounding or fallback to a call (STD-21). `keyed` and `sum` declare no
+  failure code: a failure is the language's or core's.
+
+### keyed
+
+```hgl
+fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>>
+```
+
+- **STDCOLLECTION-4.** Agreed (STD-34). `keyed` is a function: one body
+  serves every `K` and `V` (STD-17). It is HGL over core's `delta_value` and a
+  dictionary's delta.
+- **STDCOLLECTION-5.** Agreed (STD-34). It gives a dictionary that holds,
+  under each key, the last value written under it. It removes no entry.
+- **STDCOLLECTION-6.** Agreed (STD-34). It writes at each tick of `value`
+  while `key` is valid: the entry under the key `key` then holds. A tick of
+  `key` alone writes nothing, and a value that ticks while `key` is not valid
+  is dropped.
+- **STDCOLLECTION-7.** Proposed. `key` and `value` are each taken whole,
+  as an `atomic` (TYPE-16): no key is read part published, and a collection, a
+  tuple or a struct is given as an `atomic`. A published null of an
+  `atomic<W?>` is the value written. The key used is the one `key` holds at
+  the tick of `value`, whatever `key` did since the tick before.
+- **STDCOLLECTION-8.** Proposed. A dropped value is not kept. A later tick
+  of `key` writes nothing, so the entry waits for the next tick of `value`.
+- **STDCOLLECTION-9.** Proposed. A write sets the one entry and leaves
+  every other as it was. The result is not valid before the first write, and
+  after it holds every key written, none removed.
+- **STDCOLLECTION-10.** Proposed. Whether a write is a tick is the
+  language's and core's (TIME-7, END-5). `keyed` adds nothing to it, and no
+  guard (STD-21).
+
+Illustration, not executed. `_` is a cycle where the input does not tick:
+
+```hgl
+assert eval keyed(
+    key: [_, "a", "b", _, "a", _],
+    value: [9, 1, 2, 3, _, 5],
+) == [
+    _,
+    ["a": 1],
+    ["a": 1, "b": 2],
+    ["a": 1, "b": 3],
+    _,
+    ["a": 5, "b": 3],
+]
+```
+
+Cycle 1: the key is not valid, so 9 is dropped. Cycle 4: `key` holds `"b"`,
+so 3 replaces 2. Cycle 5: `key` alone ticks and nothing is written. Cycle 6:
+`key` holds `"a"`, so 5 replaces 1; `"b"` is not removed.
+
+### sum
+
+```hgl
+operator sum<C, V>(items: C) -> V
+```
+
+- **STDCOLLECTION-11.** Agreed (STD-34). `sum` is an operator: its
+  candidates differ by collection, and a program adds one for a type of its
+  own (STD-17, GEN-4). It is HGL over core's `for` and `+`.
+- **STDCOLLECTION-12.** Agreed (STD-34). It gives the sum of a list's
+  members or of a dictionary's values; of none, zero.
+- **STDCOLLECTION-13.** Agreed (STD-34). As a connection, it writes at each
+  tick of its collection the lift is given (FN-6).
+- **STDCOLLECTION-14.** Proposed. The first candidates are value
+  candidates, each a `const fn` (STD-37), for `list<V>`, `list<V, N>` and
+  `dict<K, V>`, with `V` an `i64` or an `f64`. Given a collection value,
+  a value function reads the sum of the members it holds.
+- **STDCOLLECTION-15.** Proposed. A set has no candidate yet, and no set
+  holds an `f64` (TYPE-1). A call that gives a set rejects.
+- **STDCOLLECTION-16.** Proposed. Every member is added from zero, the zero
+  of `V`: `0` for an `i64`, `0.0` for an `f64`. A list's members are added in
+  its order, and a dictionary's values in the order it gives, which the
+  language does not fix (CTRL-12). The last digits of an `f64` sum of a
+  dictionary may so differ between implementations. An empty collection gives
+  zero.
+- **STDCOLLECTION-17.** Proposed. The sum is `+`'s and nothing else's: `sum`
+  adds no guard against overflow or NaN (STD-21), and a failure of `+` fails
+  the node.
+- **STDCOLLECTION-18.** Proposed. On a connection `sum` is the lift of its
+  candidates and nothing else (STD-19, FN-6). The lift is given a collection
+  where the table says, and adds what it says:
+
+  | Collection | The lift is given it | What is added |
+  | --- | --- | --- |
+  | `list<V>` | Where it is `valid` (FN-12) | Every position. One that holds no value is NaN for an `f64`, and so is the sum; for an `i64` the read fails the node (`value.unset_read`, TIME-1) |
+  | `list<V, N>` | Where it is `all_valid` (FN-12) | Every position |
+  | `dict<K, V>` | Where it is `valid` (FN-12) | The value of each entry that has one (TIME-1) |
+
+- **STDCOLLECTION-19.** Proposed. On a connection `sum` is evaluated at each
+  tick of its collection, and writes the sum, an equal one included. A
+  collection that is not given to the lift at a tick writes nothing at it.
+- **STDCOLLECTION-20.** Proposed. A growing `list<i64>` that holds 1 and 3
+  with a gap between them so fails at its tick (STDCOLLECTION-18), and gives
+  no 4. A caller that wants the members that are valid added as each changes
+  writes core's `reduce(add_, items, 0)`, which is another operation (RED-2).
+
+Illustration, not executed:
+
+```hgl
+assert eval sum(items: [[1, 2], [2, 1], _, [1, 2, 3]]) == [3, 3, _, 6]
+assert eval sum(items: [["a": 1.5, "b": 2.0], ["a": 1.5, "b": 2.0, "c": 1.0]])
+    == [3.5, 4.5]
+```
+
+In the first, the second write equals the first and is still a write. A
+program adds a candidate for a type of its own as the [library shape](library.md) shows.
+
+## Core boundary
+
+`std.collection` is HGL over `delta_value`, a dictionary's delta, `for` and
+`+`, and needs no native (STD-2). It requires core's exports as their
+contracts state them. An operation of the Position category waits for core's
+`len`, `in` and `remove`.

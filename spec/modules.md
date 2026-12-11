@@ -1,27 +1,44 @@
 # Modules
 
-Status: proposed, STD-32 to STD-34. No module is declared yet. The
+Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The
 [library shape](library.md) says what a module is.
 
 ## Rules
 
-- **STD-32.** Proposed: A module or an export is added when a practical
+- **STD-32.** A module or an export is added when a practical
   example needs it. Its contract page may land first, as proposed. Its HGL
   and its tests land in one change, and nothing is exported without all
   three.
-- **STD-33.** Proposed: The first modules are `std.stream`,
-  `std.collection` and `std.source`, with the six operations of the first
-  table: what the [first example](first-example.md) needs.
-- **STD-34.** Proposed: The second table names the subjects later
-  operations go under. It reserves those module names. It agrees no
-  operation, and for none whether it is core's or the library's (STD-8).
+- **STD-33.** The library's modules are those of the module
+  table. Each holds the operations its description covers. The examples
+  show what belongs in a module; they declare nothing, and decide for none
+  whether it is core's or the library's (STD-8).
+- **STD-34.** The operations table gives the contracts of the
+  library's first operations: the six the [first example](first-example.md)
+  needs. STD-36 says when they are declared. Each is
+  HGL over the core exports its last column names.
 
-## First operations
+## Module table
+
+| Module | Covers | For example |
+| --- | --- | --- |
+| `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `running_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
+| `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `keyed`; a mean, the least and the greatest, an order, the position of a member |
+| `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
+| `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | Special functions, statistical distributions |
+| `std.text` | Text. Natives throughout, by the same agreement | Splitting, searching, changing case, trimming |
+| `std.calendar` | Dates and times. Natives, by the same agreement | The year, month or weekday of a date; the hour of a time |
+| `std.testing` | A program's tests: value functions over a trace | A trace's values, its times, whether two values are close |
+
+A window needs no module: a `rolling_window` given to a value function is
+the list it holds (FN-12), so `std.collection` serves it.
+
+## Operations
 
 | Module | Declaration | Gives | Writes | Written over |
 | --- | --- | --- | --- | --- |
 | `std.stream` | `fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
-| `std.stream` | `operator sample<T>(trigger: signal, value: T) -> T` | The value `value` holds, read whole | At each tick of `trigger` at which `value` is read whole. A tick of `value` alone writes nothing | `modified`, `valid`, `all_valid` |
+| `std.stream` | `operator sample<T>(trigger: signal, value: T) -> T` | The value `value` holds, read whole. `value` is a scalar, an enum, a list, a set, a dictionary or a struct; any other type rejects | At each tick of `trigger` at which `value` is read whole. A tick of `value` alone writes nothing | `modified`, `valid`, `all_valid` |
 | `std.collection` | `fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>>` | A dictionary that holds, under each key, the last value written under it. It removes no entry | At each tick of `value` while `key` is valid: the entry under the key `key` then holds. A tick of `key` alone writes nothing, and a value that ticks while `key` is not valid is dropped | `delta_value`, a dictionary's delta |
 | `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's members or of a dictionary's values; of none, zero | As a connection, at each tick of its collection the lift is given | `for`, `+` |
 | `std.source` | `fn paced<T>(const values: list<delta<T>>, const period: duration) -> T` | Each of `values` in turn, and then nothing | The first one `period` after the start, the rest `period` apart | `yield` |
@@ -54,11 +71,31 @@ of an `atomic<W?>` among them (TYPE-16), so `keyed` writes under its key
 the value `value` holds, whatever `key` did since the tick before. Its key
 is whole too: no key is read part published.
 
-`sample` is an operator: its candidates differ by what a whole read needs.
-One takes a struct and one a fixed list, each read where it is
-`all_valid`; one takes every other type, read where it is `valid`. A tuple
-has none yet, and a call that gives one rejects. A window is not sampled:
-its result takes arrivals alone (TYPE-11).
+`sample` is an operator. Its candidates are for these kinds of `value`
+only, and differ by what a whole read needs:
+
+| `value` | Covers | Read where it is |
+| --- | --- | --- |
+| A scalar or an enum | `bool`, `i64`, `f64`, `str`, `bytes`, `date`, `time`, `datetime`, `duration`, `civil_datetime`, `timezone`, `zoned_datetime`, `zoned_time`, `tenor`, and every enum | `valid` |
+| An unsized list | `list<V>`, any `V` | `valid` |
+| A set | `set<E>`, any `E` | `valid` |
+| A dictionary | `dict<K, V>`, any `K` and `V` | `valid` |
+| A struct | Every struct | `all_valid` |
+| A fixed list | `list<V, N>`, any `V` and `N` | `all_valid` |
+
+Any other type has no candidate until one is added, and a call that gives
+one rejects: a tuple, and a nullable value such as an `i64?`. A window is
+not sampled: its result takes arrivals alone (TYPE-11).
+
+```hgl
+use std.stream::{sample}
+
+fn price_at(beat: bool, price: f64) -> f64 => sample(beat, price)
+fn pair_at(beat: bool, pair: tuple<i64, f64>) -> tuple<i64, f64> => sample(beat, pair)
+```
+
+`price_at` samples a scalar, read where `price` is `valid`. `pair_at`
+rejects: no candidate takes a tuple.
 
 `sum` is an operator: its candidates differ by collection, and a program
 adds one for a type of its own. Its first candidates are value candidates,
@@ -87,23 +124,3 @@ operation (RED-2).
 `expect period > 0s raises "std.source.period"` (FN-20, STD-21). Their
 timing rests on SOURCE-2 and SOURCE-3, whose timing sentences are proposed
 in the language.
-
-## Later subjects
-
-| Module | Subject | What a later example may bring | Waits on |
-| --- | --- | --- | --- |
-| `std.stream` | One stream's ticks | A count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics | Nothing |
-| `std.collection` | Building and summarising collections | A mean, the least and the greatest, an order, a position of a member | Core's `len`, `in` and `remove` for some |
-| `std.source` | Streams from constants and the run's time | One value at the start, a value at a time | Nothing |
-| `std.math` | Numbers | Mathematics beyond core's basic operations | The owner's agreement, case by case, of what is core's and what is the library's with a native (STD-8) |
-| `std.text` | Text | Splitting, searching, case, trimming | Natives throughout: the same agreement (STD-8) |
-| `std.calendar` | Dates and times | The parts of a date and of a time | Natives: the same agreement (STD-8) |
-| `std.testing` | A program's tests | Value functions over a trace: its values, its times, closeness | Nothing |
-
-A window needs no module: a `rolling_window` given to a value function is
-the list it holds (FN-12), so `std.collection` serves it.
-
-## Core boundary
-
-Each operation of the first table is HGL over the core exports its last
-column names.

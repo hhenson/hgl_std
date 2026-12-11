@@ -1,0 +1,129 @@
+/** A collection's members: building a collection and summarising one. */
+module std.collection
+
+/**
+A dictionary that holds, under each key, the last value written under it.
+
+Each tick of `value` while `key` is valid writes the entry under the key `key`
+then holds. A tick of `key` alone writes nothing, and a value that ticks while
+`key` is not valid is dropped. No entry is ever removed. Each tick of `value`
+is taken whole, a published null of an `atomic<V?>` among them, and `key` is
+taken whole too.
+
+Type Args:
+    K: The type of the keys.
+    V: The type of the values.
+
+Args:
+    key: The key to write under. A struct, a tuple or a collection is given
+        as an `atomic`.
+    value: The value to write. Each tick is read whole.
+
+Returns:
+    The dictionary of the last value under each key.
+
+Ticks:
+    At each tick of `value` while `key` is valid, with the one entry written.
+
+Validity:
+    Valid from the first such tick.
+
+Examples:
+    ~~~hgl
+    assert eval keyed(key: ["a", "b", "a"], value: [1, 2, 3]) == [
+        delta<dict<str, i64>>(updated: ["a": 1]),
+        delta<dict<str, i64>>(updated: ["b": 2]),
+        delta<dict<str, i64>>(updated: ["a": 3]),
+    ]
+    ~~~
+
+Rules:
+    STD-17, STD-34
+*/
+export fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>> {
+    when modified(value) && valid(key) {
+        return delta<dict<K, atomic<V>>>(updated: [key: delta_value(value)])
+    }
+}
+
+/**
+The sum of a collection's members, from zero.
+
+A list's members are added in its order, and a dictionary's values in the order
+the dictionary gives, which the language does not fix: the last digits of an
+`f64` sum of a dictionary may differ between implementations. The sum of none
+is zero.
+
+On a connection `sum` is the lift of its candidates: it is evaluated at each
+tick of its collection, and writes the sum, an equal one included.
+
+| Collection | The lift is given it | What is added |
+| --- | --- | --- |
+| `list<V>` | Where it is `valid` | Every position. A position with no value is NaN for an `f64`, and so is the sum; for an `i64` the read fails the node |
+| `list<V, N>` | Where it is `all_valid` | Every position |
+| `dict<K, V>` | Where it is `valid` | The value of each entry that has one |
+
+Type Args:
+    C: The type of the collection.
+    V: The type of the sum: an `i64` or an `f64`.
+
+Args:
+    items: The collection to add up.
+
+Returns:
+    The sum of the members of `items`.
+
+Examples:
+    ~~~hgl
+    assert sum([1, 2, 3]) == 6
+    assert sum([1.5, 2.5]) == 4.0
+    let held: dict<str, i64> = ["a": 1, "b": 2]
+    assert sum(held) == 3
+    ~~~
+
+Rules:
+    STD-17, STD-19, STD-34, STD-37
+*/
+export operator sum<C, V>(items: C) -> V
+
+/** The candidate for a list of `i64`: the members in order. */
+impl const fn sum(items: list<i64>) -> i64 {
+    var total = 0
+    for item in items { total += item }
+    return total
+}
+
+/** The candidate for a list of `f64`: the members in order. */
+impl const fn sum(items: list<f64>) -> f64 {
+    var total = 0.0
+    for item in items { total += item }
+    return total
+}
+
+/** The candidate for a fixed list of `i64`: the members in order. */
+impl const fn sum<const N: i64>(items: list<i64, N>) -> i64 {
+    var total = 0
+    for item in items { total += item }
+    return total
+}
+
+/** The candidate for a fixed list of `f64`: the members in order. */
+impl const fn sum<const N: i64>(items: list<f64, N>) -> f64 {
+    var total = 0.0
+    for item in items { total += item }
+    return total
+}
+
+/** The candidate for a dictionary of `i64`: the values in the order it gives. */
+impl const fn sum<K>(items: dict<K, i64>) -> i64 {
+    var total = 0
+    for key, item in items { total += item }
+    return total
+}
+
+/** The candidate for a dictionary of `f64`: the values in the order it gives. */
+impl const fn sum<K>(items: dict<K, f64>) -> f64 {
+    var total = 0.0
+    for key, item in items { total += item }
+    return total
+}
