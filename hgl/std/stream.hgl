@@ -63,7 +63,10 @@ Returns:
     The value `value` holds at the tick of `trigger`.
 
 Ticks:
-    At each tick of `trigger` at which `value` is read whole.
+    At each tick of `trigger` at which `value` is read whole, except where the
+    value written is no tick (TIME-7). Examples: a set that holds the members
+    it wrote before, an empty list or dictionary given to a valid empty one, a
+    struct with no fields or a `list<V, 0>` after its first write.
 
 Validity:
     Valid from the first such tick.
