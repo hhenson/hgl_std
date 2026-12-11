@@ -1,11 +1,22 @@
 # First example: a desk
 
-Status: STD-35 is agreed, but for its sentence that begins "Proposed:":
-the owner's answer A of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1). STD-36 is proposed, but
-for the prerequisite it cites, the owner's ruling of 2026-11-27 recorded
-there. It is the practical example the [first modules](modules.md) are
-declared for.
+## Status
+
+- **Agreed (owner, 2026-12-11):** the desk is the first practical example: the
+  first sentence of STD-35. Answer A on [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1).
+- **Agreed (owner, 2026-12-11, replacing the ruling of 2026-11-27):** the
+  desk's operations are declared once four compiler changes have landed:
+  sources written as `while` with no condition on the hgraph target
+  ([hgl-compiler#1563](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1563)), `expect` lines checked
+  where declared and as guards when the program runs
+  ([hgl-compiler#1331](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1331),
+  [hgl-compiler#1332](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1332)), and a module's `errors`
+  block ([hgl-compiler#1301](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1301)). `map` and `reduce`
+  on the C++ target are no longer a prerequisite. Recorded on
+  [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-55436).
+- **Proposed:** the rest of STD-35, and STD-36.
+
+The [first modules](modules.md) are declared for this example.
 
 A desk nets its fills into positions by instrument, values each position at
 its price, and reports the total each period. It runs in simulation, with
@@ -19,10 +30,11 @@ no real-time adaptor (STD-10).
   (STD-31).
 - **STD-36.** Proposed: Its six operations are the library's first exports
   (STD-33), declared together. None is declared before
-  [hgl-compiler#370](https://github.com/hhenson/hgl-compiler/issues/370),
-  the native candidates of core's `map` and `reduce` on the C++ target:
-  owner ruling, 2026-11-27, recorded in
-  [#1](https://github.com/hhenson/hgl_std/issues/1).
+  [hgl-compiler#1563](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1563),
+  [hgl-compiler#1331](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1331),
+  [hgl-compiler#1332](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1332) and
+  [hgl-compiler#1301](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1301) have landed: owner ruling,
+  2026-12-11, recorded in [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-55436).
 
 ## The program
 
