@@ -22,19 +22,19 @@ say which of their rules are agreed and which are proposed.
   historical source or experiment record.
 - **STD-6.** Track open questions and pending decisions in issues, outside
   specification and explanation documents.
-- **STD-37.** Value functions first. An operation that controls no activation,
-  keeps no state between invocations and needs no `start` or `stop` is
-  provided as a `const fn` (FN-1); temporal code reaches it by lifting
-  (core's LIFT rules). A `const fn` nests inside other value functions and
-  any code can call it; it has no knowledge of the graph. An operation that
-  needs any of those three is a temporal function. Graph-style temporal
-  operations are not affected. Owner, 2026-12-11.
+- **STD-37.** Value functions first. Where possible, an operation is provided as
+  a `const fn` (FN-1) that temporal code reaches by lifting (core's LIFT
+  rules). It is possible when the operation controls no activation, keeps no
+  state between invocations and needs no `start` or `stop`. A `const fn`
+  nests inside other value functions and any code can call it; it has no
+  knowledge of the graph. The preference does not apply to graph-style
+  temporal operations. Owner, 2026-12-11.
 
   ```hgl
   const fn midpoint(a: f64, b: f64) -> f64 => (a + b) / 2.0
   ```
 
   `midpoint(1.0, 3.0)` is `2.0` in any value function. In composition,
-  `midpoint(bid, ask)` over two temporal inputs is lifted and publishes when
-  either input does. A running total keeps state between invocations, so it
-  is a temporal function, not a `const fn`.
+  `midpoint(bid, ask)` over two temporal inputs is lifted: once both are
+  valid, it publishes when either input does (LIFT-2, LIFT-4). A running total keeps state between invocations, so it
+  cannot be a `const fn`.
