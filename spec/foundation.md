@@ -1,8 +1,8 @@
 # Standard-library foundation
 
 Date: 2026-11-01. Status: agreed boundary. The [library shape](library.md),
-the [modules](modules.md) and the [first example](first-example.md) are
-proposed.
+the [modules](modules.md) and the [first example](first-example.md) each
+say which of their rules are agreed and which are proposed.
 
 ## Agreed
 

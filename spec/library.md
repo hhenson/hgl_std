@@ -1,19 +1,18 @@
 # Library shape
 
-Status: proposed, STD-7 to STD-31, but for STD-10, which is agreed: owner
-ruling, 2026-12-11, recorded in
-[core's #395](https://github.com/hhenson/hgl_core/issues/395). The owner's
-answers of 2026-12-11, recorded in
-[#1](https://github.com/hhenson/hgl_std/issues/1), are what four groups
-of these rules word, and their wording is proposed: a name means one
-thing, and what is of a collection's members is lifted onto connections
-(STD-14, STD-19); basic operations are core's, and behaviour that is truly
-not core's may stand here with a native, each case agreed with the owner
-(STD-7, STD-8, STD-23); a native is proposed when a practical example
-needs it (STD-8); the library tags its own releases in the project's
-format, each naming its release pair (STD-24 to STD-27). The
-[foundation](foundation.md) is agreed. The [modules](modules.md) and the
-[first example](first-example.md) are proposed with this page.
+Status: STD-10, STD-14, STD-19 and STD-24 to STD-27 are agreed, and so is
+the first sentence of STD-8. A sentence of one of them that begins
+"Proposed:" is proposed, and so are the other rules of STD-7 to STD-31.
+The agreed rules are the owner's. STD-10 is the ruling of 2026-12-11
+recorded in [core's #395](https://github.com/hhenson/hgl_core/issues/395).
+The rest are the answers of 2026-12-11 recorded in
+[#1](https://github.com/hhenson/hgl_std/issues/1): B, a name means one
+thing (STD-14, STD-19); D, a native is proposed when a practical example
+needs it (STD-8); E, the library tags its own releases (STD-24 to STD-27).
+Answer C is STD-2 of the [foundation](foundation.md), which is agreed:
+STD-7, STD-23 and the rest of STD-8 word it, and are proposed. The
+[modules](modules.md) and the [first example](first-example.md) state
+their own status.
 
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
@@ -35,15 +34,16 @@ flowchart TB
   program could have written: HGL over core's exports. Where that line
   falls for an operation, the owner agrees case by case (STD-8). What core
   exports stays core's.
-- **STD-8.** Proposed: An operation that needs a native is not written here
+- **STD-8.** A native, core's or the library's own, is proposed when a
+  practical example needs it, and not before (STD-32): the owner's answer
+  D. Proposed: An operation that needs a native is not written here
   another way: no HGL approximation stands in for what a platform
   computes. A basic one is core's: the library proposes it in core's
   tracker and builds on it once core declares it. One whose behaviour is
   truly not core's, advanced mathematics for example, may stand in the
   library's module for its subject with a native of its own: the exception
-  of STD-2, in the form of STD-23. A native of either kind is proposed
-  when a practical example needs it, and not before (STD-32). Which of the
-  two an operation is, the owner then agrees, case by case.
+  of STD-2, in the form of STD-23. Which of the two an operation is, the
+  owner agrees, case by case.
 - **STD-9.** Proposed: The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
@@ -64,9 +64,9 @@ flowchart TB
   program imports what it names, `use std.stream::{sample}`, or qualifies
   it, `use std.stream as stream`. The library adds nothing to the prelude
   and takes no prelude name (UNIT-11, UNIT-12).
-- **STD-14.** Proposed: A name is exported by one module of the library,
-  and means one thing. Two selective imports from the library never
-  collide.
+- **STD-14.** A name is exported by one module of the library, and means
+  one thing. Two selective imports from the library never collide. The
+  owner's answer B.
 - **STD-15.** Proposed: A module imports modules of core and of the
   library, and nothing else. Core's mandatory module it has through the
   prelude.
@@ -91,13 +91,14 @@ flowchart TB
 - **STD-18.** Proposed: The library adds a candidate to an operator of core
   only for a type the library declares. No candidate of the library changes
   what a call over the language's and core's types selects (STD-3).
-- **STD-19.** Proposed: An operation that has a meaning for ordinary values
-  is a value function or a value candidate, and its use on connections is
-  its lift (FN-6): the library writes no temporal candidate beside it. A
+- **STD-19.** An operation that has a meaning for ordinary values is a
+  value function or a value candidate, and its use on connections is its
+  lift (FN-6): the library writes no temporal candidate beside it. A
   temporal body is written for what is of the stream itself: its ticks,
   its time, what it keeps. An operation over a stream's history takes a
   name of its own: `sum` is of a collection's members and `running_sum` of
-  a stream's values.
+  a stream's values, and so for a mean, a least and a greatest. The
+  owner's answer B.
 - **STD-20.** Proposed: Names are whole words in `snake_case`, with no
   trailing underscore: that form is for the identities core binds to
   syntax. An option is a configuration parameter with a default (FN-18),
@@ -126,26 +127,27 @@ By default the library declares none (STD-2), and it declares none today.
 
 ## Releases
 
-- **STD-24.** Proposed: A release is a tag of this repository in the
-  project's release format, `YEAR.MONTH.COUNT` with no prefix: the year and
+- **STD-24.** A release is a tag of this repository in the project's
+  release format, `YEAR.MONTH.COUNT` with no prefix: the year and
   the month it is made in, and its count among the library's releases of
   that month, from 1. `2026.12.1` is the first of December 2026. It names
   the one release pair of the language and core (FND-11) it is written
   against, and is used with a compiler that names the same pair. With any
-  other pair nothing is claimed.
-- **STD-25.** Proposed: A release is its `hgl/` tree: source, and no built
-  artifact. A build is given it as a source root. How a build names its
-  roots is the implementation's. A build that does not name the library
-  has none of it.
-- **STD-26.** Proposed: Between releases the library pins one core commit,
-  the submodule `spec/hgl_core`, and with it the language revision core
-  pins. A release's pin is its pair's.
-- **STD-27.** Proposed: A release's number is the library's own. It is no
-  compiler's and no pair's, and it tells when the release was made, not
-  what it changes. A release needs no compiler release, so several may
-  name one pair: the greatest number among them is the latest. A release's
-  notes state its pair, each export it removes or renames, each change a
-  correct program observes, and each export or module it adds.
+  other pair nothing is claimed. The owner's answer E.
+- **STD-25.** A release is its `hgl/` tree: source, and no built artifact.
+  A build is given it as a source root. How a build names its roots is the
+  implementation's. A build that does not name the library has none of it.
+  The owner's answer E.
+- **STD-26.** Between releases the library pins one core commit, and with
+  it the language revision core pins. A release's pin is its pair's. The
+  owner's answer E. Proposed: the pin is the submodule `spec/hgl_core`.
+- **STD-27.** A release's number is the library's own. It is no compiler's
+  and no pair's, and it tells when the release was made, not what it
+  changes. A release needs no compiler release, so several may name one
+  pair: the greatest number among them is the latest. The owner's answer
+  E. Proposed: a release's notes state its pair, each export it removes or
+  renames, each change a correct program observes, and each export or
+  module it adds.
 
 ## Tests
 
