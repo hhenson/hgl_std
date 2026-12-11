@@ -178,7 +178,8 @@ STD-23). No execution is claimed.
 
 ## Core boundary
 
-Core supplies the prelude, every native declaration, and all runtime
-conformance. The library requires core's exports as their contracts state
+Core supplies the prelude, all runtime conformance and, by default, every
+native declaration (STD-2): an agreed exception's stands in its module
+(STD-23). The library requires core's exports as their contracts state
 them. Of an implementation it requires nothing beside core, but for the
 natives an agreed exception lists (STD-23).

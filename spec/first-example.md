@@ -14,9 +14,10 @@ no real-time adaptor (STD-10).
   is kept in `examples/desk/` as a program that names the library as a
   build does, and its tests run with the library's (STD-31).
 - **STD-36.** Proposed: Its six operations are the library's first exports
-  (STD-33), declared together. None is declared before an implementation
-  runs core's `map` and `reduce` over a collection that changes: owner
-  ruling, 2026-11-27, recorded in
+  (STD-33), declared together. None is declared before
+  [hgl-compiler#370](https://github.com/hhenson/hgl-compiler/issues/370),
+  the native candidates of core's `map` and `reduce` on the C++ target:
+  owner ruling, 2026-11-27, recorded in
   [#1](https://github.com/hhenson/hgl_std/issues/1).
 
 ## The program
