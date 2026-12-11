@@ -13,16 +13,17 @@ Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The
   table. Each holds the operations its description covers. The examples
   show what belongs in a module; they declare nothing, and decide for none
   whether it is core's or the library's (STD-8).
-- **STD-34.** The operations table declares the library's first
-  operations: the six the [first example](first-example.md) needs. Each is
+- **STD-34.** The operations table gives the contracts of the
+  library's first operations: the six the [first example](first-example.md)
+  needs. STD-36 says when they are declared. Each is
   HGL over the core exports its last column names.
 
 ## Module table
 
 | Module | Covers | For example |
 | --- | --- | --- |
-| `std.stream` | One stream over time: what it has published so far, and when a value is passed on. These keep state or control activation, so they are temporal functions | `running_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
-| `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37) | `sum`, `keyed`; a mean, the least and the greatest, an order, the position of a member |
+| `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `running_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
+| `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `keyed`; a mean, the least and the greatest, an order, the position of a member |
 | `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | Special functions, statistical distributions |
 | `std.text` | Text. Natives throughout, by the same agreement | Splitting, searching, changing case, trimming |
