@@ -2,8 +2,13 @@
 
 Status: proposed, STD-7 to STD-31, but for STD-10, which is agreed: owner
 ruling, 2026-12-11, recorded in
-[core's #395](https://github.com/hhenson/hgl_core/issues/395). The
-[foundation](foundation.md) is agreed. The [modules](modules.md) and the
+[core's #395](https://github.com/hhenson/hgl_core/issues/395). The owner's
+answers of 2026-12-11, recorded in
+[#1](https://github.com/hhenson/hgl_std/issues/1), are what two groups of
+these rules word, and their wording is proposed: a name means one thing
+(STD-14, STD-19); basic operations are core's, and behaviour that is truly
+not core's may stand here with a native, each case agreed with the owner
+(STD-7, STD-8, STD-23). The [foundation](foundation.md) is agreed. The [modules](modules.md) and the
 [first example](first-example.md) are proposed with this page.
 
 Rule IDs of the language and of core are theirs:
@@ -15,20 +20,25 @@ Rule IDs of the language and of core are theirs:
 ```mermaid
 flowchart TB
     P[Program] -->|use std.name| S[hgl_std: HGL over core by default]
-    P -->|prelude| C[hgl_core: module core, the native declarations]
+    P -->|prelude| C[hgl_core: the basic operations, natives by default]
     S -->|prelude, use| C
     C --> I[Implementation: compiler, engine, native providers]
 ```
 
-- **STD-7.** Proposed: An operation is the library's where a program could
-  have written it: it is HGL over core's exports, no syntax form binds it,
-  and no run wires it. Core holds every other operation, an exception the
-  owner agrees aside (STD-2, STD-23). What core exports stays core's.
+- **STD-7.** Proposed: Core holds what a syntax form binds, what a run
+  wires, and the basic operations, basic mathematics among them. An
+  operation beyond those is the library's, and by default it is one a
+  program could have written: HGL over core's exports. Where that line
+  falls for an operation, the owner agrees case by case (STD-8). What core
+  exports stays core's.
 - **STD-8.** Proposed: An operation that needs a native is not written here
-  another way. The library proposes it in core's tracker and offers it once
-  core declares it, or once the owner agrees it as an exception (STD-23).
-  No HGL approximation stands in for what a platform
-  computes: a square root, a logarithm, a text search.
+  another way: no HGL approximation stands in for what a platform
+  computes. A basic one is core's: the library proposes it in core's
+  tracker and builds on it once core declares it. One whose behaviour is
+  truly not core's, advanced mathematics for example, may stand in the
+  library's module for its subject with a native of its own: the exception
+  of STD-2, in the form of STD-23. Which of the two an operation is, the
+  owner agrees, case by case, when a practical example needs it (STD-32).
 - **STD-9.** Proposed: The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
@@ -100,13 +110,13 @@ flowchart TB
 
 By default the library declares none (STD-2), and it declares none today.
 
-- **STD-23.** Proposed: A proposal for an exception to STD-2 states why core
-  should not hold the operation, and gives its contract page, its `native`
-  declaration, and what a provider must supply. Once the owner agrees it,
-  the declaration stands in the part `native` of its module,
-  `hgl/std/<name>/native.hgl`, and nowhere else, and the module's contract
-  lists it under a heading `Natives`. A contract with no such heading
-  requires none.
+- **STD-23.** Proposed: A proposal for an exception to STD-2 states why the
+  operation's behaviour is not core's (STD-8), and gives its contract page,
+  its `native` declaration, and what a provider must supply. Once the
+  owner agrees it, the declaration stands in the part `native` of its
+  module, `hgl/std/<name>/native.hgl`, and nowhere else, and the module's
+  contract lists it under a heading `Natives`. A contract with no such
+  heading requires none.
 
 ## Releases
 
@@ -182,8 +192,9 @@ STD-23). No execution is claimed.
 
 ## Core boundary
 
-Core supplies the prelude, all runtime conformance and, by default, every
-native declaration (STD-2): an agreed exception's stands in its module
-(STD-23). The library requires core's exports as their contracts state
-them. Of an implementation it requires nothing beside core, but for the
-natives an agreed exception lists (STD-23).
+Core supplies the prelude, all runtime conformance, the basic operations
+and, by default, every native declaration (STD-2). A native for behaviour
+that is not core's stands in the library's module, once the owner agrees
+it (STD-8, STD-23). The library requires core's exports as their contracts
+state them. Of an implementation it requires nothing beside core, but for
+the natives an agreed exception lists (STD-23).

@@ -1,7 +1,9 @@
 # First example: a desk
 
-Status: proposed, STD-35 and STD-36, but for the prerequisite STD-36
-cites, which is the owner's ruling. It is the practical example the
+Status: proposed, STD-35 and STD-36, but for two owner rulings recorded in
+[#1](https://github.com/hhenson/hgl_std/issues/1): the desk is the first
+practical example (2026-12-11), and the prerequisite STD-36 cites
+(2026-11-27). It is the practical example the
 [first modules](modules.md) are declared for.
 
 A desk nets its fills into positions by instrument, values each position at

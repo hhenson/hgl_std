@@ -13,8 +13,8 @@ Status: proposed, STD-32 to STD-34. No module is declared yet. The
   `std.collection` and `std.source`, with the six operations of the first
   table: what the [first example](first-example.md) needs.
 - **STD-34.** Proposed: The second table names the subjects later
-  operations go under. It reserves those module names and agrees no
-  operation.
+  operations go under. It reserves those module names. It agrees no
+  operation, and for none whether it is core's or the library's (STD-8).
 
 ## First operations
 
@@ -97,9 +97,9 @@ in the language.
 | `std.stream` | One stream's ticks | A count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics | Nothing |
 | `std.collection` | Building and summarising collections | A mean, the least and the greatest, an order, a position of a member | Core's `len`, `in` and `remove` for some |
 | `std.source` | Streams from constants and the run's time | One value at the start, a value at a time | Nothing |
-| `std.math` | Numbers | A sign, a clamp, the smaller and the larger of two | A root, a power, an exponential and a logarithm need natives (STD-8) |
-| `std.text` | Text | Splitting, searching, case, trimming | Natives throughout (STD-8): no module before core declares them |
-| `std.calendar` | Dates and times | The parts of a date and of a time | Natives (STD-8) |
+| `std.math` | Numbers | Mathematics beyond core's basic operations | The owner's agreement, case by case, of what is core's and what is the library's with a native (STD-8) |
+| `std.text` | Text | Splitting, searching, case, trimming | Natives throughout: the same agreement (STD-8) |
+| `std.calendar` | Dates and times | The parts of a date and of a time | Natives: the same agreement (STD-8) |
 | `std.testing` | A program's tests | Value functions over a trace: its values, its times, closeness | Nothing |
 
 A window needs no module: a `rolling_window` given to a value function is
