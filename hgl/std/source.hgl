@@ -31,7 +31,11 @@ Ticks:
     an empty list or dictionary given to a valid empty one.
 
 Validity:
-    Valid from the first entry that ticks. An empty `values` never ticks.
+    As the entries leave it (TIME-7): an entry may make the result valid, and
+    one may leave it not valid, as a growing list's delta that removes its last
+    valid position does. Finishing changes nothing: the result keeps what the
+    last entry left. An empty `values` never ticks and leaves the result not
+    valid.
 
 Raises:
     std.source.period: `period` is zero or negative.

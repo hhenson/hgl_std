@@ -10,6 +10,12 @@ fn paced_signal(value: i64) -> i64 {
     return sample(paced<signal>(values: [], period: 1s), value)
 }
 
+fn paced_with(const period: duration) -> i64 => paced<i64>(values: [1], period: period)
+
+fn every_with(const period: duration) -> datetime => every(period: period)
+
+fn paced_read(beat: bool) -> i64 => sample(beat, paced<i64>(values: [10, 20], period: 1s))
+
 /**
 `paced` writes its entries in order, the first one period after the start and
 each later one a period after the one before; after the last it writes
@@ -128,7 +134,24 @@ test paced_empty_delta_makes_an_empty_list {
 }
 
 /**
-A zero or a negative period fails with `std.source.period`.
+After its last entry `paced` finishes and its result keeps the last value: a
+read after the end still gives it.
+
+Rules:
+    STD-34, STDSOURCE-4
+
+Status:
+    proposed
+*/
+test paced_keeps_its_last_value {
+    assert eval{length: 6s} paced_read(beat: [1500ms: true, 5s: true]) ==
+        [1500ms: 10, 5s: 20]
+}
+
+/**
+A zero or a negative period fails with `std.source.period` as the program
+runs. The period is given through a graph's `const` parameter, so the guard is
+checked where the source starts, not where it is compiled.
 
 Rules:
     STD-34, STDSOURCE-7
@@ -137,12 +160,8 @@ Status:
     proposed
 */
 test paced_period_is_above_zero {
-    assert raises("std.source.period") {
-        eval{length: 3s} paced<i64>(values: [1], period: 0s)
-    }
-    assert raises("std.source.period") {
-        eval{length: 3s} paced<i64>(values: [1], period: -1s)
-    }
+    assert raises("std.source.period") { eval{length: 3s} paced_with(period: 0s) }
+    assert raises("std.source.period") { eval{length: 3s} paced_with(period: -1s) }
 }
 
 /**
@@ -177,7 +196,9 @@ test every_writes_nothing_before_its_first_period {
 }
 
 /**
-A zero or a negative period fails with `std.source.period`.
+A zero or a negative period fails with `std.source.period` as the program
+runs. The period is given through a graph's `const` parameter, so the guard is
+checked where the source starts, not where it is compiled.
 
 Rules:
     STD-34, STDSOURCE-7
@@ -186,6 +207,6 @@ Status:
     proposed
 */
 test every_period_is_above_zero {
-    assert raises("std.source.period") { eval{length: 3s} every(period: 0s) }
-    assert raises("std.source.period") { eval{length: 3s} every(period: -1s) }
+    assert raises("std.source.period") { eval{length: 3s} every_with(period: 0s) }
+    assert raises("std.source.period") { eval{length: 3s} every_with(period: -1s) }
 }
