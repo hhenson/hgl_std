@@ -1,0 +1,141 @@
+module std_tests.stream
+
+use std.stream::{running_sum, sample}
+
+struct Money {
+    minor: i64
+}
+
+impl const fn add_(lhs: Money, rhs: Money) -> Money => Money(minor: lhs.minor + rhs.minor)
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+fn sampled_int(beat: bool, value: i64) -> i64 => sample(beat, value)
+
+fn sampled_quote(beat: bool, value: atomic<Quote>) -> atomic<Quote> => sample(beat, value)
+
+fn sampled_pair(beat: bool, value: list<f64, 2>) -> list<f64, 2> => sample(beat, value)
+
+fn sampled_text(beat: bool, value: str) -> str => sample(beat, value)
+
+/**
+The first tick of `running_sum` gives the value itself, and each later one the
+sum so far; silence in `value` is silence in the result.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test running_sum_adds_each_published_value {
+    assert eval running_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
+    assert eval running_sum(value: [1.5, 2.5]) == [1.5, 4.0]
+}
+
+/**
+A value equal to the one before is still a tick, and the sum moves on with it.
+A zero adds nothing and still ticks.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test running_sum_ticks_for_an_equal_value {
+    assert eval running_sum(value: [2, 2, 0, 0]) == [2, 4, 4, 4]
+}
+
+/**
+`running_sum` serves a type of a program's own that has `+`, with no zero of
+it: the first tick is the value, not zero added to it.
+
+Rules:
+    STD-17, STD-34
+
+Status:
+    agreed
+*/
+test running_sum_serves_a_type_with_addition {
+    assert eval running_sum<Money>(value: [Money(minor: 3), Money(minor: 4)]) ==
+        [Money(minor: 3), Money(minor: 7)]
+}
+
+/**
+`sample` writes the value held at each tick of the trigger, and a tick of the
+value alone writes nothing.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test sample_writes_at_the_trigger {
+    assert eval sampled_int(beat: [_, true, _, true], value: [5, 6, 7, _]) == [_, 6, _, 7]
+}
+
+/**
+A trigger tick before `value` has ever ticked writes nothing: there is no
+value to read.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test sample_is_silent_while_the_value_is_not_valid {
+    assert eval sampled_int(beat: [true, _, true], value: [_, 9, _]) == [_, _, 9]
+}
+
+/**
+An equal value sampled at two triggers writes at both.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test sample_writes_an_equal_value_at_each_trigger {
+    assert eval sampled_text(beat: [true, true], value: ["a", _]) == ["a", "a"]
+}
+
+/**
+A struct is sampled where it is `all_valid`: a trigger while one field has no
+value writes nothing.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test sample_reads_a_struct_whole {
+    assert eval sampled_quote(
+        beat: [true, true],
+        value: [Quote(bid: 1.0, ask: 2.0), _],
+    ) == [Quote(bid: 1.0, ask: 2.0), Quote(bid: 1.0, ask: 2.0)]
+}
+
+/**
+A fixed list is sampled where it is `all_valid`: a trigger while a position
+has no value writes nothing, and one after it is filled writes the list.
+
+Rules:
+    STD-34
+
+Status:
+    agreed
+*/
+test sample_reads_a_fixed_list_only_when_all_valid {
+    assert eval sampled_pair(
+        beat: [true, _, true],
+        value: [delta<list<f64, 2>>(updated: [0: 1.0]), delta<list<f64, 2>>(updated: [1: 2.0]), _],
+    ) == [_, _, [1.0, 2.0]]
+}
