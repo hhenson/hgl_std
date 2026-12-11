@@ -1,0 +1,191 @@
+module std_tests.source
+
+use std.source::{paced, every}
+use std.stream::{sample}
+
+# Rejection case, STDSOURCE-5: a signal has no delta, so there is no
+# `paced<signal>` (TYPE-16a).
+fn paced_signal(value: i64) -> i64 {
+    # expect-error(shape, "delta.unsupported_shape")
+    return sample(paced<signal>(values: [], period: 1s), value)
+}
+
+/**
+`paced` writes its entries in order, the first one period after the start and
+each later one a period after the one before; after the last it writes
+nothing.
+
+Rules:
+    STD-34, STDSOURCE-2, STDSOURCE-4
+
+Status:
+    proposed
+*/
+test paced_writes_each_entry_in_turn {
+    assert eval{length: 5s} paced<i64>(values: [10, 20, 30], period: 1s) ==
+        [1s: 10, 2s: 20, 3s: 30]
+    assert eval{length: 7s} paced<str>(values: ["a", "b"], period: 2s) ==
+        [2s: "a", 4s: "b"]
+}
+
+/**
+An entry equal to the one before is still written, and ticks.
+
+Rules:
+    STD-34, STDSOURCE-2, STDSOURCE-3
+
+Status:
+    proposed
+*/
+test paced_writes_an_equal_entry {
+    assert eval{length: 4s} paced<i64>(values: [5, 5, 5], period: 1s) ==
+        [1s: 5, 2s: 5, 3s: 5]
+}
+
+/**
+A run's end is exclusive: an entry at or after it is not written.
+
+Rules:
+    STD-34, STDSOURCE-8
+
+Status:
+    proposed
+*/
+test paced_ends_with_the_run {
+    assert eval{length: 3s} paced<i64>(values: [10, 20, 30], period: 1s) ==
+        [1s: 10, 2s: 20]
+}
+
+/**
+An empty `values` never ticks.
+
+Rules:
+    STD-34, STDSOURCE-4
+
+Status:
+    proposed
+*/
+test paced_of_no_entries_never_ticks {
+    assert eval{length: 3s} paced<i64>(values: [], period: 1s) == []
+}
+
+/**
+Each entry is a change. A set given the members it holds is no tick, so the
+second entry is silent.
+
+Rules:
+    STD-34, STDSOURCE-2, STDSOURCE-3
+
+Status:
+    proposed
+*/
+test paced_writes_changes {
+    assert eval{length: 5s} paced<set<i64>>(
+        values: [
+            delta<set<i64>>(added: [1, 2]),
+            delta<set<i64>>(added: [1, 2]),
+            delta<set<i64>>(added: [3]),
+        ],
+        period: 1s,
+    ) == [1s: [1, 2], 3s: [1, 2, 3]]
+}
+
+/**
+A dictionary's entries change it: each write is the dictionary the change
+leaves.
+
+Rules:
+    STD-34, STDSOURCE-2
+
+Status:
+    proposed
+*/
+test paced_writes_dictionary_changes {
+    assert eval{length: 3s} paced<dict<str, f64>>(
+        values: [
+            delta<dict<str, f64>>(updated: ["a": 1.0]),
+            delta<dict<str, f64>>(updated: ["b": 2.0]),
+        ],
+        period: 1s,
+    ) == [1s: ["a": 1.0], 2s: ["a": 1.0, "b": 2.0]]
+}
+
+/**
+An empty delta makes a never-published growing list a valid empty one, and
+ticks; a second empty delta given to the valid empty list is no tick.
+
+Rules:
+    STD-34, STDSOURCE-3
+
+Status:
+    proposed
+*/
+test paced_empty_delta_makes_an_empty_list {
+    assert eval{length: 4s} paced<list<i64>>(
+        values: [delta<list<i64>>(), delta<list<i64>>(), delta<list<i64>>(updated: [0: 7])],
+        period: 1s,
+    ) == [1s: [], 3s: [7]]
+}
+
+/**
+A zero or a negative period fails with `std.source.period`.
+
+Rules:
+    STD-34, STDSOURCE-7
+
+Status:
+    proposed
+*/
+test paced_period_is_above_zero {
+    assert raises("std.source.period") {
+        eval{length: 3s} paced<i64>(values: [1], period: 0s)
+    }
+    assert raises("std.source.period") {
+        eval{length: 3s} paced<i64>(values: [1], period: -1s)
+    }
+}
+
+/**
+`every` writes the time of each tick, the first one period after the start
+and each later one a period after the one before. The run's end is exclusive.
+
+Rules:
+    STD-34, STDSOURCE-6, STDSOURCE-8
+
+Status:
+    proposed
+*/
+test every_writes_its_time {
+    let opening = @2026-01-05T09:30:00Z
+    assert eval{start: opening, length: 4s} every(period: 1s) ==
+        [1s: opening + 1s, 2s: opening + 2s, 3s: opening + 3s]
+    assert eval{start: opening, length: 5s} every(period: 2s) ==
+        [2s: opening + 2s, 4s: opening + 4s]
+}
+
+/**
+A run shorter than a period gives no tick.
+
+Rules:
+    STD-34, STDSOURCE-6, STDSOURCE-8
+
+Status:
+    proposed
+*/
+test every_writes_nothing_before_its_first_period {
+    assert eval{length: 1s} every(period: 1s) == []
+}
+
+/**
+A zero or a negative period fails with `std.source.period`.
+
+Rules:
+    STD-34, STDSOURCE-7
+
+Status:
+    proposed
+*/
+test every_period_is_above_zero {
+    assert raises("std.source.period") { eval{length: 3s} every(period: 0s) }
+    assert raises("std.source.period") { eval{length: 3s} every(period: -1s) }
+}
