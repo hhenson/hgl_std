@@ -124,7 +124,7 @@ test paced_writes_changes {  # STDSOURCE-2, STDSOURCE-3
             delta<set<i64>>(added: {3,}),
         ],
         period: 1s,
-    ) == [1s: [1, 2], 3s: [1, 2, 3]]
+    ) == [1s: {1, 2}, 3s: {1, 2, 3}]
 }
 
 test every_writes_its_time {  # STDSOURCE-6
