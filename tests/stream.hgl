@@ -254,3 +254,24 @@ test sample_of_an_unchanged_set_stays_silent {
         value: [{1, 2}, _, delta<set<i64>>(added: {3,}), _],
     ) == [{1, 2}, _, _, {1, 2, 3}]
 }
+
+/**
+A null first value or sum is still the left operand of the next addition.
+The test's addition gives 77 for a null left operand and null otherwise.
+
+Rules:
+    STD-34, STDSTREAM-5, STDSTREAM-6, STDSTREAM-7, TYPE-15
+
+Status:
+    proposed
+*/
+test running_sum_keeps_a_null_total {
+    impl const fn add_(lhs: i64?, rhs: i64?) -> i64? {
+        if lhs == null { return 77 }
+        return null
+    }
+
+    fn totals(input: i64?) -> i64? => running_sum<i64?>(input)
+
+    assert eval totals(input: [null, 2, 3, 4]) == [null, 77, null, 77]
+}

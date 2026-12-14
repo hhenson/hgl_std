@@ -140,11 +140,15 @@ operator sum<C, V>(items: C) -> V
   no 4. A caller that wants the members that are valid added as each changes
   writes core's `reduce(add_, items, 0)`, which is another operation (RED-2).
 
-Illustration, not executed:
+Illustration in a test, not executed. Each `eval` calls a function
+that wraps the operator (TST-5).
 
 ```hgl
-assert eval sum(items: [[1, 2], [2, 1], _, [1, 2, 3]]) == [3, 3, _, 6]
-assert eval sum(items: [{"a": 1.5, "b": 2.0}, {"a": 1.5, "b": 2.0, "c": 1.0}])
+fn list_total(items: list<i64>) -> i64 => sum(items)
+fn price_total(items: dict<str, f64>) -> f64 => sum(items)
+
+assert eval list_total(items: [[1, 2], [2, 1], _, [1, 2, 3]]) == [3, 3, _, 6]
+assert eval price_total(items: [{"a": 1.5, "b": 2.0}, {"a": 1.5, "b": 2.0, "c": 1.0}])
     == [3.5, 4.5]
 ```
 
