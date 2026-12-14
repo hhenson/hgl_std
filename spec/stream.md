@@ -2,7 +2,8 @@
 
 Status: STDSTREAM-1 to STDSTREAM-15. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
-2026-12-11; the rest are **proposed**. No export is declared yet (STD-36). Examples are not executed.
+2026-12-11; the rest are **proposed**. `running_sum` and `sample` are
+declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
 
 `std.stream` is the contract page of the module (STD-16). The
 [library shape](library.md) says what a module is.
@@ -69,11 +70,11 @@ fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
 Illustration, not executed:
 
 ```hgl
-assert eval running_sum(change: [5, 3, _, 0, -2]) == [5, 8, _, 8, 6]
+assert eval running_sum(value: [5, 3, _, 0, -2]) == [5, 8, _, 8, 6]
 ```
 
-`_` is a cycle where `change` does not tick and nothing is written. The
-fourth value leaves the sum at 8 and is still a write.
+`_` is a cycle where `value` does not tick and nothing is written. The
+third value leaves the sum at 8 and is still a write.
 
 ### sample
 
@@ -137,7 +138,7 @@ ticks, so nothing. Cycle 6: the trigger ticks again over a value that has
 not, and writes the value held. Cycle 7: both tick, and `sample` writes
 the new value.
 
-For a struct `Quote { bid: f64, ask: f64 }`, `sample` writes at a trigger
+For a struct `Quote` with two `f64` fields, `bid` and `ask`, `sample` writes at a trigger
 only once every field has a value (`all_valid`): with `bid` set and `ask`
 not, it is silent.
 
