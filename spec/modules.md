@@ -99,8 +99,8 @@ rejects: no candidate takes a tuple.
 
 `sum` is an operator: its candidates differ by collection, and a program
 adds one for a type of its own. Its first candidates are value candidates,
-for a `list<V>`, a `list<V, N>` and a `dict<K, V>`, with V an `i64` or an
-`f64`. A set has none yet, and no set holds an `f64` (TYPE-1). Every member
+for a `list<V>` and a `dict<K, V>`, with V an `i64` or an `f64`. The
+list candidate also takes a fixed list as its own type (TYPE-10). A set has none yet, and no set holds an `f64` (TYPE-1). Every member
 is added from zero: a list's in its order, and a dictionary's values in
 the order it gives, which the language does not fix (CTRL-12), so the last
 digits of an `f64` sum of one may differ between implementations.
