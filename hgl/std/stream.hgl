@@ -85,35 +85,43 @@ Rules:
 */
 export operator sample<T>(trigger: signal, value: T) -> T
 
+fn sample_valid<T>(trigger: signal, value: T) -> T {
+    when modified(trigger) && valid(value) { return value }
+}
+
+fn sample_all_valid<T>(trigger: signal, value: T) -> T {
+    when modified(trigger) && all_valid(value) { return value }
+}
+
 /** The candidate for a scalar or an enum, read where it is `valid`. */
 impl fn sample<T>(trigger: signal, value: T) -> T
     requires T in {bool, i64, f64, str, bytes, date, time, datetime, duration, civil_datetime, timezone, zoned_datetime, zoned_time, tenor}
         || T in enum
 {
-    when modified(trigger) && valid(value) { return value }
+    return sample_valid(trigger, value)
 }
 
 /** The candidate for an unsized list, read where it is `valid`. */
 impl fn sample<V>(trigger: signal, value: list<V>) -> list<V> {
-    when modified(trigger) && valid(value) { return value }
+    return sample_valid(trigger, value)
 }
 
 /** The candidate for a set, read where it is `valid`. */
 impl fn sample<E>(trigger: signal, value: set<E>) -> set<E> {
-    when modified(trigger) && valid(value) { return value }
+    return sample_valid(trigger, value)
 }
 
 /** The candidate for a dictionary, read where it is `valid`. */
 impl fn sample<K, V>(trigger: signal, value: dict<K, V>) -> dict<K, V> {
-    when modified(trigger) && valid(value) { return value }
+    return sample_valid(trigger, value)
 }
 
 /** The candidate for a struct, read where it is `all_valid`. */
 impl fn sample<S>(trigger: signal, value: S) -> S requires S in struct {
-    when modified(trigger) && all_valid(value) { return value }
+    return sample_all_valid(trigger, value)
 }
 
 /** The candidate for a fixed list, read where it is `all_valid`. */
 impl fn sample<V, const N: i64>(trigger: signal, value: list<V, N>) -> list<V, N> {
-    when modified(trigger) && all_valid(value) { return value }
+    return sample_all_valid(trigger, value)
 }

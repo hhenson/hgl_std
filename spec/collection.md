@@ -81,11 +81,11 @@ assert eval keyed(
     value: [9, 1, 2, 3, _, 5],
 ) == [
     _,
-    ["a": 1],
-    ["a": 1, "b": 2],
-    ["a": 1, "b": 3],
+    {"a": 1},
+    {"a": 1, "b": 2},
+    {"a": 1, "b": 3},
     _,
-    ["a": 5, "b": 3],
+    {"a": 5, "b": 3},
 ]
 ```
 
@@ -107,9 +107,10 @@ operator sum<C, V>(items: C) -> V
 - **STDCOLLECTION-13.** Agreed (STD-34). As a connection, it writes at each
   tick of its collection the lift is given (FN-6).
 - **STDCOLLECTION-14.** Proposed. The first candidates are value
-  candidates, each a `const fn` (STD-37), for `list<V>`, `list<V, N>` and
-  `dict<K, V>`, with `V` an `i64` or an `f64`. Given a collection value,
-  a value function reads the sum of the members it holds.
+  candidates, each a `const fn` (STD-37), for `list<V>` and `dict<K, V>`,
+  with `V` an `i64` or an `f64`. The list candidate also takes a fixed
+  list as its own type (TYPE-10). A value function reads the sum of the
+  members the collection holds.
 - **STDCOLLECTION-15.** Proposed. A set has no candidate yet, and no set
   holds an `f64` (TYPE-1). A call that gives a set rejects.
 - **STDCOLLECTION-16.** Proposed. Every member is added from zero, the zero
@@ -147,7 +148,7 @@ fn list_total(items: list<i64>) -> i64 => sum(items)
 fn price_total(items: dict<str, f64>) -> f64 => sum(items)
 
 assert eval list_total(items: [[1, 2], [2, 1], _, [1, 2, 3]]) == [3, 3, _, 6]
-assert eval price_total(items: [["a": 1.5, "b": 2.0], ["a": 1.5, "b": 2.0, "c": 1.0]])
+assert eval price_total(items: [{"a": 1.5, "b": 2.0}, {"a": 1.5, "b": 2.0, "c": 1.0}])
     == [3.5, 4.5]
 ```
 

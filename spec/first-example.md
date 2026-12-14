@@ -81,16 +81,16 @@ test a_position_nets_its_fills {
         Fill(instrument: "MSFT", quantity: 50),
         Fill(instrument: "AAPL", quantity: -40),
     ]) == [
-        ["AAPL": 100],
-        ["AAPL": 100, "MSFT": 50],
-        ["AAPL": 60, "MSFT": 50],
+        {"AAPL": 100},
+        {"AAPL": 100, "MSFT": 50},
+        {"AAPL": 60, "MSFT": 50},
     ]
 }
 
 test the_total_follows_fills_and_prices {
     assert eval total_exposure(
         fill: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50), _],
-        prices: [["AAPL": 10.0], _, ["AAPL": 10.0, "MSFT": 20.5]],
+        prices: [{"AAPL": 10.0}, _, {"AAPL": 10.0, "MSFT": 20.5}],
     ) == [1000.0, _, 2025.0]
 }
 ```
@@ -105,8 +105,8 @@ inject run_config{length: 6s}
 eval desk(
     fills: [Fill(instrument: "AAPL", quantity: 100), Fill(instrument: "MSFT", quantity: 50)],
     prices: [
-        delta<dict<str, f64>>(updated: ["AAPL": 10.0]),
-        delta<dict<str, f64>>(updated: ["MSFT": 20.5]),
+        delta<dict<str, f64>>(updated: {"AAPL": 10.0}),
+        delta<dict<str, f64>>(updated: {"MSFT": 20.5}),
     ],
 )
 ```
