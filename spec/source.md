@@ -119,12 +119,12 @@ test paced_ends_with_the_run {  # STDSOURCE-8
 test paced_writes_changes {  # STDSOURCE-2, STDSOURCE-3
     assert eval{length: 5s} paced<set<i64>>(
         values: [
-            delta<set<i64>>(added: [1, 2]),
-            delta<set<i64>>(added: [1, 2]),
-            delta<set<i64>>(added: [3]),
+            delta<set<i64>>(added: {1, 2}),
+            delta<set<i64>>(added: {1, 2}),
+            delta<set<i64>>(added: {3,}),
         ],
         period: 1s,
-    ) == [1s: [1, 2], 3s: [1, 2, 3]]
+    ) == [1s: {1, 2}, 3s: {1, 2, 3}]
 }
 
 test every_writes_its_time {  # STDSOURCE-6
