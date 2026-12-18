@@ -88,12 +88,12 @@ Status:
 test paced_writes_changes {
     assert eval{length: 5s} paced<set<i64>>(
         values: [
-            delta<set<i64>>(added: [1, 2]),
-            delta<set<i64>>(added: [1, 2]),
-            delta<set<i64>>(added: [3]),
+            delta<set<i64>>(added: {1, 2}),
+            delta<set<i64>>(added: {1, 2}),
+            delta<set<i64>>(added: {3,}),
         ],
         period: 1s,
-    ) == [1s: [1, 2], 3s: [1, 2, 3]]
+    ) == [1s: {1, 2}, 3s: {1, 2, 3}]
 }
 
 /**
@@ -109,11 +109,11 @@ Status:
 test paced_writes_dictionary_changes {
     assert eval{length: 3s} paced<dict<str, f64>>(
         values: [
-            delta<dict<str, f64>>(updated: ["a": 1.0]),
-            delta<dict<str, f64>>(updated: ["b": 2.0]),
+            delta<dict<str, f64>>(updated: {"a": 1.0}),
+            delta<dict<str, f64>>(updated: {"b": 2.0}),
         ],
         period: 1s,
-    ) == [1s: ["a": 1.0], 2s: ["a": 1.0, "b": 2.0]]
+    ) == [1s: {"a": 1.0}, 2s: {"a": 1.0, "b": 2.0}]
 }
 
 /**
@@ -128,7 +128,7 @@ Status:
 */
 test paced_empty_delta_makes_an_empty_list {
     assert eval{length: 4s} paced<list<i64>>(
-        values: [delta<list<i64>>(), delta<list<i64>>(), delta<list<i64>>(updated: [0: 7])],
+        values: [delta<list<i64>>(), delta<list<i64>>(), delta<list<i64>>(updated: {0: 7})],
         period: 1s,
     ) == [1s: [], 3s: [7]]
 }
@@ -183,7 +183,8 @@ test every_writes_its_time {
 }
 
 /**
-A run shorter than a period gives no tick.
+A run no longer than a period gives no tick: the first tick is one period
+after the start, and the run's end is exclusive.
 
 Rules:
     STD-34, STDSOURCE-6, STDSOURCE-8
@@ -192,6 +193,7 @@ Status:
     proposed
 */
 test every_writes_nothing_before_its_first_period {
+    assert eval{length: 500ms} every(period: 1s) == []
     assert eval{length: 1s} every(period: 1s) == []
 }
 

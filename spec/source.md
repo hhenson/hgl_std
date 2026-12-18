@@ -3,12 +3,12 @@
 Status: proposed, STDSOURCE-1 to STDSOURCE-8, but for STDSOURCE-5, which is
 agreed (owner, 2026-12-18,
 [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
-The module declares
-`paced` and `every` in `hgl/std/source.hgl`, with their tests in
-`tests/source.hgl` (STD-32, STD-36). Its rules are proposed until the owner
-agrees them. Its timing rests on SOURCE-2 and SOURCE-3 of the language,
-whose sentences are proposed but for those that begin "Agreed:". The
-[modules](modules.md) page lists the module among the library's.
+`paced` and `every` are declared in [std.source](../hgl/std/source.hgl), with
+their tests in [tests/source.hgl](../tests/source.hgl) (STD-32, STD-36). The
+other seven rules stay proposed until the owner agrees them. Its timing
+rests on SOURCE-2 and SOURCE-3 of the language, whose sentences are proposed
+but for those that begin "Agreed:". The [modules](modules.md) page lists the
+module among the library's.
 
 ## Scope
 
@@ -139,11 +139,13 @@ test every_writes_its_time {  # STDSOURCE-6
         [1s: opening + 1s, 2s: opening + 2s, 3s: opening + 3s]
 }
 
+fn every_with(const period: duration) -> datetime => every(period: period)
+
+fn paced_with(const period: duration) -> i64 => paced<i64>(values: [1], period: period)
+
 test a_period_is_above_zero {  # STDSOURCE-7
-    assert raises("std.source.period") { eval{length: 3s} every(period: 0s) }
-    assert raises("std.source.period") {
-        eval{length: 3s} paced<i64>(values: [1], period: -1s)
-    }
+    assert raises("std.source.period") { eval{length: 3s} every_with(period: 0s) }
+    assert raises("std.source.period") { eval{length: 3s} paced_with(period: -1s) }
 }
 ```
 
@@ -152,6 +154,10 @@ Deliberate rejection: `paced<signal>(values: [], period: 1s)` rejects with
 
 In `paced_writes_changes` the second entry changes nothing, so the set ticks
 at the first and the third entry alone.
+
+In `a_period_is_above_zero` each period reaches its source through a graph's
+`const` parameter, so the guard is checked as the program runs (FN-20). A
+failure where the call is compiled cannot satisfy `assert raises` (TST-11).
 
 ## Core boundary
 
