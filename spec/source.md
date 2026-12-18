@@ -1,6 +1,9 @@
 # std.source
 
-Status: proposed, STDSOURCE-1 to STDSOURCE-8. The contract page of a module
+Status: proposed, STDSOURCE-1 to STDSOURCE-8, but for STDSOURCE-5, which is
+agreed (owner, 2026-12-18,
+[hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
+The contract page of a module
 lands first (STD-32); the module has no HGL and no test yet, and is declared
 with the first operations (STD-36). Its rules are proposed until the owner
 agrees them. Its timing rests on SOURCE-2 and SOURCE-3 of the language,
@@ -80,9 +83,12 @@ END-5), and the library adds nothing to it.
   (SOURCE-4) and writes nothing. Its result keeps the last value and is not
   invalidated (TIME-7). An empty `values` never ticks and leaves the result
   not valid.
-- **STDSOURCE-5.** Proposed: A T with no delta, `signal` among them, has no
-  `paced<T>`: the call rejects as the language has it
-  (`delta.unsupported_shape`, TYPE-16a).
+- **STDSOURCE-5.** Agreed (owner, 2026-12-18). There is no `paced<T>` for a T
+  that is a `signal` or that has no delta: the call rejects as the language
+  has it. A T that is a `signal` is rejected as a result (`signal.position`,
+  TYPE-12), before its delta is looked at. A T that is no signal and has no
+  delta, as a `Type` (TYPE-19, proposed in the language), rejects with
+  `delta.unsupported_shape` (TYPE-16a).
 - **STDSOURCE-6.** Proposed: `every(period)` writes the time of the cycle it
   ticks in, the first `period` after the start and each later one `period`
   after the one before. Its ticks are distinct: each time is after the last.
@@ -141,7 +147,8 @@ test a_period_is_above_zero {  # STDSOURCE-7
 }
 ```
 
-Deliberate rejection: `paced<signal>(values: [], period: 1s)` (STDSOURCE-5).
+Deliberate rejection: `paced<signal>(values: [], period: 1s)` rejects with
+`signal.position` (STDSOURCE-5).
 
 In `paced_writes_changes` the second entry changes nothing, so the set ticks
 at the first and the third entry alone.
