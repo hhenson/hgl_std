@@ -5,13 +5,21 @@
 Agreed: STD-7 to STD-31, by the owner on 2026-12-11. The owner's answers
 they record are on [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1), and STD-10's ruling on
 [hgl_core#395](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/395).
-That agreement covers the rules as they then stood. Agreed since, in
-STD-24: a release states the compiler release it was built on, by the owner
-on 2026-12-18
-([hgl_std#32, comment 83804](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/32#issuecomment-83804)).
-Proposed, in STD-24: the file `hgl/library.toml`, its keys, the tie to
-STD-31 and the minimum. None is the owner's words; the file and the minimum
-are the operator's reading in the same record.
+That agreement covers the rules as they then stood. Agreed since, by the
+owner on 2026-12-18: in STD-24, a release states the compiler release it was
+built on
+([hgl_std#32, comment 83804](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/32#issuecomment-83804)),
+in the `[library]` table of `hgl.toml`
+([hgl-project#401, comment 84559](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-project/issues/401#issuecomment-84559));
+in STD-25, the compiler carries none of the library and a project names it
+in its `hgl.toml`
+([hgl_std#32, comment 83974](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/32#issuecomment-83974),
+and the same comment of hgl-project#401).
+Proposed, in STD-24: the key `compiler`, the tie to STD-31, the minimum,
+and that the file holds no release number. None is the owner's words; the
+minimum is the operator's reading in the first record. Proposed, in STD-25:
+that a release is the repository at its tag, the manifest's keys, and how a
+release is fetched, which are the project's LIB rules.
 
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
@@ -134,15 +142,20 @@ By default the library declares none (STD-2), and it declares none today.
   the one release pair of the language and core (FND-11) it is written
   against, and is used with a compiler that names the same pair. With any
   other pair nothing is claimed. The owner's answer E. The release states
-  the compiler release it was built on: the owner, 2026-12-18. Proposed: it
-  states that release, `compiler`, and its own number, `release`, in
-  `hgl/library.toml`. That compiler release is the one its tests passed on
-  (STD-31), and it is the release's minimum (FND-12).
-- **STD-25.** A user fetches the release for their compiler's pair, and a
-  build is given its `hgl/` tree as a source root: the owner's answer E.
-  A release is that tree: source, and no built artifact. How a
-  build names its roots is the implementation's. A build that does not
-  name the library has none of it.
+  the compiler release it was built on, in the `[library]` table of
+  `hgl.toml` at the top of this repository: the owner, 2026-12-18. Proposed:
+  the key is `compiler`. That compiler release is the one its tests passed
+  on (STD-31), and it is the release's minimum (FND-12). The file holds no
+  number of the release: the tag is the number.
+- **STD-25.** The compiler carries none of the library. A project names it
+  in its `hgl.toml`, as `std` with a release and no address, and that
+  release reaches the project's builds as source: the owner, 2026-12-18.
+  A release is source, and no built artifact, and a build may be given its
+  `hgl/` tree as a source root: the owner's answer E. A build that does
+  not name the library has none of it. Proposed: a release is this
+  repository at its tag, its `hgl.toml` names `hgl` as its source root and
+  `tests` as its test root, and it is fetched as the project's LIB rules
+  say.
 - **STD-26.** Between releases the library pins one core commit,
   the submodule `spec/hgl_core`, and with it the language revision core
   pins. A release's pin is its pair's.
