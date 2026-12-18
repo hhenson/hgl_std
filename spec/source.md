@@ -3,9 +3,9 @@
 Status: proposed, STDSOURCE-1 to STDSOURCE-8, but for STDSOURCE-5, which is
 agreed (owner, 2026-12-18,
 [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
-The contract page of a module
-lands first (STD-32); the module has no HGL and no test yet, and is declared
-with the first operations (STD-36). Its rules are proposed until the owner
+The module declares
+`paced` and `every` in `hgl/std/source.hgl`, with their tests in
+`tests/source.hgl` (STD-32, STD-36). Its rules are proposed until the owner
 agrees them. Its timing rests on SOURCE-2 and SOURCE-3 of the language,
 whose sentences are proposed but for those that begin "Agreed:". The
 [modules](modules.md) page lists the module among the library's.
