@@ -148,8 +148,9 @@ By default the library declares none (STD-2), and it declares none today.
   on (STD-31), and it is the release's minimum (FND-12). The file holds no
   number of the release: the tag is the number.
 - **STD-25.** The compiler carries none of the library. A project names it
-  in its `hgl.toml`, as `std` with a release and no address, and that
-  release reaches the project's builds as source: the owner, 2026-12-18.
+  in its `hgl.toml`, and can name a release by `std` alone, with no address.
+  The release it names is a minimum, and its builds receive as source the
+  release that the project's LIB rules select: the owner, 2026-12-18.
   A release is source, and no built artifact, and a build may be given its
   `hgl/` tree as a source root: the owner's answer E. A build that does
   not name the library has none of it. Proposed: a release is this
