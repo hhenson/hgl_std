@@ -16,5 +16,10 @@ The library's HGL is in `hgl/` (STD-16): `std.stream` (`running_sum`,
 hgl test hgl tests --target hgraph
 ```
 
+A project names the library in its `hgl.toml` as `std = "RELEASE"`; until the
+first release, as `std = { git = "https://github.com/hhenson/hgl_std", rev = "COMMIT" }`.
+`compiler` in this repository's [`hgl.toml`](hgl.toml) is the compiler release the library was
+built on, and its minimum (STD-24, FND-12).
+
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.
