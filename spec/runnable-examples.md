@@ -31,7 +31,10 @@ Expected named result: `passed executable std.stream::running_sum#example-1`.
 ## std.stream.sample
 
 Runnable declaration example: `std.stream::sample#example-1`.
-STDSTREAM-10 is **Agreed** (sample at trigger ticks); the read-admission detail in STDSTREAM-11 is **Proposed**. See the [stream contract](stream.md#sample).
+STDSTREAM-10 is **Agreed** (sample at trigger ticks). The read-admission detail in STDSTREAM-11 is **Proposed**.
+STDSTREAM-15 is **Proposed**. Here, `sample` reads `6` when both inputs tick
+together and the held value `7` when only `beat` ticks.
+See the [stream contract](stream.md#sample).
 
 [Source at the tested revision](https://github.com/hhenson/hgl_std/blob/dc845475fd6bcb1f124a3a7575dada338aaea464/hgl/std/stream.hgl#L45-L86).
 
