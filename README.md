@@ -4,6 +4,9 @@ Optional HGL library contracts, implementations, and tests, built on the
 mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
+Start with [runnable stream examples](spec/runnable-examples.md) for
+`std.stream.running_sum` and `std.stream.sample`.
+
 Read the [foundation charter](spec/foundation.md). The
 [library shape](spec/library.md), the [modules](spec/modules.md) and the
 [first example](spec/first-example.md) are agreed (owner, 2026-12-11).
