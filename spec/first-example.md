@@ -11,7 +11,7 @@ The [first modules](modules.md) are declared for this example.
 
 A desk nets its fills into positions by instrument, values each position at
 its price, and reports the total each period. It runs in simulation, with
-no real-time adaptor (STD-10).
+no real-time adaptor.
 
 ## Rules
 

@@ -23,9 +23,9 @@ Not in the module:
 - What takes a stream: its ticks, its history, a gate or a merge. That is
   `std.stream`.
 - What computes from a source's values: the hour of an `every`, the sum of
-  a `paced` feed. That is a value function in the module of its subject,
-  lifted onto the source (FN-6). `std.calendar` and `std.collection` hold
-  such functions.
+  a `paced` feed. That is core's property or a value function in the module
+  of its subject, lifted onto the source (FN-6): the hour is core's, and
+  `sum` is in `std.collection`.
 
 ## Value functions first
 
