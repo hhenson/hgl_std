@@ -5,13 +5,13 @@ mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
 Start with [runnable stream examples](spec/runnable-examples.md) for
-`std.stream.running_sum` and `std.stream.sample`.
+`std.stream.cumulative_sum` and `std.stream.sample`.
 
 Read the [foundation charter](spec/foundation.md). The
 [library shape](spec/library.md), the [modules](spec/modules.md) and the
 [first example](spec/first-example.md) are agreed (owner, 2026-12-11).
 
-The library's HGL is in `hgl/` (STD-16): `std.stream` (`running_sum`,
+The library's HGL is in `hgl/` (STD-16): `std.stream` (`cumulative_sum`,
 `sample`) and `std.collection` (`keyed`, `sum`). Its tests are in `tests/`
 (STD-29). Run them with the library's own roots:
 
