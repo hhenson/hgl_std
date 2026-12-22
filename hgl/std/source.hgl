@@ -1,0 +1,104 @@
+/** Streams made from constants and from the run's time. */
+module std.source
+
+errors {
+    /** A source's period is zero or negative (STDSOURCE-7). */
+    "std.source.period",
+}
+
+/**
+Each of `values` in turn, `period` apart, and then nothing.
+
+The first entry is written `period` after the start, and each later one
+`period` after the one before. An entry is a `delta<T>`, written as that
+change; where T publishes whole, as a scalar does, the entry is the value.
+After the last entry the source finishes, which itself changes nothing in its
+result.
+
+Type Args:
+    T: The type of the result. It has a `delta<T>`.
+
+Args:
+    values: The entries to write, in order.
+    period: The time between the start and the first entry, and between
+        entries. Above zero.
+
+Returns:
+    Each entry of `values`, at its time.
+
+Ticks:
+    At each entry's time before the run's end, where the entry publishes
+    (TIME-7). A scalar equal to the one before publishes. These do not: a set
+    given the members it holds, an empty delta given to a valid list or
+    dictionary, and a growing list's delta that leaves it with positions but
+    none valid. A `rolling_window` of a duration also ticks when a value
+    leaves it, after the source finishes too (TYPE-11).
+
+Validity:
+    As the entries leave it (TIME-7): an entry may make the result valid, and
+    one may leave it not valid, as a growing list's delta that removes its last
+    valid position does. Finishing writes nothing and invalidates nothing. An
+    empty `values` never ticks and leaves the result not valid.
+
+Raises:
+    std.source.period: `period` is zero or negative.
+
+Examples:
+    ~~~hgl
+    assert eval{length: 5s} paced<i64>(values: [10, 20, 30], period: 1s) ==
+        [1s: 10, 2s: 20, 3s: 30]
+    ~~~
+
+Rules:
+    STD-17, STD-34, STDSOURCE-1, STDSOURCE-2, STDSOURCE-3, STDSOURCE-4,
+    STDSOURCE-5, STDSOURCE-7, STDSOURCE-8
+*/
+export fn paced<T>(const values: list<delta<T>>, const period: duration) -> T
+    expect period > 0s raises "std.source.period"
+{
+    for value in values {
+        yield period: value
+    }
+}
+
+/**
+The time of each tick, `period` apart, for the whole run.
+
+The first tick is `period` after the start, and each later one `period`
+after the one before. The value is the time of the tick it is written at.
+
+Args:
+    period: The time between the start and the first tick, and between
+        ticks. Above zero.
+
+Returns:
+    The time of the tick.
+
+Ticks:
+    Each `period`, until the run's end, which is exclusive.
+
+Validity:
+    Valid from the first tick.
+
+Raises:
+    std.source.period: `period` is zero or negative.
+
+Examples:
+    ~~~hgl
+    let opening = @2026-01-05T09:30:00Z
+    assert eval{start: opening, length: 3s} every(period: 1s) ==
+        [1s: opening + 1s, 2s: opening + 2s]
+    ~~~
+
+Rules:
+    STD-17, STD-34, STDSOURCE-1, STDSOURCE-6, STDSOURCE-7, STDSOURCE-8
+*/
+export fn every(const period: duration) -> datetime
+    expect period > 0s raises "std.source.period"
+{
+    inject clock
+    while {
+        let next = clock.evaluation_time + period
+        yield next: next
+    }
+}
