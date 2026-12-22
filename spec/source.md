@@ -24,8 +24,12 @@ Not in the module:
   `std.stream`.
 - What computes from a source's values: the hour of an `every`, the sum of
   a `paced` feed. That is core's property or a value function in the module
-  of its subject, lifted onto the source (FN-6): the hour is core's, and
-  `sum` is in `std.collection`.
+  of its subject, lifted onto the source (FN-6). `sum` is in
+  `std.collection`. Proposed: the hour is core's property. It depends on
+  core's IDX-8
+  ([hgl_core#719](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/719)),
+  which is open and builds on the language's TYPE-2 properties
+  ([hgl_spec#541](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_spec/issues/541)).
 
 ## Value functions first
 
