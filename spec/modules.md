@@ -1,8 +1,11 @@
 # Modules
 
-Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The examples of
-`std.testing` in the module table are the owner's answers of 2026-12-22
-([hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248)).
+Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). Changed by the
+owner's answers of 2026-12-22, in the module table that STD-33 names: the
+rows of `std.file`, `std.socket`, `std.text`, `std.math` and `std.testing`
+([hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248)),
+and the removal of `std.calendar`, whose work is core's
+([hgl_core#719](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/719)).
 The [library shape](library.md) says what a module is.
 
 ## Rules
@@ -27,9 +30,10 @@ The [library shape](library.md) says what a module is.
 | `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `cumulative_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
 | `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `group_by`; a mean, the least and the greatest, an order, the position of a member |
 | `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
-| `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | `clip`; special functions, statistical distributions |
-| `std.text` | Text. Natives throughout, by the same agreement | Splitting, searching, changing case, trimming |
-| `std.calendar` | Dates and times. Natives, by the same agreement | The year, month or weekday of a date; the hour of a time |
+| `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | `clip`, `exp`, `ln`, `log`, `normal_cdf` |
+| `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement | Splitting, searching, changing case, trimming, taking a part |
+| `std.file` | Lines of a file, read once or followed. A native adaptor, by the same agreement | The lines of one named file |
+| `std.socket` | A TCP connection that reads and writes lines. A native adaptor, by the same agreement | A client that receives and sends lines |
 | `std.testing` | A program's tests: value functions over a trace | `tick_values`, `tick_times`, `tick_offsets` |
 
 A window needs no module: a `rolling_window` given to a value function is
