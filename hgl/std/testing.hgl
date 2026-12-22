@@ -82,9 +82,11 @@ Type Args:
 
 Args:
     trace: The trace to read.
-    origin: The instant to count from: the start of the run that made the
-        trace. The default is `earliest_start`, the start of an `eval` given
-        none.
+
+Options:
+    - `origin`: The instant to count from: the start of the run that made the
+      trace. The default is `earliest_start`, the start of an `eval` given
+      none. Write `tick_offsets{origin: opened}(trace)` to supply it.
 
 Returns:
     Each tick's time less `origin`, in order. Empty for an empty trace.
@@ -100,9 +102,8 @@ Examples:
 Rules:
     STDTESTING-2, STDTESTING-3, STDTESTING-6, STDTESTING-7, TST-16, CRUN-2
 */
-export const fn tick_offsets<T>(
+export const fn tick_offsets<T>{origin: datetime = earliest_start}(
     trace: list<tuple<datetime, T>>,
-    origin: datetime = earliest_start,
 ) -> list<duration> {
     var found: list<duration> = []
     for tick in trace { append(found, tick[0] - origin) }
