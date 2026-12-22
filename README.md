@@ -14,11 +14,15 @@ Read the [foundation charter](spec/foundation.md). The
 The library's HGL is in `hgl/` (STD-16): `std.stream` (`cumulative_sum`,
 `sample`), `std.collection` (`group_by`, `sum`) and `std.source` (`paced`,
 `every`). Its tests are in `tests/`
-(STD-29). Run them with the library's own roots:
+(STD-29). Run them from the top of this repository, where `hgl.toml` names
+both roots:
 
 ```text
-hgl test hgl tests --target hgraph
+hgl test --target hgraph
 ```
+
+Do not name the roots as arguments: the build then has no `hgl.toml` to find
+the C++ under `native/` beside, and cases that need it do not run.
 
 `std.testing` is for a program's own tests: `tick_values`, `tick_times` and
 `tick_offsets` read a trace.
