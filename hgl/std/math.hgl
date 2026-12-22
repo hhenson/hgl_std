@@ -3,7 +3,7 @@ module std.math
 
 errors {
     /** The low limit is above the high one, or a limit is NaN (STDMATH-4). */
-    "std.math.clamp_range",
+    "std.math.clip_range",
 }
 
 /**
@@ -13,7 +13,7 @@ A value below `low` gives `low`, one above `high` gives `high`, and any other
 gives itself. The limits are included, and may be equal. A NaN `value` gives
 NaN.
 
-On a connection `clamp` is its lift: it is evaluated at each tick of an input
+On a connection `clip` is its lift: it is evaluated at each tick of an input
 once all are valid, and writes the result, an equal one included. A limit may
 be a connection too.
 
@@ -29,21 +29,21 @@ Returns:
     `low`, `high` or `value`.
 
 Raises:
-    std.math.clamp_range: `low` is above `high`, or a limit is NaN.
+    std.math.clip_range: `low` is above `high`, or a limit is NaN.
 
 Examples:
     ~~~hgl
-    assert clamp(12.0, 0.0, 10.0) == 10.0
-    assert clamp(-3, 0, 10) == 0
-    assert clamp(7, 0, 10) == 7
+    assert clip(12.0, 0.0, 10.0) == 10.0
+    assert clip(-3, 0, 10) == 0
+    assert clip(7, 0, 10) == 7
     ~~~
 
 Rules:
     STD-17, STD-37, STDMATH-2, STDMATH-3, STDMATH-4, STDMATH-5, STDMATH-6
 */
-export const fn clamp<T>(value: T, low: T, high: T) -> T
+export const fn clip<T>(value: T, low: T, high: T) -> T
     requires T in {i64, f64}
-    expect low <= high raises "std.math.clamp_range"
+    expect low <= high raises "std.math.clip_range"
 {
     if value < low { return low }
     if value > high { return high }
