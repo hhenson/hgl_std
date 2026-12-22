@@ -80,9 +80,11 @@ END-5), and the library adds nothing to it.
   position a value or truncates it with `size_modified: 0`, which
   publishes a valid empty list (TIME-7).
 - **STDSOURCE-4.** Proposed: After its last entry `paced` finishes
-  (SOURCE-4) and writes nothing. Its result keeps the last value and is not
-  invalidated (TIME-7). An empty `values` never ticks and leaves the result
-  not valid.
+  (SOURCE-4). Finishing itself writes nothing and invalidates nothing: the
+  result holds what the entries left (TIME-7). What the type does with time
+  goes on: a value still leaves a `rolling_window` of a duration once its age
+  passes the maximum, and the window ticks for that exit (TYPE-11, END-9).
+  An empty `values` never ticks and leaves the result not valid.
 - **STDSOURCE-5.** Agreed (owner, 2026-12-18). There is no `paced<T>` for a T
   that is a `signal` or that has no delta: the call rejects as the language
   has it. A T that is a `signal` is rejected as a result (`signal.position`,

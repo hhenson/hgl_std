@@ -4,4 +4,4 @@ tests = ["tests"]
 [library]
 name = "std"
 # The compiler release this library was built on, used as its minimum (FND-12, STD-24).
-compiler = "2026.12.3"
+compiler = "2026.12.8"

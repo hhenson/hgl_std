@@ -12,7 +12,8 @@ Each of `values` in turn, `period` apart, and then nothing.
 The first entry is written `period` after the start, and each later one
 `period` after the one before. An entry is a `delta<T>`, written as that
 change; where T publishes whole, as a scalar does, the entry is the value.
-After the last entry the source finishes: its result keeps the last value.
+After the last entry the source finishes, which itself changes nothing in its
+result.
 
 Type Args:
     T: The type of the result. It has a `delta<T>`.
@@ -26,16 +27,18 @@ Returns:
     Each entry of `values`, at its time.
 
 Ticks:
-    At each entry's time before the run's end, except where the entry
-    changes nothing (TIME-7). Examples: a set given the members it holds, or
-    an empty list or dictionary given to a valid empty one.
+    At each entry's time before the run's end, where the entry publishes
+    (TIME-7). A scalar equal to the one before publishes. These do not: a set
+    given the members it holds, an empty delta given to a valid list or
+    dictionary, and a growing list's delta that leaves it with positions but
+    none valid. A `rolling_window` of a duration also ticks when a value
+    leaves it, after the source finishes too (TYPE-11).
 
 Validity:
     As the entries leave it (TIME-7): an entry may make the result valid, and
     one may leave it not valid, as a growing list's delta that removes its last
-    valid position does. Finishing changes nothing: the result keeps what the
-    last entry left. An empty `values` never ticks and leaves the result not
-    valid.
+    valid position does. Finishing writes nothing and invalidates nothing. An
+    empty `values` never ticks and leaves the result not valid.
 
 Raises:
     std.source.period: `period` is zero or negative.
