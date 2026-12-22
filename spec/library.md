@@ -21,6 +21,22 @@ minimum is the operator's reading in the first record. Proposed, in STD-25:
 that a release is the repository at its tag, the manifest's keys, and how a
 release is fetched, which are the project's LIB rules.
 
+Changed by the owner's answers of 2026-12-22: STD-10 and STD-17
+([hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248),
+8 and 9), and STD-20
+([comment 110500](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110500),
+[comment 110549](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110549)).
+Changed by the owner's decision Q7 of 2026-12-21 on
+[hgl_std#39](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39):
+STD-30 and STD-31.
+Proposed: STD-38 and STD-39. The owner asked for settings that leave each
+end of a range open or closed, closed at `begin` and open at `end` by
+default
+([comment 110487](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110487),
+[comment 110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489),
+2026-12-22). The one setting `closed` and its four values are the
+operator's, under the owner's rules (note 151131).
+
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
 [core](https://github.com/hhenson/hgl_core).
@@ -54,8 +70,9 @@ flowchart TB
 - **STD-9.** The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
-- **STD-10.** The first inventory has no real-time adaptor: no feed, socket
-  or queue. Those wait for core's contract for outside events.
+- **STD-10.** The library's first adaptors are a file reader and a TCP
+  client, in `std.file` and `std.socket`. They rest on core's contract for
+  outside events (CSVC-9).
 - **STD-11.** A module that requires no native runs unchanged on
   an implementation that conforms to core: it has no provider part and no
   source for one target. A module with an agreed exception runs where a
@@ -94,24 +111,40 @@ flowchart TB
   takes it whole, tests it and gives the rest to the candidate for T. Where
   T has none, neither have they. A function that stores or forwards its
   value whole needs no such candidate: its one body takes them as it takes
-  any type.
+  any type. Where the module is an adaptor's, an export may also be a
+  service, a channel or an adaptor.
 - **STD-18.** The library adds a candidate to an operator of core
   only for a type the library declares. No candidate of the library changes
   what a call over the language's and core's types selects (STD-3).
 - **STD-19.** An aggregate of a collection's members and one of a stream's
   values take different names. `sum` is of a collection's members, lifted
-  onto connections, and `running_sum` of a stream's values, and so for a
+  onto connections, and `cumulative_sum` of a stream's values, and so for a
   mean, a least and a greatest: the owner's answer B. Every
   operation that has a meaning for ordinary values is a value function or
   a value candidate, and its use on connections is its lift (FN-6): the
   library writes no temporal candidate beside it. A temporal body is
   written for what is of the stream itself: its ticks, its time, what it
   keeps. An operation over a stream's history takes a name of its own.
-- **STD-20.** Names are whole words in `snake_case`, with no
-  trailing underscore: that form is for the identities core binds to
-  syntax. An option is a configuration parameter with a default (FN-18),
-  of core's enum where core has one for the choice. What is fixed where the
-  graph is built is `const`.
+- **STD-20.** A name is the one the best-known libraries use for the
+  operation, written in `snake_case`: `split`, `cumulative_sum`, `exp`,
+  `ln`. Where they share a short form, that form is the name. Where they
+  differ, the name is the one most of them use. Where they have none, the
+  name is whole words. A reserved word, and a name that core or the library
+  already uses for something else, cannot be taken (STD-14). No name ends
+  in an underscore: that form is for the identities core binds to syntax.
+
+  What a function works on is a parameter. What sets how it works is a
+  configuration parameter (FN-18), written in braces:
+  `log{base: 10}(value)`, `slice{closed: .both}(text, 2, 5)`. It has a
+  default where one value is the usual one, and is of core's enum where
+  core has one for the choice. What is fixed where the graph is built is
+  `const`.
+
+  Note, not a rule: the compared libraries are Python, NumPy, pandas,
+  Polars, SciPy, RxPY, kdb+, Rust, C++ and Java, and hgraph for the stream
+  operations. A proposal for a new export gives the comparison (the owner,
+  [comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248),
+  7).
 - **STD-21.** A module declares its failure codes in its one
   `errors` block (ERR-16), each `std.<name>.<condition>`. A declaration
   states what it needs of a call with `requires` and `expect` (FN-20). It
@@ -120,6 +153,22 @@ flowchart TB
   language's form (SDOC-1 to SDOC-10), written as core writes its own:
   what it gives, when it ticks, what it needs valid, the rules it rests on,
   and an example that runs.
+
+## Ranges
+
+- **STD-38.** Proposed. A function that takes a range names its ends
+  `begin` and `end`. It takes one setting, `closed`, of the enum
+  `ClosedEnds`: `.begin`, the default, holds `begin` and not `end`; `.end`
+  holds `end` and not `begin`; `.both` holds both ends; `.neither` holds
+  neither. The default is the language's own range, `begin..<end`
+  (EXPR-16).
+- **STD-39.** Proposed. Where the ends are positions in a text, in bytes or
+  in a list: a position counts from 0, and one below zero counts from the
+  end. Positions are found first, and `closed` is applied to them
+  afterwards. The part of a range that lies outside adds nothing. Where no
+  position is left, the result is empty: no range fails because of its
+  ends. An `end` of null means the end of the text or list, whatever
+  `closed` says.
 
 ## Natives
 
@@ -183,11 +232,13 @@ By default the library declares none (STD-2), and it declares none today.
   test's comment ends with `Rules:`, as a case of core does.
 - **STD-30.** A test is value code or an `eval` over written
   traces. None reads a wall clock, waits in real time, or declares a
-  native.
+  native. The exception is the real-time checks of a native adaptor: they
+  run against a scripted file or a scripted peer, and never sleep.
 - **STD-31.** A release passes every test on one implementation at
   its pair, built with core's source at the pin, and names that
   implementation. The library claims no conformance of an implementation:
-  core's packs are that evidence.
+  core's packs are that evidence. The real-time checks of a native adaptor
+  (STD-30) pass on every target its provider supports.
 
 ## Examples
 
@@ -209,11 +260,11 @@ impl const fn sum(items: list<Money>) -> Money {
     return Money(minor: total)
 }
 
-fn balance(change: i64) -> i64 => stream::running_sum(change)
+fn balance(change: i64) -> i64 => stream::cumulative_sum(change)
 ```
 
 `sum` is an operator, so `examples.ledger` adds its candidate for a list of
-`Money`. `running_sum` is a function: it already takes any type that has
+`Money`. `cumulative_sum` is a function: it already takes any type that has
 `+`, held whole. Deliberate rejection: `export fn map(value: i64) -> i64`
 in a module of the library, a prelude name (`name.duplicate`, UNIT-12). Not
 admitted in a module of the library, though the language takes each:

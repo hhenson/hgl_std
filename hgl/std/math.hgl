@@ -1,0 +1,51 @@
+/** Mathematics beyond core's basic operations. */
+module std.math
+
+errors {
+    /** The low limit is above the high one, or a limit is NaN (STDMATH-4). */
+    "std.math.clip_range",
+}
+
+/**
+`value`, kept between two limits.
+
+A value below `low` gives `low`, one above `high` gives `high`, and any other
+gives itself. The limits are included, and may be equal. A NaN `value` gives
+NaN.
+
+On a connection `clip` is its lift: it is evaluated at each tick of an input
+once all are valid, and writes the result, an equal one included. A limit may
+be a connection too.
+
+Type Args:
+    T: The type of the value and of both limits: an `i64` or an `f64`.
+
+Args:
+    value: The value to keep between the limits.
+    low: The least result. Not above `high`, and not NaN.
+    high: The greatest result. Not NaN.
+
+Returns:
+    `low`, `high` or `value`.
+
+Raises:
+    std.math.clip_range: `low` is above `high`, or a limit is NaN.
+
+Examples:
+    ~~~hgl
+    assert clip(12.0, 0.0, 10.0) == 10.0
+    assert clip(-3, 0, 10) == 0
+    assert clip(7, 0, 10) == 7
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-2, STDMATH-3, STDMATH-4, STDMATH-5, STDMATH-6
+*/
+export const fn clip<T>(value: T, low: T, high: T) -> T
+    requires T in {i64, f64}
+    expect low <= high raises "std.math.clip_range"
+{
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}

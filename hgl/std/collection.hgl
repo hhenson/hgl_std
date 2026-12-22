@@ -10,14 +10,17 @@ then holds. A tick of `key` alone writes nothing, and a value that ticks while
 is taken whole, a published null of an `atomic<V?>` among them, and `key` is
 taken whole too.
 
+It keeps the latest value for each key, unlike pandas, whose `groupby` gives
+all the rows of a group.
+
 Type Args:
     K: The type of the keys.
     V: The type of the values.
 
 Args:
+    value: The value to write. Each tick is read whole.
     key: The key to write under. A struct, a tuple or a collection is given
         as an `atomic`.
-    value: The value to write. Each tick is read whole.
 
 Returns:
     The dictionary of the last value under each key.
@@ -30,7 +33,7 @@ Validity:
 
 Examples:
     ~~~hgl
-    assert eval keyed(key: ["a", "b", "a"], value: [1, 2, 3]) == [
+    assert eval group_by(value: [1, 2, 3], key: ["a", "b", "a"]) == [
         delta<dict<str, i64>>(updated: {"a": 1}),
         delta<dict<str, i64>>(updated: {"b": 2}),
         delta<dict<str, i64>>(updated: {"a": 3}),
@@ -40,7 +43,7 @@ Examples:
 Rules:
     STD-17, STD-34
 */
-export fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>> {
+export fn group_by<K, V>(value: atomic<V>, key: atomic<K>) -> dict<K, atomic<V>> {
     when modified(value) && valid(key) {
         return delta<dict<K, atomic<V>>>(updated: {key: delta_value(value)})
     }

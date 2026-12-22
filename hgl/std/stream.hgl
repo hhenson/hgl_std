@@ -26,13 +26,13 @@ Validity:
 
 Examples:
     ~~~hgl
-    assert eval running_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
+    assert eval cumulative_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
     ~~~
 
 Rules:
     STD-17, STD-34, STDSTREAM-5, TYPE-15
 */
-export fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T {
+export fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T {
     # Only the absence of the tuple means no tick yet. T itself may be nullable.
     state total: tuple<T>? = null
     when {

@@ -1,11 +1,14 @@
 # std.source
 
-Status: proposed, STDSOURCE-1 to STDSOURCE-8. The contract page of a module
-lands first (STD-32); the module has no HGL and no test yet, and is declared
-with the first operations (STD-36). Its rules are proposed until the owner
-agrees them. Its timing rests on SOURCE-2 and SOURCE-3 of the language,
-whose sentences are proposed but for those that begin "Agreed:". The
-[modules](modules.md) page lists the module among the library's.
+Status: proposed, STDSOURCE-1 to STDSOURCE-8, but for STDSOURCE-5, which is
+agreed (owner, 2026-12-18,
+[hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
+`paced` and `every` are declared in [std.source](../hgl/std/source.hgl), with
+their tests in [tests/source.hgl](../tests/source.hgl) (STD-32, STD-36). The
+other seven rules stay proposed until the owner agrees them. Its timing
+rests on SOURCE-2 and SOURCE-3 of the language, whose sentences are proposed
+but for those that begin "Agreed:". The [modules](modules.md) page lists the
+module among the library's.
 
 ## Scope
 
@@ -23,9 +26,13 @@ Not in the module:
 - What takes a stream: its ticks, its history, a gate or a merge. That is
   `std.stream`.
 - What computes from a source's values: the hour of an `every`, the sum of
-  a `paced` feed. That is a value function in the module of its subject,
-  lifted onto the source (FN-6). `std.calendar` and `std.collection` hold
-  such functions.
+  a `paced` feed. That is core's property or a value function in the module
+  of its subject, lifted onto the source (FN-6). `sum` is in
+  `std.collection`. Proposed: the hour is core's property. It depends on
+  core's IDX-8
+  ([hgl_core#719](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/719)),
+  which is open and builds on the language's TYPE-2 properties
+  ([hgl_spec#541](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_spec/issues/541)).
 
 ## Value functions first
 
@@ -77,12 +84,17 @@ END-5), and the library adds nothing to it.
   position a value or truncates it with `size_modified: 0`, which
   publishes a valid empty list (TIME-7).
 - **STDSOURCE-4.** Proposed: After its last entry `paced` finishes
-  (SOURCE-4) and writes nothing. Its result keeps the last value and is not
-  invalidated (TIME-7). An empty `values` never ticks and leaves the result
-  not valid.
-- **STDSOURCE-5.** Proposed: A T with no delta, `signal` among them, has no
-  `paced<T>`: the call rejects as the language has it
-  (`delta.unsupported_shape`, TYPE-16a).
+  (SOURCE-4). Finishing itself writes nothing and invalidates nothing: the
+  result holds what the entries left (TIME-7). What the type does with time
+  goes on: a value still leaves a `rolling_window` of a duration once its age
+  passes the maximum, and the window ticks for that exit (TYPE-11, END-9).
+  An empty `values` never ticks and leaves the result not valid.
+- **STDSOURCE-5.** Agreed (owner, 2026-12-18). There is no `paced<T>` for a T
+  that is a `signal` or that has no delta: the call rejects as the language
+  has it. A T that is a `signal` is rejected as a result (`signal.position`,
+  TYPE-12), before its delta is looked at. A T that is no signal and has no
+  delta, as a `Type` (TYPE-19, proposed in the language), rejects with
+  `delta.unsupported_shape` (TYPE-16a).
 - **STDSOURCE-6.** Proposed: `every(period)` writes the time of the cycle it
   ticks in, the first `period` after the start and each later one `period`
   after the one before. Its ticks are distinct: each time is after the last.
@@ -133,18 +145,25 @@ test every_writes_its_time {  # STDSOURCE-6
         [1s: opening + 1s, 2s: opening + 2s, 3s: opening + 3s]
 }
 
+fn every_with(const period: duration) -> datetime => every(period: period)
+
+fn paced_with(const period: duration) -> i64 => paced<i64>(values: [1], period: period)
+
 test a_period_is_above_zero {  # STDSOURCE-7
-    assert raises("std.source.period") { eval{length: 3s} every(period: 0s) }
-    assert raises("std.source.period") {
-        eval{length: 3s} paced<i64>(values: [1], period: -1s)
-    }
+    assert raises("std.source.period") { eval{length: 3s} every_with(period: 0s) }
+    assert raises("std.source.period") { eval{length: 3s} paced_with(period: -1s) }
 }
 ```
 
-Deliberate rejection: `paced<signal>(values: [], period: 1s)` (STDSOURCE-5).
+Deliberate rejection: `paced<signal>(values: [], period: 1s)` rejects with
+`signal.position` (STDSOURCE-5).
 
 In `paced_writes_changes` the second entry changes nothing, so the set ticks
 at the first and the third entry alone.
+
+In `a_period_is_above_zero` each period reaches its source through a graph's
+`const` parameter, so the guard is checked as the program runs (FN-20). A
+failure where the call is compiled cannot satisfy `assert raises` (TST-11).
 
 ## Core boundary
 
