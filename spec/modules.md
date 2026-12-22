@@ -24,8 +24,8 @@ The [library shape](library.md) says what a module is.
 
 | Module | Covers | For example |
 | --- | --- | --- |
-| `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `running_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
-| `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `keyed`; a mean, the least and the greatest, an order, the position of a member |
+| `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `cumulative_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
+| `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `group_by`; a mean, the least and the greatest, an order, the position of a member |
 | `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | Special functions, statistical distributions |
 | `std.text` | Text. Natives throughout, by the same agreement | Splitting, searching, changing case, trimming |
@@ -39,9 +39,9 @@ the list it holds (FN-12), so `std.collection` serves it.
 
 | Module | Declaration | Gives | Writes | Written over |
 | --- | --- | --- | --- | --- |
-| `std.stream` | `fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
+| `std.stream` | `fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
 | `std.stream` | `operator sample<T>(trigger: signal, value: T) -> T` | The value `value` holds, read whole. `value` is a scalar, an enum, a list, a set, a dictionary or a struct; any other type rejects | At each tick of `trigger` at which `value` is read whole. A tick of `value` alone writes nothing | `modified`, `valid`, `all_valid` |
-| `std.collection` | `fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>>` | A dictionary that holds, under each key, the last value written under it. It removes no entry | At each tick of `value` while `key` is valid: the entry under the key `key` then holds. A tick of `key` alone writes nothing, and a value that ticks while `key` is not valid is dropped | `delta_value`, a dictionary's delta |
+| `std.collection` | `fn group_by<K, V>(value: atomic<V>, key: atomic<K>) -> dict<K, atomic<V>>` | A dictionary that holds, under each key, the last value written under it. It removes no entry | At each tick of `value` while `key` is valid: the entry under the key `key` then holds. A tick of `key` alone writes nothing, and a value that ticks while `key` is not valid is dropped | `delta_value`, a dictionary's delta |
 | `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's members or of a dictionary's values; of none, zero | As a connection, at each tick of its collection the lift is given | `for`, `+` |
 | `std.source` | `fn paced<T>(const values: list<delta<T>>, const period: duration) -> T` | Each of `values` in turn, and then nothing | The first one `period` after the start, the rest `period` apart | `yield` |
 | `std.source` | `fn every(const period: duration) -> datetime` | Its evaluation time | Each `period`, the first one `period` after the start | `yield`, `clock` |
@@ -66,11 +66,11 @@ Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
 `std.collection`, `STDSOURCE` for `std.source`, `STDTESTING` for
 `std.testing`.
 
-`running_sum`, `keyed`, `paced` and `every` are functions: one body serves
-every type (STD-17). `running_sum` and `keyed` take what is held whole, an
+`cumulative_sum`, `group_by`, `paced` and `every` are functions: one body serves
+every type (STD-17). `cumulative_sum` and `group_by` take what is held whole, an
 `atomic<T>`, which a scalar is; a collection, a tuple or a struct is given
 as an `atomic`. A tick of one publishes its whole value, a published null
-of an `atomic<W?>` among them (TYPE-16), so `keyed` writes under its key
+of an `atomic<W?>` among them (TYPE-16), so `group_by` writes under its key
 the value `value` holds, whatever `key` did since the tick before. Its key
 is whole too: no key is read part published.
 

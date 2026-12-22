@@ -11,22 +11,23 @@ linked below. That compiler [pins the language specification](https://github.com
 and [mandatory core](https://github.com/hhenson/hgl_core/tree/2189c2297f728427444a8583b1fb7f4346d2b801).
 These results do not change the status of any rule.
 
-## std.stream.running_sum
+## std.stream.cumulative_sum
 
-Runnable declaration example: `std.stream::running_sum#example-1`.
-STDSTREAM-5 is **Agreed** (sum at input ticks); STDSTREAM-6 is **Proposed** (seeding from the first value). See the [stream contract](stream.md#running_sum).
+Runnable declaration example: `std.stream::cumulative_sum#example-1`.
+STDSTREAM-5 is **Agreed** (sum at input ticks); STDSTREAM-6 is **Proposed** (seeding from the first value). See the [stream contract](stream.md#cumulative_sum).
 
 [Source at the tested revision](https://github.com/hhenson/hgl_std/blob/dc845475fd6bcb1f124a3a7575dada338aaea464/hgl/std/stream.hgl#L4-L34).
+That revision names the function `running_sum`; only the name has changed since.
 
 ```hgl
-assert eval running_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
+assert eval cumulative_sum(value: [1, _, 2, 4]) == [1, _, 3, 7]
 ```
 
 ```sh
-hgl test hgl tests --target hgraph --test 'std.stream::running_sum#example-1'
+hgl test hgl tests --target hgraph --test 'std.stream::cumulative_sum#example-1'
 ```
 
-Expected named result: `passed executable std.stream::running_sum#example-1`.
+Expected named result: `passed executable std.stream::cumulative_sum#example-1`.
 
 ## std.stream.sample
 

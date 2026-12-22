@@ -2,7 +2,7 @@
 
 Status: STDCOLLECTION-1 to STDCOLLECTION-20. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
-**proposed**. `keyed` and `sum` are declared with their tests as soon as
+**proposed**. `group_by` and `sum` are declared with their tests as soon as
 both are ready (STD-36), in
 [hgl_std#24](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/pulls/24). Examples are not executed.
 
@@ -16,7 +16,7 @@ functions where possible, lifted onto connections (STD-37).
 
 | Category | Covers | Example functions |
 | --- | --- | --- |
-| Building | A collection made from the values a program has | `keyed` |
+| Building | A collection made from the values a program has | `group_by` |
 | Summary of members | One value from a collection's members | `sum`; a mean, the least, the greatest |
 | Order | The members in an order | An order |
 | Position | Where a member is. These need core's `len`, `in` and `remove`, not yet declared ([hgl_core#281](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/281), [hgl-compiler#1339](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1339)) | The position of a member |
@@ -24,7 +24,7 @@ functions where possible, lifted onto connections (STD-37).
 A window needs no module: a `rolling_window` given to a value function is
 the list it holds (FN-12), so `std.collection` serves it.
 
-Only `keyed` and `sum` are contracts here (STD-34). The other examples show
+Only `group_by` and `sum` are contracts here (STD-34). The other examples show
 what belongs in the module; they declare nothing and decide for none whether
 it is core's or the library's (STD-33, STD-8). A stream's own aggregate, over
 every value it has published, is `std.stream`'s (STD-19).
@@ -38,28 +38,31 @@ every value it has published, is `std.stream`'s (STD-19).
   operation controls no activation, keeps no state between invocations and
   needs no `start` or `stop`, it is a `const fn` or a value candidate where
   possible, and a connection reaches it by lifting (FN-6). A temporal body is
-  for what is of the stream itself (STD-19). `keyed` keeps state between
+  for what is of the stream itself (STD-19). `group_by` keeps state between
   invocations, so it is a temporal function.
 - **STDCOLLECTION-3.** Proposed. `std.collection` adds no tolerance,
-  rounding or fallback to a call (STD-21). `keyed` and `sum` declare no
+  rounding or fallback to a call (STD-21). `group_by` and `sum` declare no
   failure code: a failure is the language's or core's.
 
-### keyed
+### group_by
 
 ```hgl
-fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>>
+fn group_by<K, V>(value: atomic<V>, key: atomic<K>) -> dict<K, atomic<V>>
 ```
 
-- **STDCOLLECTION-4.** Agreed (STD-34). `keyed` is a function: one body
+- **STDCOLLECTION-4.** Agreed (STD-34). `group_by` is a function: one body
   serves every `K` and `V` (STD-17). It is HGL over core's `delta_value` and a
   dictionary's delta.
 - **STDCOLLECTION-5.** Agreed (STD-34). It gives a dictionary that holds,
   under each key, the last value written under it. It removes no entry.
+  It keeps the latest value for each key, unlike pandas, whose `groupby`
+  gives all the rows of a group (owner, 2026-12-22,
+  [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
 - **STDCOLLECTION-6.** Agreed (STD-34). It writes at each tick of `value`
   while `key` is valid: the entry under the key `key` then holds. A tick of
   `key` alone writes nothing, and a value that ticks while `key` is not valid
   is dropped.
-- **STDCOLLECTION-7.** Proposed. `key` and `value` are each taken whole,
+- **STDCOLLECTION-7.** Proposed. `value` and `key` are each taken whole,
   as an `atomic` (TYPE-16): no key is read part published, and a collection, a
   tuple or a struct is given as an `atomic`. A published null of an
   `atomic<W?>` is the value written. The key used is the one `key` holds at
@@ -70,15 +73,15 @@ fn keyed<K, V>(key: atomic<K>, value: atomic<V>) -> dict<K, atomic<V>>
   every other as it was. The result is not valid before the first write, and
   after it holds every key written, none removed.
 - **STDCOLLECTION-10.** Proposed. Whether a write is a tick is the
-  language's and core's (TIME-7, END-5). `keyed` adds nothing to it, and no
+  language's and core's (TIME-7, END-5). `group_by` adds nothing to it, and no
   guard (STD-21).
 
 Illustration, not executed. `_` is a cycle where the input does not tick:
 
 ```hgl
-assert eval keyed(
-    key: [_, "a", "b", _, "a", _],
+assert eval group_by(
     value: [9, 1, 2, 3, _, 5],
+    key: [_, "a", "b", _, "a", _],
 ) == [
     _,
     {"a": 1},
