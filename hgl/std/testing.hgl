@@ -72,7 +72,7 @@ export const fn tick_times<T>(trace: list<tuple<datetime, T>>) -> list<datetime>
 /**
 How long after its run's start each tick of a trace came.
 
-A trace does not hold its run's start. Leave `run_start` out for an `eval`
+A trace does not hold its run's start. Leave `origin` out for an `eval`
 given no `start`. For a run given one, pass the same instant. A real-time
 `run` given none starts at the host clock's time: give it a `start` to read
 its offsets.
@@ -82,15 +82,13 @@ Type Args:
 
 Args:
     trace: The trace to read.
-
-Options:
-    - `run_start`: The start of the run that made the trace. The default is
-      `earliest_start`, the start of an `eval` given none. Write
-      `tick_offsets{run_start: opened}(trace)` to supply it.
+    origin: The instant to count from: the start of the run that made the
+        trace. The default is `earliest_start`, the start of an `eval` given
+        none.
 
 Returns:
-    Each tick's time less `run_start`, in order. Empty for an empty trace.
-    A tick before `run_start` gives a negative duration.
+    Each tick's time less `origin`, in order. Empty for an empty trace.
+    A tick before `origin` gives a negative duration.
 
 Examples:
     ~~~hgl
@@ -102,10 +100,11 @@ Examples:
 Rules:
     STDTESTING-2, STDTESTING-3, STDTESTING-6, STDTESTING-7, TST-16, CRUN-2
 */
-export const fn tick_offsets<T>{run_start: datetime = earliest_start}(
+export const fn tick_offsets<T>(
     trace: list<tuple<datetime, T>>,
+    origin: datetime = earliest_start,
 ) -> list<duration> {
     var found: list<duration> = []
-    for tick in trace { append(found, tick[0] - run_start) }
+    for tick in trace { append(found, tick[0] - origin) }
     return found
 }

@@ -79,7 +79,7 @@ test an_empty_trace_gives_empty_lists {
     assert tick_values(trace) == []
     assert tick_times(trace) == []
     assert tick_offsets(trace) == []
-    assert tick_offsets{run_start: @2026-01-05T09:00:00Z}(trace) == []
+    assert tick_offsets(trace, @2026-01-05T09:00:00Z) == []
 }
 
 /**
@@ -141,11 +141,11 @@ Status:
 test offsets_are_from_the_start_of_the_run {
     assert tick_offsets(eval doubled(value: [1s: 7, 3s: 9])) == [1s, 3s]
     let opened = @2026-01-05T09:00:00Z
-    assert tick_offsets{run_start: opened}(eval{start: opened} doubled(value: [1s: 7, 3s: 9])) == [1s, 3s]
+    assert tick_offsets(eval{start: opened} doubled(value: [1s: 7, 3s: 9]), origin: opened) == [1s, 3s]
 }
 
 /**
-`run_start` is taken as it is given: an instant after a tick gives a negative
+`origin` is taken as it is given: an instant after a tick gives a negative
 offset, and a start left out is not found from the trace.
 
 Rules:
@@ -154,9 +154,9 @@ Rules:
 Status:
     proposed
 */
-test a_wrong_start_is_not_corrected {
+test an_origin_is_used_as_given {
     let trace = eval{start: @2026-01-05T09:00:00Z} doubled(value: [0s: 7, 2s: 9])
-    assert tick_offsets{run_start: @2026-01-05T09:00:01Z}(trace) == [-1s, 1s]
+    assert tick_offsets(trace, @2026-01-05T09:00:01Z) == [-1s, 1s]
     assert tick_offsets(trace) == [
         @2026-01-05T09:00:00Z - earliest_start,
         @2026-01-05T09:00:02Z - earliest_start,
@@ -177,5 +177,5 @@ test a_written_list_of_tuples_is_a_trace {
     let written = [(opened, 7), (opened + 2s, 9)]
     assert tick_values(written) == [7, 9]
     assert tick_times(written) == [opened, opened + 2s]
-    assert tick_offsets{run_start: opened}(written) == [0s, 2s]
+    assert tick_offsets(written, opened) == [0s, 2s]
 }
