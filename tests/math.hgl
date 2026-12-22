@@ -1,0 +1,155 @@
+module std_tests.math
+
+use std.math::{clip}
+
+fn clipped(value: i64, const low: i64, const high: i64) -> i64 => clip(value, low, high)
+
+fn clipped_real(value: f64) -> f64 => clip(value, 0.0, 10.0)
+
+fn clipped_below(value: i64, high: i64) -> i64 => clip(value, 0, high)
+
+# The limits come through parameters, so the guard is checked as the program
+# runs and not where the call is compiled (FN-20).
+const fn clip_whole(value: i64, low: i64, high: i64) -> i64 => clip(value, low, high)
+
+const fn clip_real(value: f64, low: f64, high: f64) -> f64 => clip(value, low, high)
+
+# Rejection case, STDMATH-3: the three arguments have one type.
+const fn clip_mixed(value: f64, low: i64) -> f64 {
+    # expect-error(type, "type.mismatch")
+    return clip(value, low, 10.0)
+}
+
+# Rejection case, STDMATH-3: the type is `i64` or `f64`.
+const fn clip_text(value: str) -> str {
+    # expect-error(constraint, "requires.unmet")
+    return clip(value, "a", "b")
+}
+
+/**
+A value below the low limit gives that limit, one above the high limit gives
+that one, and a value between them or on one gives itself, for an `i64` and an
+`f64`.
+
+Rules:
+    STDMATH-2, STDMATH-7
+
+Status:
+    proposed
+*/
+test clip_keeps_a_value_between_its_limits {
+    assert clip(-1, 0, 10) == 0
+    assert clip(0, 0, 10) == 0
+    assert clip(7, 0, 10) == 7
+    assert clip(10, 0, 10) == 10
+    assert clip(11, 0, 10) == 10
+    assert clip(-0.5, 0.0, 10.0) == 0.0
+    assert clip(0.0, 0.0, 10.0) == 0.0
+    assert clip(7.5, 0.0, 10.0) == 7.5
+    assert clip(10.0, 0.0, 10.0) == 10.0
+    assert clip(12.0, 0.0, 10.0) == 10.0
+}
+
+/**
+Equal limits are admitted, and give their one value.
+
+Rules:
+    STDMATH-2
+
+Status:
+    proposed
+*/
+test clip_takes_equal_limits {
+    assert clip(1, 5, 5) == 5
+    assert clip(5, 5, 5) == 5
+    assert clip(9, 5, 5) == 5
+    assert clip(1.0, 2.5, 2.5) == 2.5
+    assert clip(9.0, 2.5, 2.5) == 2.5
+}
+
+/**
+A low limit above the high one fails, whatever the value.
+
+Rules:
+    STDMATH-4
+
+Status:
+    proposed
+*/
+test clip_fails_on_crossed_limits {
+    assert raises("std.math.clip_range") { clip_whole(5, 10, 0) }
+    assert raises("std.math.clip_range") { clip_real(5.0, 10.0, 0.0) }
+}
+
+/**
+A limit that is NaN fails, the low one and the high one.
+
+Rules:
+    STDMATH-4
+
+Status:
+    proposed
+*/
+test clip_fails_on_a_nan_limit {
+    let not_a_number: f64 = 0.0 / 0.0
+    assert raises("std.math.clip_range") { clip_real(5.0, not_a_number, 10.0) }
+    assert raises("std.math.clip_range") { clip_real(5.0, 0.0, not_a_number) }
+}
+
+/**
+A NaN value gives NaN, which is the one value not equal to itself.
+
+Rules:
+    STDMATH-5
+
+Status:
+    proposed
+*/
+test clip_of_nan_is_nan {
+    let kept = clip_real(0.0 / 0.0, 0.0, 10.0)
+    assert kept != kept
+}
+
+/**
+On a connection `clip` writes at each tick of its value, an equal result
+included, and is silent where the value is.
+
+Rules:
+    STDMATH-6
+
+Status:
+    proposed
+*/
+test clip_lifts_onto_a_connection {
+    assert eval clipped(value: [12, 15, _, 3, 3, -1], low: 0, high: 10) == [10, 10, _, 3, 3, 0]
+    assert eval clipped_real(value: [12.0, _, 2.5]) == [10.0, _, 2.5]
+}
+
+/**
+A limit may be a connection. Nothing is written until it is valid, and a tick
+of the limit alone writes the held value, kept to the new limit.
+
+Rules:
+    STDMATH-6
+
+Status:
+    proposed
+*/
+test clip_follows_a_limit_that_moves {
+    assert eval clipped_below(value: [12, _, _, 4], high: [_, 10, 11, _]) == [_, 10, 11, 4]
+}
+
+/**
+A limit that moves past the other fails at its tick.
+
+Rules:
+    STDMATH-4, STDMATH-6
+
+Status:
+    proposed
+*/
+test clip_fails_when_a_limit_crosses {
+    assert raises("std.math.clip_range") {
+        eval clipped_below(value: [5, _], high: [10, -1])
+    }
+}
