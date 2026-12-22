@@ -1,0 +1,111 @@
+/** A program's tests: value functions over a trace, the output of an `eval` or a `run`. */
+module std.testing
+
+/**
+What each tick of a trace published, without the times.
+
+There is one member for each tick. A cycle that published nothing, `_` in a
+dense trace, adds none. A member is the tick's delta, as the trace holds it:
+the value itself for a scalar, and the change alone for a struct, a list, a
+set or a dictionary.
+
+Where exact values are enough, compare the trace itself, `eval f(...) == [7, _, 9]`:
+a mismatch there names the time and both values.
+
+Type Args:
+    T: What a tick of the trace holds.
+
+Args:
+    trace: The trace to read.
+
+Returns:
+    What was published, in time order. Empty for an empty trace.
+
+Examples:
+    ~~~hgl
+    fn doubled(value: i64) -> i64 => value * 2
+
+    assert tick_values(eval doubled(value: [7, _, 7, 9])) == [14, 14, 18]
+    ~~~
+
+Rules:
+    STDTESTING-2, STDTESTING-3, STDTESTING-4, TST-16
+*/
+export const fn tick_values<T>(trace: list<tuple<datetime, T>>) -> list<T> {
+    var found: list<T> = []
+    for tick in trace { append(found, tick[1]) }
+    return found
+}
+
+/**
+The instant of each tick of a trace.
+
+There is one member for each tick, its evaluation time. `tick_offsets` gives
+the same times counted from the run's start.
+
+Type Args:
+    T: What a tick of the trace holds.
+
+Args:
+    trace: The trace to read.
+
+Returns:
+    The evaluation times, in order. Empty for an empty trace.
+
+Examples:
+    ~~~hgl
+    fn doubled(value: i64) -> i64 => value * 2
+
+    assert tick_times(eval{start: @2026-01-05T09:00:00Z} doubled(value: [0s: 7, 2s: 9]))
+        == [@2026-01-05T09:00:00Z, @2026-01-05T09:00:02Z]
+    ~~~
+
+Rules:
+    STDTESTING-2, STDTESTING-3, STDTESTING-5, TST-16
+*/
+export const fn tick_times<T>(trace: list<tuple<datetime, T>>) -> list<datetime> {
+    var found: list<datetime> = []
+    for tick in trace { append(found, tick[0]) }
+    return found
+}
+
+/**
+How long after its run's start each tick of a trace came.
+
+A trace does not hold its run's start. Leave `run_start` out for an `eval`
+given no `start`. For a run given one, pass the same instant. A real-time
+`run` given none starts at the host clock's time: give it a `start` to read
+its offsets.
+
+Type Args:
+    T: What a tick of the trace holds.
+
+Args:
+    trace: The trace to read.
+
+Options:
+    - `run_start`: The start of the run that made the trace. The default is
+      `earliest_start`, the start of an `eval` given none. Write
+      `tick_offsets{run_start: opened}(trace)` to supply it.
+
+Returns:
+    Each tick's time less `run_start`, in order. Empty for an empty trace.
+    A tick before `run_start` gives a negative duration.
+
+Examples:
+    ~~~hgl
+    fn doubled(value: i64) -> i64 => value * 2
+
+    assert tick_offsets(eval doubled(value: [0s: 7, 2s: 9])) == [0s, 2s]
+    ~~~
+
+Rules:
+    STDTESTING-2, STDTESTING-3, STDTESTING-6, STDTESTING-7, TST-16, CRUN-2
+*/
+export const fn tick_offsets<T>{run_start: datetime = earliest_start}(
+    trace: list<tuple<datetime, T>>,
+) -> list<duration> {
+    var found: list<duration> = []
+    for tick in trace { append(found, tick[0] - run_start) }
+    return found
+}

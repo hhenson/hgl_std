@@ -1,0 +1,181 @@
+module std_tests.testing
+
+use std.testing::{tick_offsets, tick_times, tick_values}
+
+struct Quote {
+    bid: f64
+    ask: f64
+}
+
+fn doubled(value: i64) -> i64 => value * 2
+
+fn above_ten(value: i64) -> i64 {
+    when {
+        if value > 10 { return value }
+    }
+}
+
+fn copied_quote(value: Quote) -> Quote {
+    when { return delta_value(value) }
+}
+
+fn copied_counts(value: dict<str, i64>) -> dict<str, i64> {
+    when { return delta_value(value) }
+}
+
+fn copied_optional(value: i64?) -> i64? {
+    when { return delta_value(value) }
+}
+
+# Rejection case, STDTESTING-2: a list of values is no trace.
+const fn values_of_a_list() -> list<i64> {
+    # expect-error(type, "type.mismatch")
+    return tick_values([7])
+}
+
+/**
+Each tick gives one member. A silent cycle, leading or between ticks, gives
+none, and a value equal to the one before gives its own.
+
+Rules:
+    STDTESTING-3
+
+Status:
+    proposed
+*/
+test one_member_for_each_tick {
+    let trace = eval doubled(value: [_, 7, _, 7, 9])
+    assert tick_values(trace) == [14, 14, 18]
+    assert tick_times(trace) == [earliest_start + 1us, earliest_start + 3us, earliest_start + 4us]
+    assert tick_offsets(trace) == [1us, 3us, 4us]
+}
+
+/**
+A cycle in which the function ran and published nothing gives no member.
+
+Rules:
+    STDTESTING-3
+
+Status:
+    proposed
+*/
+test a_silent_evaluation_gives_no_member {
+    let trace = eval above_ten(value: [5, 12, 6, 14])
+    assert tick_values(trace) == [12, 14]
+    assert tick_offsets(trace) == [1us, 3us]
+}
+
+/**
+An empty trace gives an empty list, whatever the run's start.
+
+Rules:
+    STDTESTING-3
+
+Status:
+    proposed
+*/
+test an_empty_trace_gives_empty_lists {
+    let trace = eval doubled(value: [])
+    assert tick_values(trace) == []
+    assert tick_times(trace) == []
+    assert tick_offsets(trace) == []
+    assert tick_offsets{run_start: @2026-01-05T09:00:00Z}(trace) == []
+}
+
+/**
+A tick of a struct or a dictionary is given as its change alone.
+
+Rules:
+    STDTESTING-4
+
+Status:
+    proposed
+*/
+test a_tick_is_given_as_its_delta {
+    assert tick_values(eval copied_quote(value: [Quote(bid: 1.0, ask: 2.0), delta<Quote>(ask: 3.0)]))
+        == [delta<Quote>(bid: 1.0, ask: 2.0), delta<Quote>(ask: 3.0)]
+    assert tick_values(eval copied_counts(value: [{"a": 1}, delta<dict<str, i64>>(updated: {"b": 2})]))
+        == [delta<dict<str, i64>>(updated: {"a": 1}), delta<dict<str, i64>>(updated: {"b": 2})]
+}
+
+/**
+A published null is a tick, and has its member.
+
+Rules:
+    STDTESTING-3, STDTESTING-4
+
+Status:
+    proposed
+*/
+test a_published_null_has_a_member {
+    let trace = eval copied_optional(value: [7, null, _, 9])
+    assert tick_offsets(trace) == [0us, 1us, 3us]
+    assert tick_values(trace) == [delta<i64?>(value: 7), delta<i64?>(), delta<i64?>(value: 9)]
+}
+
+/**
+The times are instants, whatever start the run has.
+
+Rules:
+    STDTESTING-5
+
+Status:
+    proposed
+*/
+test times_are_instants {
+    assert tick_times(eval{start: @2026-01-05T09:00:00Z} doubled(value: [0s: 7, 2s: 9]))
+        == [@2026-01-05T09:00:00Z, @2026-01-05T09:00:02Z]
+    assert tick_times(eval doubled(value: [0s: 7, 2s: 9])) == [earliest_start, earliest_start + 2s]
+}
+
+/**
+Offsets are counted from the run's start and not from the first tick. The
+start is `earliest_start` unless it is given.
+
+Rules:
+    STDTESTING-6
+
+Status:
+    proposed
+*/
+test offsets_are_from_the_start_of_the_run {
+    assert tick_offsets(eval doubled(value: [1s: 7, 3s: 9])) == [1s, 3s]
+    let opened = @2026-01-05T09:00:00Z
+    assert tick_offsets{run_start: opened}(eval{start: opened} doubled(value: [1s: 7, 3s: 9])) == [1s, 3s]
+}
+
+/**
+`run_start` is taken as it is given: an instant after a tick gives a negative
+offset, and a start left out is not found from the trace.
+
+Rules:
+    STDTESTING-7
+
+Status:
+    proposed
+*/
+test a_wrong_start_is_not_corrected {
+    let trace = eval{start: @2026-01-05T09:00:00Z} doubled(value: [0s: 7, 2s: 9])
+    assert tick_offsets{run_start: @2026-01-05T09:00:01Z}(trace) == [-1s, 1s]
+    assert tick_offsets(trace) == [
+        @2026-01-05T09:00:00Z - earliest_start,
+        @2026-01-05T09:00:02Z - earliest_start,
+    ]
+}
+
+/**
+A trace is an ordinary value, so a written list of tuples serves as one.
+
+Rules:
+    STDTESTING-2
+
+Status:
+    proposed
+*/
+test a_written_list_of_tuples_is_a_trace {
+    let opened = @2026-01-05T09:00:00Z
+    let written = [(opened, 7), (opened + 2s, 9)]
+    assert tick_values(written) == [7, 9]
+    assert tick_times(written) == [opened, opened + 2s]
+    assert tick_offsets{run_start: opened}(written) == [0s, 2s]
+}
