@@ -1,0 +1,155 @@
+module std_tests.math
+
+use std.math::{clamp}
+
+fn clamped(value: i64, const low: i64, const high: i64) -> i64 => clamp(value, low, high)
+
+fn clamped_real(value: f64) -> f64 => clamp(value, 0.0, 10.0)
+
+fn clamped_below(value: i64, high: i64) -> i64 => clamp(value, 0, high)
+
+# The limits come through parameters, so the guard is checked as the program
+# runs and not where the call is compiled (FN-20).
+const fn clamp_whole(value: i64, low: i64, high: i64) -> i64 => clamp(value, low, high)
+
+const fn clamp_real(value: f64, low: f64, high: f64) -> f64 => clamp(value, low, high)
+
+# Rejection case, STDMATH-3: the three arguments have one type.
+const fn clamp_mixed(value: f64, low: i64) -> f64 {
+    # expect-error(type, "type.mismatch")
+    return clamp(value, low, 10.0)
+}
+
+# Rejection case, STDMATH-3: the type is `i64` or `f64`.
+const fn clamp_text(value: str) -> str {
+    # expect-error(constraint, "requires.unmet")
+    return clamp(value, "a", "b")
+}
+
+/**
+A value below the low limit gives that limit, one above the high limit gives
+that one, and a value between them or on one gives itself, for an `i64` and an
+`f64`.
+
+Rules:
+    STDMATH-2, STDMATH-7
+
+Status:
+    proposed
+*/
+test clamp_keeps_a_value_between_its_limits {
+    assert clamp(-1, 0, 10) == 0
+    assert clamp(0, 0, 10) == 0
+    assert clamp(7, 0, 10) == 7
+    assert clamp(10, 0, 10) == 10
+    assert clamp(11, 0, 10) == 10
+    assert clamp(-0.5, 0.0, 10.0) == 0.0
+    assert clamp(0.0, 0.0, 10.0) == 0.0
+    assert clamp(7.5, 0.0, 10.0) == 7.5
+    assert clamp(10.0, 0.0, 10.0) == 10.0
+    assert clamp(12.0, 0.0, 10.0) == 10.0
+}
+
+/**
+Equal limits are admitted, and give their one value.
+
+Rules:
+    STDMATH-2
+
+Status:
+    proposed
+*/
+test clamp_takes_equal_limits {
+    assert clamp(1, 5, 5) == 5
+    assert clamp(5, 5, 5) == 5
+    assert clamp(9, 5, 5) == 5
+    assert clamp(1.0, 2.5, 2.5) == 2.5
+    assert clamp(9.0, 2.5, 2.5) == 2.5
+}
+
+/**
+A low limit above the high one fails, whatever the value.
+
+Rules:
+    STDMATH-4
+
+Status:
+    proposed
+*/
+test clamp_fails_on_crossed_limits {
+    assert raises("std.math.clamp_range") { clamp_whole(5, 10, 0) }
+    assert raises("std.math.clamp_range") { clamp_real(5.0, 10.0, 0.0) }
+}
+
+/**
+A limit that is NaN fails, the low one and the high one.
+
+Rules:
+    STDMATH-4
+
+Status:
+    proposed
+*/
+test clamp_fails_on_a_nan_limit {
+    let not_a_number: f64 = 0.0 / 0.0
+    assert raises("std.math.clamp_range") { clamp_real(5.0, not_a_number, 10.0) }
+    assert raises("std.math.clamp_range") { clamp_real(5.0, 0.0, not_a_number) }
+}
+
+/**
+A NaN value gives NaN, which is the one value not equal to itself.
+
+Rules:
+    STDMATH-5
+
+Status:
+    proposed
+*/
+test clamp_of_nan_is_nan {
+    let kept = clamp_real(0.0 / 0.0, 0.0, 10.0)
+    assert kept != kept
+}
+
+/**
+On a connection `clamp` writes at each tick of its value, an equal result
+included, and is silent where the value is.
+
+Rules:
+    STDMATH-6
+
+Status:
+    proposed
+*/
+test clamp_lifts_onto_a_connection {
+    assert eval clamped(value: [12, 15, _, 3, 3, -1], low: 0, high: 10) == [10, 10, _, 3, 3, 0]
+    assert eval clamped_real(value: [12.0, _, 2.5]) == [10.0, _, 2.5]
+}
+
+/**
+A limit may be a connection. Nothing is written until it is valid, and a tick
+of the limit alone writes the held value, kept to the new limit.
+
+Rules:
+    STDMATH-6
+
+Status:
+    proposed
+*/
+test clamp_follows_a_limit_that_moves {
+    assert eval clamped_below(value: [12, _, _, 4], high: [_, 10, 11, _]) == [_, 10, 11, 4]
+}
+
+/**
+A limit that moves past the other fails at its tick.
+
+Rules:
+    STDMATH-4, STDMATH-6
+
+Status:
+    proposed
+*/
+test clamp_fails_when_a_limit_crosses {
+    assert raises("std.math.clamp_range") {
+        eval clamped_below(value: [5, _], high: [10, -1])
+    }
+}

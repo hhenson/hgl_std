@@ -24,5 +24,7 @@ first release, as `std = { git = "https://github.com/hhenson/hgl_std", rev = "CO
 `compiler` in this repository's [`hgl.toml`](hgl.toml) is the compiler release the library was
 built on, and its minimum (STD-24, FND-12).
 
+`std.math` has `clamp`, which keeps a value between two limits.
+
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.
