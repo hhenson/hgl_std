@@ -19,6 +19,9 @@ The library's HGL is in `hgl/` (STD-16): `std.stream` (`running_sum`,
 hgl test hgl tests --target hgraph
 ```
 
+`std.testing` is for a program's own tests: `tick_values`, `tick_times` and
+`tick_offsets` read a trace.
+
 A project names the library in its `hgl.toml` as `std = "RELEASE"`; until the
 first release, as `std = { git = "https://github.com/hhenson/hgl_std", rev = "COMMIT" }`.
 `compiler` in this repository's [`hgl.toml`](hgl.toml) is the compiler release the library was

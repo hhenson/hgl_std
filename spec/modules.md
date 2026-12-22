@@ -1,7 +1,9 @@
 # Modules
 
-Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The
-[library shape](library.md) says what a module is.
+Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The examples of
+`std.testing` in the module table are the owner's answers of 2026-12-22
+([hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248)).
+The [library shape](library.md) says what a module is.
 
 ## Rules
 
@@ -28,7 +30,7 @@ Status: agreed, STD-32 to STD-34 (owner, 2026-12-11). The
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | Special functions, statistical distributions |
 | `std.text` | Text. Natives throughout, by the same agreement | Splitting, searching, changing case, trimming |
 | `std.calendar` | Dates and times. Natives, by the same agreement | The year, month or weekday of a date; the hour of a time |
-| `std.testing` | A program's tests: value functions over a trace | A trace's values, its times, whether two values are close |
+| `std.testing` | A program's tests: value functions over a trace | `tick_values`, `tick_times`, `tick_offsets` |
 
 A window needs no module: a `rolling_window` given to a value function is
 the list it holds (FN-12), so `std.collection` serves it.
@@ -61,7 +63,8 @@ read as the language reads it, and the library adds no guard: a
 fails at its trigger, and writes nothing.
 
 Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
-`std.collection`, `STDSOURCE` for `std.source`.
+`std.collection`, `STDSOURCE` for `std.source`, `STDTESTING` for
+`std.testing`.
 
 `running_sum`, `keyed`, `paced` and `every` are functions: one body serves
 every type (STD-17). `running_sum` and `keyed` take what is held whole, an
