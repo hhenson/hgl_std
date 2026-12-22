@@ -1,0 +1,4 @@
+module std.text part native
+
+/** The work of `split`, whose `separator` is not empty (STDTEXT-8). */
+native const fn split_text(text: str, separator: str) -> list<str>

@@ -1,0 +1,43 @@
+/** Text: what is done with a text's characters. */
+module std.text
+
+errors {
+    /** The separator is empty (STDTEXT-4). */
+    "std.text.separator",
+}
+
+/**
+The texts of `text` between its separators, in order.
+
+Empty fields are kept, so core's `join` with the same separator gives `text`
+back. The search starts at the left, and matches do not overlap. Text is
+matched exactly as written: no pattern, no change of case, no Unicode
+normalisation, and no quoting.
+
+On a connection `split` is its lift: it is evaluated at each tick of an input
+once all are valid, and writes the result, an equal one included.
+
+Args:
+    text: The text to divide.
+    separator: The text that divides it. Not empty.
+
+Returns:
+    The fields: one more than the separators found, so `[""]` for an empty
+    `text`.
+
+Raises:
+    std.text.separator: `separator` is empty.
+
+Examples:
+    ~~~hgl
+    assert split("ABC,10.5", ",") == ["ABC", "10.5"]
+    assert split("A,,7", ",") == ["A", "", "7"]
+    assert split("", ",") == [""]
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-2, STDTEXT-3, STDTEXT-4, STDTEXT-5, STDTEXT-6, STDTEXT-7
+*/
+export const fn split(text: str, separator: str) -> list<str>
+    expect separator != "" raises "std.text.separator"
+    => split_text(text, separator)
