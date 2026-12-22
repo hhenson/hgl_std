@@ -20,7 +20,7 @@ no real-time adaptor (STD-10).
   names the library as a build does, and its tests run with the library's
   (STD-31).
 - **STD-36.** Its six operations are the library's first exports
-  (STD-34). `running_sum`, `sample`, `keyed` and `sum` are declared as soon
+  (STD-34). `cumulative_sum`, `sample`, `group_by` and `sum` are declared as soon
   as their HGL and tests are ready (STD-32). `paced` and `every` are declared
   once [hgl-compiler#1563](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1563) (a source's `while`),
   [hgl-compiler#1331](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1331) and
@@ -38,9 +38,9 @@ planned; no execution is claimed.
 /** A desk's positions and exposure, kept current from fills and prices. */
 module examples.desk
 
-use std.collection::{keyed, sum}
+use std.collection::{group_by, sum}
 use std.source::{every, paced}
-use std.stream::{running_sum, sample}
+use std.stream::{cumulative_sum, sample}
 
 /** One fill: a signed quantity of an instrument, positive bought and negative sold. */
 export struct Fill {
@@ -50,7 +50,7 @@ export struct Fill {
 
 /** The net position in each instrument filled. */
 export fn positions(fill: atomic<Fill>) -> dict<str, i64> =>
-    map(running_sum<i64>, keyed(fill.instrument, fill.quantity))
+    map(cumulative_sum<i64>, group_by(fill.quantity, fill.instrument))
 
 /** The value of a position at a price. */
 const fn exposure(position: i64, price: f64) -> f64 => position * price
@@ -115,14 +115,14 @@ eval desk(
 
 | Line | From the library | From core and the language |
 | --- | --- | --- |
-| `positions` | `keyed`: each fill's quantity under its instrument. `running_sum`: one position's net | `map`: a child for each instrument (MAP-7) |
+| `positions` | `group_by`: each fill's quantity under its instrument. `cumulative_sum`: one position's net | `map`: a child for each instrument (MAP-7) |
 | `exposures` | Nothing | `map` over two dictionaries joined by key (MAP-5); `exposure` lifted (FN-6) |
 | `total_exposure` | `sum`: the values of a dictionary that changes | Its value candidate lifted over the dictionary (FN-6, FN-12) |
 | `desk` | `paced`: the two feeds. `every` and `sample`: the report | The run's time |
 
 The program writes what is of its subject, `Fill`, `exposure` and the
 periods of its feeds and its report (STD-9), and imports the rest by name
-(STD-13). `keyed` and `running_sum` take each quantity whole, an `i64`. `running_sum<i64>` writes its generic
+(STD-13). `group_by` and `cumulative_sum` take each quantity whole, an `i64`. `cumulative_sum<i64>` writes its generic
 argument: it is given to `map` as a function, and resolving one given bare
 there is a proposed rule of core (MAP-2). In the second test the price of
 `MSFT` arrives a cycle after its fill: the total is silent in between, and

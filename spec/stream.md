@@ -2,7 +2,7 @@
 
 Status: STDSTREAM-1 to STDSTREAM-15. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
-2026-12-11; the rest are **proposed**. `running_sum` and `sample` are
+2026-12-11; the rest are **proposed**. `cumulative_sum` and `sample` are
 declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
 
 `std.stream` is the contract page of the module (STD-16). The
@@ -16,13 +16,13 @@ controls activation, so each is a temporal function or operator.
 
 | Category | Covers | Example functions |
 | --- | --- | --- |
-| Aggregate of a stream's ticks | A result built from the values published so far, or from the ticks themselves | `running_sum`; a count of ticks; running statistics: a mean, a least, a greatest |
+| Aggregate of a stream's ticks | A result built from the values published so far, or from the ticks themselves | `cumulative_sum`; a count of ticks; running statistics: a mean, a least, a greatest |
 | History of one stream | A value an earlier tick published, or whether a tick repeats the one before | A lag, dropping repeats |
 | Timing of one stream | A value passed on at another time | A delay |
 | Activation | Which tick passes a value on | `sample`, a gate |
 | Several streams | One result from the ticks of more than one stream | A merge, a fallback |
 
-Only `running_sum` and `sample` are contracts here (STD-34). The other
+Only `cumulative_sum` and `sample` are contracts here (STD-34). The other
 examples show what belongs in the module; they declare nothing and decide
 for none whether it is core's or the library's (STD-33, STD-8).
 
@@ -36,41 +36,41 @@ for none whether it is core's or the library's (STD-33, STD-8).
   preferred where possible (STD-37, STD-19, FN-6). An operation that controls
   no activation, keeps no state between invocations and needs no `start` or
   `stop` is a candidate for one, in the module of its subject. Both
-  contracts here are temporal: `running_sum` keeps state, and `sample`
+  contracts here are temporal: `cumulative_sum` keeps state, and `sample`
   controls activation.
 - **STDSTREAM-3.** Proposed. `std.stream` adds no tolerance, rounding or
-  fallback to a call (STD-21). `running_sum` and `sample` declare no failure
+  fallback to a call (STD-21). `cumulative_sum` and `sample` declare no failure
   code: a failure is the language's or core's.
 
-### running_sum
+### cumulative_sum
 
 ```hgl
-fn running_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
+fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
 ```
 
-- **STDSTREAM-4.** Agreed (STD-34). `running_sum` is a function: one body
+- **STDSTREAM-4.** Agreed (STD-34). `cumulative_sum` is a function: one body
   serves every `T` that has `add_(T, T) -> T` (STD-17). It is HGL over core's
   `state` and `+`.
 - **STDSTREAM-5.** Agreed (STD-34). It gives the sum of the values `value`
   has published, and writes at each tick of `value`.
 - **STDSTREAM-6.** Proposed. The first value `value` publishes is the
   sum: the only requirement on `T` is `add_(T, T) -> T`, and the first
-  publication seeds the sum. Before that tick `running_sum` has written nothing and its
+  publication seeds the sum. Before that tick `cumulative_sum` has written nothing and its
   result is not valid. Each later write is `add_(prior_sum, current_value)`,
   in that order.
 - **STDSTREAM-7.** Proposed. Every tick of `value` is a write, one that
-  leaves the sum equal included (`running_sum` of `0` after `5` writes `5`).
+  leaves the sum equal included (`cumulative_sum` of `0` after `5` writes `5`).
   A tick is whole: `value` is an `atomic<T>`, so a collection, a tuple or a
   struct is added as one value, and a published null of an `atomic<W?>` is
   that value (TYPE-16).
 - **STDSTREAM-8.** Proposed. The sum is `add_`'s and nothing else's:
-  `running_sum` adds no guard against overflow, NaN or a null, and a failure
+  `cumulative_sum` adds no guard against overflow, NaN or a null, and a failure
   of `add_` fails the node (STD-21).
 
 Illustration, not executed:
 
 ```hgl
-assert eval running_sum(value: [5, 3, _, 0, -2]) == [5, 8, _, 8, 6]
+assert eval cumulative_sum(value: [5, 3, _, 0, -2]) == [5, 8, _, 8, 6]
 ```
 
 `_` is a cycle where `value` does not tick and nothing is written. The

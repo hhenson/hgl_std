@@ -100,7 +100,7 @@ flowchart TB
   what a call over the language's and core's types selects (STD-3).
 - **STD-19.** An aggregate of a collection's members and one of a stream's
   values take different names. `sum` is of a collection's members, lifted
-  onto connections, and `running_sum` of a stream's values, and so for a
+  onto connections, and `cumulative_sum` of a stream's values, and so for a
   mean, a least and a greatest: the owner's answer B. Every
   operation that has a meaning for ordinary values is a value function or
   a value candidate, and its use on connections is its lift (FN-6): the
@@ -209,11 +209,11 @@ impl const fn sum(items: list<Money>) -> Money {
     return Money(minor: total)
 }
 
-fn balance(change: i64) -> i64 => stream::running_sum(change)
+fn balance(change: i64) -> i64 => stream::cumulative_sum(change)
 ```
 
 `sum` is an operator, so `examples.ledger` adds its candidate for a list of
-`Money`. `running_sum` is a function: it already takes any type that has
+`Money`. `cumulative_sum` is a function: it already takes any type that has
 `+`, held whole. Deliberate rejection: `export fn map(value: i64) -> i64`
 in a module of the library, a prelude name (`name.duplicate`, UNIT-12). Not
 admitted in a module of the library, though the language takes each:
