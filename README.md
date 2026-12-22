@@ -4,6 +4,9 @@ Optional HGL library contracts, implementations, and tests, built on the
 mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
+Start with [runnable stream examples](spec/runnable-examples.md) for
+`std.stream.running_sum` and `std.stream.sample`.
+
 Read the [foundation charter](spec/foundation.md). The
 [library shape](spec/library.md), the [modules](spec/modules.md) and the
 [first example](spec/first-example.md) are agreed (owner, 2026-12-11).
@@ -16,6 +19,11 @@ The library's HGL is in `hgl/` (STD-16): `std.stream` (`running_sum`,
 ```text
 hgl test hgl tests --target hgraph
 ```
+
+A project names the library in its `hgl.toml` as `std = "RELEASE"`; until the
+first release, as `std = { git = "https://github.com/hhenson/hgl_std", rev = "COMMIT" }`.
+`compiler` in this repository's [`hgl.toml`](hgl.toml) is the compiler release the library was
+built on, and its minimum (STD-24, FND-12).
 
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.
