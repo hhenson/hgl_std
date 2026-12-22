@@ -12,7 +12,7 @@ Read the [foundation charter](spec/foundation.md). The
 [first example](spec/first-example.md) are agreed (owner, 2026-12-11).
 
 The library's HGL is in `hgl/` (STD-16): `std.stream` (`cumulative_sum`,
-`sample`) and `std.collection` (`keyed`, `sum`). Its tests are in `tests/`
+`sample`) and `std.collection` (`group_by`, `sum`). Its tests are in `tests/`
 (STD-29). Run them with the library's own roots:
 
 ```text
