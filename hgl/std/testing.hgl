@@ -19,7 +19,7 @@ Args:
     trace: The trace to read.
 
 Returns:
-    What was published, in time order. Empty for an empty trace.
+    What was published, in the order of `trace`. Empty for an empty trace.
 
 Examples:
     ~~~hgl
@@ -50,7 +50,7 @@ Args:
     trace: The trace to read.
 
 Returns:
-    The evaluation times, in order. Empty for an empty trace.
+    The evaluation times, in the order of `trace`. Empty for an empty trace.
 
 Examples:
     ~~~hgl
@@ -89,8 +89,8 @@ Options:
       none. Write `tick_offsets{origin: opened}(trace)` to supply it.
 
 Returns:
-    Each tick's time less `origin`, in order. Empty for an empty trace.
-    A tick before `origin` gives a negative duration.
+    Each tick's time less `origin`, in the order of `trace`. Empty for an
+    empty trace. A tick before `origin` gives a negative duration.
 
 Examples:
     ~~~hgl

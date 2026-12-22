@@ -36,10 +36,11 @@ one that computes from it.
   every T (STD-17). It takes any `list<tuple<datetime, T>>`, a trace or a
   written list. A list of values alone is no trace, and rejects
   (`type.mismatch`). None declares a failure code or a native.
-- **STDTESTING-3.** Proposed. Each gives one member for each tick, in time
-  order, a tick equal to the one before and a published null included. A
-  cycle that published nothing, `_` in a dense trace, gives none. An empty
-  trace gives `[]`.
+- **STDTESTING-3.** Proposed. Each gives one member for each tick, a tick equal
+  to the one before and a published null included. A cycle that published
+  nothing, `_` in a dense trace, gives none. An empty trace gives `[]`. The
+  members are in the order of the list given. A run's trace is in time order
+  (CRUN-8), and so are they; a written list is neither sorted nor checked.
 - **STDTESTING-4.** Proposed. `tick_values` gives what the trace holds: each
   tick's delta (TST-16). That is the value for a scalar, and the change alone
   for a struct, a list, a set or a dictionary.

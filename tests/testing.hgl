@@ -179,3 +179,21 @@ test a_written_list_of_tuples_is_a_trace {
     assert tick_times(written) == [opened, opened + 2s]
     assert tick_offsets{origin: opened}(written) == [0s, 2s]
 }
+
+/**
+A written list whose times are out of order keeps its order: it is neither
+sorted nor rejected.
+
+Rules:
+    STDTESTING-3
+
+Status:
+    proposed
+*/
+test a_written_list_keeps_its_order {
+    let opened = @2026-01-05T09:00:00Z
+    let written = [(opened + 2s, 9), (opened, 7)]
+    assert tick_values(written) == [9, 7]
+    assert tick_times(written) == [opened + 2s, opened]
+    assert tick_offsets{origin: opened}(written) == [2s, 0s]
+}
