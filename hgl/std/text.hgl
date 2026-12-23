@@ -41,3 +41,185 @@ Rules:
 export const fn split(text: str, separator: str) -> list<str>
     expect separator != "" raises "std.text.separator"
     => split_text(text, separator)
+
+/** Which ends of a range are held by it (STD-38). */
+export enum ClosedEnds {
+    /** The range holds `begin` and not `end`. */
+    begin,
+    /** The range holds `end` and not `begin`. */
+    end,
+    /** The range holds both ends. */
+    both,
+    /** The range holds neither end. */
+    neither,
+}
+
+/**
+The part of `sequence` from the position `begin` to the position `end`.
+
+A position counts from 0, and one below zero counts from the end. Positions
+are found first, and `closed` is applied to them afterwards. What lies outside
+`sequence` adds nothing, so no range fails: where no position is left, the
+result is empty.
+
+Type Args:
+    S: The type of the sequence. `std.text` has a candidate for `str`.
+
+Args:
+    closed: The ends that the range holds. Fixed where a graph is built.
+    sequence: What the part is taken from.
+    begin: The position the range begins at.
+    end: The position it ends at. Null is the end of `sequence`, whatever
+        `closed` says.
+
+Returns:
+    The part, of the sequence's own type.
+
+Rules:
+    STD-17, STD-38, STD-39, STDTEXT-9, STDTEXT-10, STDTEXT-11
+*/
+export operator slice<S>{closed: ClosedEnds = .begin}(sequence: S, begin: i64, end: i64? = null) -> S
+
+/**
+The characters of a text from the position `begin` to the position `end`. A
+position counts characters, Unicode code points, and not bytes.
+
+On a connection `slice` is its lift: it is evaluated at each tick of an input
+once all are valid, and writes the result, an equal one included.
+
+Examples:
+    ~~~hgl
+    assert slice("abcdef", 2, 5) == "cde"
+    assert slice("abcdef", -2) == "ef"
+    assert slice{closed: .both}("abcdef", 2, 5) == "cdef"
+    ~~~
+
+Rules:
+    STD-37, STD-38, STD-39, STDTEXT-9, STDTEXT-10, STDTEXT-12, STDTEXT-17
+*/
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64, end: i64? = null) -> str
+    => slice_text(sequence, closed == .begin || closed == .both, closed == .end || closed == .both, begin, end)
+
+/**
+The position of the first `sought` in `text`, or null where there is none.
+
+The position counts characters, Unicode code points, from 0, and not bytes.
+Text is matched exactly as written: no pattern, no change of case, and no
+Unicode normalisation.
+
+On a connection `find` is its lift: it is evaluated at each tick of an input
+once all are valid, and writes the result, an equal one included.
+
+Args:
+    text: The text to search, from its start.
+    sought: The text to find. An empty one is found at 0.
+
+Returns:
+    The position of the first character of the first match, or null.
+
+Examples:
+    ~~~hgl
+    assert find("path=a=b", "=") == 4
+    assert find("path", "=") == null
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-12, STDTEXT-13, STDTEXT-16, STDTEXT-17
+*/
+export const fn find(text: str, sought: str) -> i64? => find_text(text, sought)
+
+/**
+True where `sought` is somewhere in `text`, matched exactly as written.
+
+On a connection `contains` is its lift: it is evaluated at each tick of an
+input once all are valid, and writes the result, an equal one included.
+
+Args:
+    text: The text to search.
+    sought: The text to find. An empty one is in every text.
+
+Examples:
+    ~~~hgl
+    assert contains("abc", "bc")
+    assert !contains("abc", "cb")
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-14, STDTEXT-16, STDTEXT-17
+*/
+export const fn contains(text: str, sought: str) -> bool => find(text, sought) != null
+
+/**
+True where `text` starts with `prefix`, matched exactly as written.
+
+On a connection `starts_with` is its lift: it is evaluated at each tick of an
+input once all are valid, and writes the result, an equal one included.
+
+Args:
+    text: The text whose start is looked at.
+    prefix: The start to look for. Every text starts with an empty one.
+
+Examples:
+    ~~~hgl
+    assert starts_with("abc", "ab")
+    assert !starts_with("abc", "bc")
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-14, STDTEXT-16, STDTEXT-17
+*/
+export const fn starts_with(text: str, prefix: str) -> bool => find(text, prefix) == 0
+
+/**
+`text` without the white space at its two ends. White space inside it stays.
+
+White space is every character with Unicode's property `White_Space`: the
+space, the tab, the line ends and the no-break space among them.
+
+On a connection `trim` is its lift: it is evaluated at each tick of its input,
+and writes the result, an equal one included.
+
+Args:
+    text: The text to trim.
+
+Returns:
+    The text between the ends, empty where all of `text` is white space.
+
+Examples:
+    ~~~hgl
+    assert trim("  ABC ") == "ABC"
+    assert trim(" A B\n") == "A B"
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-15, STDTEXT-17
+*/
+export const fn trim(text: str) -> str => trim_text(text)
+
+/**
+`text` in lower case, for all of Unicode.
+
+The mapping is Unicode's full one, so the length may change. A Greek capital
+sigma becomes `ς` at the end of a word and `σ` elsewhere. The language of the
+computer is not used. This is lower case and no case folding: `ß` stays, and
+`SS` gives `ss`.
+
+On a connection `lower` is its lift: it is evaluated at each tick of its input,
+and writes the result, an equal one included.
+
+Args:
+    text: The text to change.
+
+Returns:
+    The text in lower case. A character with no lower case stays.
+
+Examples:
+    ~~~hgl
+    assert lower("Buy") == "buy"
+    assert lower("ÉCOLE") == "école"
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-17, STDTEXT-19, STDTEXT-20, STDTEXT-21, STDTEXT-22
+*/
+export const fn lower(text: str) -> str => lower_text(text)
