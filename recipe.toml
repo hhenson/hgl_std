@@ -5,7 +5,7 @@ repo = "hgl_std"
 unit = "repository"
 env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "70ed3bc480cf86c2d393b659d6123aad2ab5439d", CARGO_TERM_COLOR = "never" }
 # Files no step reads.
-inert = [".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
+inert = [".gitattributes", ".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
 
 # Only fetched when provisioning a missing SDK.
 [[source]]
@@ -26,7 +26,8 @@ repo = "hgl_core"
 rev = "22aec60103deca6b404009b714d6202c6f8de122"
 
 # Builds hgl and packs what tests-cpp reads: hgl, the hgraph SDK of its HGRAPH_TAG,
-# hgl.toml, hgl/, native/ and toolchain/test, which runs the tests. The builder packs
+# hgl.toml, hgl/, native/, toolchain/test, which runs the tests, and toolchain/test-live,
+# which runs the integration tests, the real file reader among them. The builder packs
 # tests/ itself. A v3 step writes only its own directories, so there is no compiler
 # cache under $HOME: Cargo's target directory, which the builder sets, is reused.
 [[step]]
@@ -66,11 +67,20 @@ export HGL_HGRAPH_SDK="$PWD/toolchain/sdk"
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 exec toolchain/bin/hgl test --target hgraph
 EOF
-chmod +x "$pack/toolchain/test"
+cat > "$pack/toolchain/test-live" <<'EOF'
+#!/bin/sh
+# As toolchain/test, for the integration tests. They run in real time, from the
+# unpacked root: they name their files as tests/data/NAME.
+set -eu
+export HGL_HGRAPH_SDK="$PWD/toolchain/sdk"
+export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+exec toolchain/bin/hgl test --target hgraph --integration-only
+EOF
+chmod +x "$pack/toolchain/test" "$pack/toolchain/test-live"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
 '''
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "recipe.toml", "tests.toml"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
