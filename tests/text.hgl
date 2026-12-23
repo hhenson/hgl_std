@@ -1,0 +1,151 @@
+module std_tests.text
+
+use std.text::{split}
+use std.text as module_text
+
+fn divided(text: str) -> list<str> => split(text, ",")
+
+fn divided_at(text: str, separator: str) -> list<str> => split(text, separator)
+
+# The separator comes through a parameter, so the guard is checked as the
+# program runs and not where the call is compiled (FN-20).
+const fn split_at(text: str, separator: str) -> list<str> => split(text, separator)
+
+# Rejection case, STDTEXT-8: `split_text` is private, so no other module can
+# call it past the check.
+const fn split_unchecked(text: str) -> list<str> {
+    # expect-error(module, "import.private")
+    return module_text::split_text(text, "")
+}
+
+/**
+The fields are the texts between the separators, in order. An empty field is
+kept: between two separators, before the first and after the last. An empty
+text is one empty field.
+
+Rules:
+    STDTEXT-2
+
+Status:
+    proposed
+*/
+test split_keeps_every_field {
+    assert split("ABC,10.5", ",") == ["ABC", "10.5"]
+    assert split("A,,7", ",") == ["A", "", "7"]
+    assert split("a,", ",") == ["a", ""]
+    assert split(",", ",") == ["", ""]
+    assert split("", ",") == [""]
+    assert split("abc", ",") == ["abc"]
+}
+
+/**
+Core's `join` with the same separator gives the text back.
+
+Rules:
+    STDTEXT-2
+
+Status:
+    proposed
+*/
+test split_is_undone_by_join {
+    assert join{separator: ","}(split("ABC,10.5", ",")) == "ABC,10.5"
+    assert join{separator: ","}(split(",a,,", ",")) == ",a,,"
+    assert join{separator: ","}(split("", ",")) == ""
+    assert join{separator: "aa"}(split("aaaaa", "aa")) == "aaaaa"
+}
+
+/**
+The search starts at the left and matches do not overlap. A separator longer
+than one character divides where all of it stands.
+
+Rules:
+    STDTEXT-3
+
+Status:
+    proposed
+*/
+test split_matches_from_the_left_without_overlap {
+    assert split("aaa", "aa") == ["", "a"]
+    assert split("aaaa", "aa") == ["", "", ""]
+    assert split("a::b:c", "::") == ["a", "b:c"]
+    assert split("ab", "abc") == ["ab"]
+}
+
+/**
+Text is matched as written, characters outside ASCII among it: no pattern, no
+change of case, no Unicode normalisation and no quoting.
+
+Rules:
+    STDTEXT-5, STDTEXT-6
+
+Status:
+    proposed
+*/
+test split_matches_text_as_written {
+    assert split("é=ü", "=") == ["é", "ü"]
+    assert split("a→b", "→") == ["a", "b"]
+    assert split("a.b", ".") == ["a", "b"]
+    assert split("aXbxc", "x") == ["aXb", "c"]
+    # U+00E9 does not match the same letter written as two code points.
+    assert split("e\u{301}", "é") == ["e\u{301}"]
+    assert split("\"a,b\"", ",") == ["\"a", "b\""]
+}
+
+/**
+An empty separator fails, whatever the text.
+
+Rules:
+    STDTEXT-4
+
+Status:
+    proposed
+*/
+test split_fails_on_an_empty_separator {
+    assert raises("std.text.separator") { split_at("abc", "") }
+    assert raises("std.text.separator") { split_at("", "") }
+}
+
+/**
+On a connection `split` writes at each tick of its text, an equal result
+included, a shorter list after a longer one, and is silent where the text is.
+
+Rules:
+    STDTEXT-7
+
+Status:
+    proposed
+*/
+test split_lifts_onto_a_connection {
+    assert eval divided(text: ["a,b", "a,b", _, "c", ""]) ==
+        [["a", "b"], ["a", "b"], _, ["c"], [""]]
+}
+
+/**
+The separator may be a connection. Nothing is written until both are valid, and
+a tick of the separator alone divides the held text again.
+
+Rules:
+    STDTEXT-7
+
+Status:
+    proposed
+*/
+test split_follows_its_separator {
+    assert eval divided_at(text: ["a,b;c", _, _], separator: [_, ",", ";"]) ==
+        [_, ["a", "b;c"], ["a,b", "c"]]
+}
+
+/**
+An empty separator on a connection fails at its tick.
+
+Rules:
+    STDTEXT-4, STDTEXT-7
+
+Status:
+    proposed
+*/
+test split_fails_when_its_separator_becomes_empty {
+    assert raises("std.text.separator") {
+        eval divided_at(text: ["a,b", _], separator: [",", ""])
+    }
+}
