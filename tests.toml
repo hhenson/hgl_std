@@ -1,0 +1,27 @@
+# The release tests of hgl_std on v3 (hgl-ai#3535), run on what recipe.toml packs and
+# on tests/. A step is not run by a shell: it names programs, and the scripts that it
+# unpacks are written by recipe.toml.
+repo = "hgl_std"
+unit = "repository"
+env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
+
+[[step]]
+name = "tests-cpp"
+run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/test"
+platforms = ["linux"]
+# hgl-ai#1722: one CMake job at a time.
+env = { CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
+memcap_gb = 16
+time = "40m"
+parser = "hgl-test"
+needs = ["sdk:hgraph-deps", "tool:g++-15"]
+
+[[step]]
+name = "native-cpp"
+run = "tar -xf artifacts/native-cpp-programs/native-test-programs.tar && native-test-programs/run"
+platforms = ["linux"]
+memcap_gb = 4
+time = "10m"
+parser = "lines"
+patterns = { error = ['^.+:\d+: \w+: failed: .+$'] }
+needs = ["tool:g++-15"]
