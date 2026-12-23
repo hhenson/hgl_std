@@ -60,7 +60,7 @@ assert eval fields(line: ["a,b", _, "c"]) == [["a", "b"], _, ["c"]]
 ## Natives
 
 `split` needs one native (STD-23). The behaviour is not core's: core has no
-operation that reads a text's characters, so HGL over core cannot divide a
+operation that gives a part of a text, so HGL over core cannot divide a
 text, and the library writes no stand-in for one (STD-8).
 
 ```hgl
