@@ -189,12 +189,35 @@ void resolve(const std::shared_ptr<Resolution>& to, const std::string& host, std
     to->wake->say();
 }
 
-Descriptor open_socket(const Address& address) {
+// How many questions in a row stay without an answer before the connection is broken: with
+// the wait before the first, ten times `keep_alive` (STDSOCKET-16).
+constexpr int keep_alive_tries = 9;
+
+// The system asks, and the other side's system answers. It counts in whole seconds, and
+// Linux takes no more than 32,767 of them.
+void set_keep_alive(int socket, std::chrono::microseconds every) {
+    const int seconds = static_cast<int>(std::clamp<std::int64_t>(
+        std::chrono::ceil<std::chrono::seconds>(every).count(), 1, 32'767));
+    const int on = 1;
+#ifdef TCP_KEEPIDLE
+    constexpr int first = TCP_KEEPIDLE;
+#else
+    constexpr int first = TCP_KEEPALIVE;  // the name on macOS
+#endif
+    ::setsockopt(socket, IPPROTO_TCP, first, &seconds, sizeof seconds);
+    ::setsockopt(socket, IPPROTO_TCP, TCP_KEEPINTVL, &seconds, sizeof seconds);
+    ::setsockopt(socket, IPPROTO_TCP, TCP_KEEPCNT, &keep_alive_tries, sizeof keep_alive_tries);
+    ::setsockopt(socket, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+}
+
+Descriptor open_socket(const Address& address,
+                       std::optional<std::chrono::microseconds> keep_alive) {
     Descriptor socket(::socket(address.family, SOCK_STREAM, address.protocol));
     if (!socket) return socket;
     set_flags(socket.get());
     const int on = 1;
     ::setsockopt(socket.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);  // STDSOCKET-14
+    if (keep_alive) set_keep_alive(socket.get(), *keep_alive);
 #ifdef SO_NOSIGPIPE
     ::setsockopt(socket.get(), SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
@@ -505,7 +528,7 @@ struct TcpClient::Run {
     enum class Tried { accepted, refused, done };
 
     Tried try_address(const Address& address, Clock::time_point until, std::string& why) {
-        Descriptor tried = open_socket(address);
+        Descriptor tried = open_socket(address, options.keep_alive);
         if (!tried) {
             why = text_of(errno);
             return Tried::refused;
@@ -666,6 +689,9 @@ struct TcpClient::Run {
         }
         if (options.connect_timeout <= std::chrono::microseconds::zero()) {
             return because("connect_timeout is not above zero");
+        }
+        if (options.keep_alive && *options.keep_alive <= std::chrono::microseconds::zero()) {
+            return because("keep_alive is not above zero");
         }
         for (const auto& wake : {reader_wake, writer_wake}) {
             if (wake->error() != 0) return because(text_of(wake->error()));

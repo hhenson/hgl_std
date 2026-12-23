@@ -1,12 +1,14 @@
 module std_tests.socket_peer_live
 
 use std.socket::{TcpOutput, tcp_client, tcp_lines}
+use std.stream::{cumulative_sum}
 use std.text::{split}
 
 # The real client against real sockets, in real time (hgl_std#75). HGL cannot listen on
 # a port, so scripts/socket-live is the other side: it writes this file into a copy of the
 # project's tests/, each `$$NAME` replaced by a free port, and runs all the integration
-# tests there. A test and its peer in that script have one name.
+# tests there. A test and its peer in that script have one name, but for the test
+# with two peers.
 #
 # `length` ends each run, and decides something only where a test says so.
 
@@ -51,6 +53,21 @@ fn word(line: result<str?, error>) -> str {
 const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
 
 fn first() -> str => word(received())
+
+const fn spaced(text: str) -> str => text + " "
+const fn beside(one: str, other: str) -> str => one + "| " + other
+
+/** Every word so far of the connection at "open", and of the one at "ended". */
+fn both() -> str => beside(
+    cumulative_sum(spaced(word(received{path: "open"}()))),
+    cumulative_sum(spaced(word(received{path: "ended"}())))
+)
+
+const fn last(texts: list<str>) -> str {
+    var found = ""
+    for text in texts { found = text }
+    return found
+}
 
 /**
 The run ends while the connection is open. The peer sees the client close it.
@@ -220,4 +237,24 @@ integration_test nobody_answers {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $nobody_answers, connect_timeout: 1s}
     assert words(run{length: 5s} first()) == ["std.socket.connect"]
+}
+
+/**
+A peer whose system no longer answers is one failure, ten times `keep_alive`
+after its last sign of life: of the reading, or of the writing where the peer
+had ended its side. Each takes 10 s, so one run has both connections. `length`
+is the limit: a client that does not ask gives no failure within it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12, STDSOCKET-16
+*/
+integration_test the_other_host_vanishes {
+    bind greeter at "open"
+    bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes, keep_alive: 1s} at "open"
+    bind greeter at "ended"
+    bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes_after_its_end, keep_alive: 1s} at "ended"
+    assert last(words(run{length: 20s} both())) == "[one] [two] std.socket.read | [one] END std.socket.write "
 }

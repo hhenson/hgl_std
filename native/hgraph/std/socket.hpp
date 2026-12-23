@@ -23,6 +23,7 @@ struct tcp_client_hgl
         ::hgraph::Str host_hgl;
         ::hgraph::Int port_hgl;
         ::hgraph::TimeDelta connect_timeout_hgl;
+        ::std::optional<::hgraph::TimeDelta> keep_alive_hgl;
         ::hgraph::Int max_line_length_hgl;
         ::hgraph::Int max_unsent_hgl;
     };

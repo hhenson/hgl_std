@@ -1,7 +1,12 @@
 module std.socket part native
 
-/** Connects to `port` of `host` once, and receives and sends lines. */
+/**
+Connects to `port` of `host` once, and receives and sends lines. With nothing
+received for `keep_alive`, it asks whether the other host is still there
+(STDSOCKET-16).
+*/
 export native adaptor tcp_client{
     host: str, port: i64, connect_timeout: duration = 30s,
+    keep_alive: duration? = 15s,
     max_line_length: i64 = 1_048_576, max_unsent: i64 = 10_000,
 } serves tcp_lines

@@ -3,7 +3,8 @@
 tests.toml. Run from the top of the tree that std-pack.tar is unpacked in, which has
 tests/ and scripts/ too.
 
-Each test of tests/data/socket_peer_live.hgl.in has a peer here of the same name, on a
+Each test of tests/data/socket_peer_live.hgl.in has a peer here of the same name, and
+`the_other_host_vanishes` has the two `the_peer_vanishes...`. Each peer is on a
 free port of the loopback address that is bound before anything is built. The ports are
 written into a copy of the project, because the options of a `bind` are fixed in the
 source, and scripts/test-live runs there once. The HGL test checks what the program is
@@ -32,6 +33,7 @@ WHOLE = 35 * 60  # for the build and every test: below the step's own time
 AFTER_PEERS = 10 * 60  # for what is left once every peer is done
 
 ESTABLISHED, SYN_SENT, CLOSE_WAIT = 0x01, 0x02, 0x08
+TCP_MD5SIG = 14  # of <linux/tcp.h>; Python has no name for it
 
 TEMPLATE = "socket_peer_live.hgl.in"
 BACKLOG = b"first\n" + (b"x" * 1024 + b"\n") * 8192 + b"last\n"
@@ -133,6 +135,27 @@ class Connection:
 
         wait_until("acknowledge what the peer sent", acknowledged)
         wait_until("read what the peer sent", read)
+
+    def vanish(self):
+        """From here the peer's system answers nothing, as where its host is gone.
+
+        It now expects signed segments from the client's address, and drops the client's
+        without an answer (TCP_MD5SIG, Linux). That needs no special rights."""
+        # Text on its way would hold back the client's questions (STDSOCKET-16).
+        wait_until("have all that it sent acknowledged", lambda: (self.client() or (0, 0, 0))[1] == 0)
+        host, port = self.socket.getpeername()
+        address = struct.pack("=H", socket.AF_INET) + struct.pack("!H", port) + socket.inet_aton(host)
+        key = b"key"
+        signed = address.ljust(128, b"\0") + struct.pack("=BBHI", 0, 0, len(key), 0) + key.ljust(80, b"\0")
+        try:
+            self.socket.setsockopt(socket.IPPROTO_TCP, TCP_MD5SIG, signed)
+        except OSError as error:
+            raise Fault(f"this system refuses TCP_MD5SIG, so the peer cannot vanish: {error}") from error
+
+    def wait_until_given_up(self):
+        """The client's socket is gone. One that the end of the run closes is not: its
+        end stays without an answer, and its system goes on sending that."""
+        wait_until("give up the connection to a host that is gone", lambda: self.client() is None)
 
     def reset(self):
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -298,6 +321,32 @@ def a_write_fails_after_the_end(peer):
     client.reset()
 
 
+def the_peer_vanishes(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\ntwo\n")
+    client.wait_until_read()
+    client.vanish()
+    client.wait_until_given_up()
+
+
+def the_peer_vanishes_after_its_end(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\n")
+    client.end()
+
+    def end_read():
+        seen = client.client()
+        if seen is None:
+            raise Fault("the client closed the connection when the peer ended")
+        return seen[0] == CLOSE_WAIT and seen[2] == 0
+
+    wait_until("read the peer's end", end_read)
+    client.vanish()
+    client.wait_until_given_up()
+
+
 def nobody_answers(peer):
     peer.wait_until_connecting()
     wait_until("give up its connect within connect_timeout", lambda: not peer.connecting())
@@ -318,6 +367,8 @@ def start_peers():
             the_peer_closes,
             the_peer_resets,
             a_write_fails_after_the_end,
+            the_peer_vanishes,
+            the_peer_vanishes_after_its_end,
         )
     ]
     peers += [

@@ -1,6 +1,6 @@
 // A TCP client that receives and sends lines: what stands behind std.socket's native
-// adaptor `tcp_client` (hgl_std#68). The rules STDSOCKET-1 to STDSOCKET-14 are those of
-// the page spec/socket.md.
+// adaptor `tcp_client` (hgl_std#68). The rules STDSOCKET-1 to STDSOCKET-14 and
+// STDSOCKET-16 are those of the page spec/socket.md.
 // Written by hand: no module is called std.tcp_client, so `hgl prepare` writes no header
 // of this name. It uses no header of hgraph, so its tests need only a compiler;
 // socket.cpp joins it to the connector.
@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,7 @@ struct TcpClientOptions {
     std::string host;
     std::int64_t port = 0;
     std::chrono::microseconds connect_timeout = std::chrono::seconds(30);
+    std::optional<std::chrono::microseconds> keep_alive = std::chrono::seconds(15);  // none: off
     std::size_t max_line_length = 1'048'576;  // in bytes, the line end not counted
     std::size_t max_unsent = 10'000;          // in lines
 
