@@ -41,6 +41,12 @@ private:
         client.port = given.port_hgl;
         client.connect_timeout =
             ::std::chrono::duration_cast<::std::chrono::microseconds>(given.connect_timeout_hgl);
+        client.keep_alive.reset();
+        if (given.keep_alive_hgl)
+        {
+            client.keep_alive =
+                ::std::chrono::duration_cast<::std::chrono::microseconds>(*given.keep_alive_hgl);
+        }
         // Below zero is zero, for both limits.
         client.max_line_length =
             static_cast<::std::size_t>(::std::max<::hgraph::Int>(given.max_line_length_hgl, 0));

@@ -411,6 +411,9 @@ void check_6_no_connection() {
         options = to(peer);
         options.connect_timeout = std::chrono::seconds(time);
         CHECK(fail(options).given == at_once);
+        options = to(peer);
+        options.keep_alive = std::chrono::seconds(time);
+        CHECK(fail(options).given == at_once);
     }
 }
 

@@ -1,6 +1,6 @@
 # std.socket
 
-Status: STDSOCKET-1 to STDSOCKET-15, proposed. The owner settled a TCP socket
+Status: STDSOCKET-1 to STDSOCKET-16, proposed. The owner settled a TCP socket
 that reads and writes, lines of text both ways, and the client first
 ([hgl_std#1, comments 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248) (8) and
 [110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489)), and the names `tcp_shutdown`
@@ -59,6 +59,7 @@ writes that loop in one adaptor (TIME-2).
 ```hgl
 export native adaptor tcp_client{
     host: str, port: i64, connect_timeout: duration = 30s,
+    keep_alive: duration? = 15s,
     max_line_length: i64 = 1_048_576, max_unsent: i64 = 10_000,
 } serves tcp_lines
 ```
@@ -93,7 +94,7 @@ connection, and HGL over core cannot write one.
   | Code | When |
   | --- | --- |
   | `std.socket.connect` | The host is not found, nothing accepts in time, or `port` is not from 1 to 65535 |
-  | `std.socket.read`, `std.socket.write` | The connection breaks, or a line is sent after `tcp_shutdown` |
+  | `std.socket.read`, `std.socket.write` | The connection breaks, the other host no longer answers (STDSOCKET-16), or a line is sent after `tcp_shutdown` |
   | `std.socket.unsent_limit` | More than `max_unsent` lines wait to be written |
   | `std.socket.encoding` | A received line is not UTF-8 |
   | `std.socket.line_length` | A received line is longer than `max_line_length` bytes, its line end not counted. A negative limit counts as 0 |
@@ -102,3 +103,7 @@ connection, and HGL over core cannot write one.
 - **STDSOCKET-13.** The channel's status is `connecting`, `connected`, and `not_connected` once both sides have ended. A failure ends the client with a terminal `failed` and the same error (CSVC-40).
 - **STDSOCKET-14.** Small lines are sent at once (`TCP_NODELAY`), as asyncio does. There is no TLS.
 - **STDSOCKET-15.** It runs in real time only (SVC-28). A second connection has a path of its own, as a second file has (STDFILE-11).
+- **STDSOCKET-16.** The client finds out when the other host is gone, also where the program only receives. When nothing has arrived for `keep_alive`, 15 seconds by default, it asks the other host's system, and asks again after each further `keep_alive`. The system there answers by itself, so a program that is only quiet is no failure. After nine questions without an answer the connection is broken: ten times `keep_alive` after the last sign of life, 2.5 minutes by default, the program gets `std.socket.read`, or `std.socket.write` where `ok(null)` came before.
+  - `keep_alive: null` asks nothing. At zero or less, the connection fails at once with `std.socket.connect`.
+  - The time is rounded up to whole seconds, and is at most 32,767 of them.
+  - While text that was sent is not yet confirmed, nothing is asked, and the system's own limit holds: 13 to 30 minutes on Linux.
