@@ -1,6 +1,6 @@
 module std_tests.text
 
-use std.text::{split}
+use std.text::{ClosedEnds, contains, find, lower, slice, split, starts_with, trim}
 use std.text as module_text
 
 fn divided(text: str) -> list<str> => split(text, ",")
@@ -18,16 +18,70 @@ const fn split_unchecked(text: str) -> list<str> {
     return module_text::split_text(text, "")
 }
 
+fn cut(line: str, begin: i64, end: i64) -> str => slice{closed: .both}(line, begin, end)
+
+fn cut_from(line: str, begin: i64) -> str => slice(line, begin)
+
+fn sought_at(text: str, sought: str) -> i64? => find(text, sought)
+
+fn holds(text: str, sought: str) -> bool => contains(text, sought)
+
+fn starts(text: str, prefix: str) -> bool => starts_with(text, prefix)
+
+fn trimmed(text: str) -> str => trim(text)
+
+fn lowered(text: str) -> str => lower(text)
+
+# The text before the first separator only, which `split` cannot give alone.
+const fn key_of(setting: str) -> str? {
+    let at = find(setting, "=")
+    if at == null { return null }
+    return trim(slice(setting, 0, at))
+}
+
+# A type of this module's own, which `slice` takes once it has a candidate.
+struct Word { text: str }
+
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Word, begin: i64, end: i64? = null) -> Word
+    => Word(text: slice{closed: closed}(sequence.text, begin, end))
+
+# Rejection case, STDTEXT-10: `closed` is fixed where the graph is built.
+fn cut_as_told(line: str, closed: ClosedEnds) -> str {
+    # expect-error(phase, "connection.as_constant")
+    return slice{closed: closed}(line, 1, 2)
+}
+
+# Rejection cases, STDTEXT-18: the natives are private.
+const fn slice_unchecked(text: str) -> str {
+    # expect-error(module, "import.private")
+    return module_text::slice_text(text, true, false, 0, null)
+}
+
+const fn find_unchecked(text: str) -> i64? {
+    # expect-error(module, "import.private")
+    return module_text::find_text(text, "a")
+}
+
+const fn trim_unchecked(text: str) -> str {
+    # expect-error(module, "import.private")
+    return module_text::trim_text(text)
+}
+
+const fn lower_unchecked(text: str) -> str {
+    # expect-error(module, "import.private")
+    return module_text::lower_text(text)
+}
+
 /**
 The fields are the texts between the separators, in order. An empty field is
 kept: between two separators, before the first and after the last. An empty
 text is one empty field.
 
-Rules:
-    STDTEXT-2
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-1, STDTEXT-2
 */
 test split_keeps_every_field {
     assert split("ABC,10.5", ",") == ["ABC", "10.5"]
@@ -39,15 +93,16 @@ test split_keeps_every_field {
 }
 
 /**
-Core's `join` with the same separator gives the text back.
-
-Rules:
-    STDTEXT-2
+Core's `join` with the same separator gives the text back. It joins two units,
+so it is an integration test: `hgl test --target hgraph --integration-only`.
 
 Status:
     proposed
+
+Rules:
+    STDTEXT-2
 */
-test split_is_undone_by_join {
+integration_test split_is_undone_by_join {
     assert join{separator: ","}(split("ABC,10.5", ",")) == "ABC,10.5"
     assert join{separator: ","}(split(",a,,", ",")) == ",a,,"
     assert join{separator: ","}(split("", ",")) == ""
@@ -58,11 +113,11 @@ test split_is_undone_by_join {
 The search starts at the left and matches do not overlap. A separator longer
 than one character divides where all of it stands.
 
-Rules:
-    STDTEXT-3
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-3
 */
 test split_matches_from_the_left_without_overlap {
     assert split("aaa", "aa") == ["", "a"]
@@ -75,11 +130,11 @@ test split_matches_from_the_left_without_overlap {
 Text is matched as written, characters outside ASCII among it: no pattern, no
 change of case, no Unicode normalisation and no quoting.
 
-Rules:
-    STDTEXT-5, STDTEXT-6
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-5, STDTEXT-6
 */
 test split_matches_text_as_written {
     assert split("é=ü", "=") == ["é", "ü"]
@@ -94,11 +149,11 @@ test split_matches_text_as_written {
 /**
 An empty separator fails, whatever the text.
 
-Rules:
-    STDTEXT-4
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-4
 */
 test split_fails_on_an_empty_separator {
     assert raises("std.text.separator") { split_at("abc", "") }
@@ -109,11 +164,11 @@ test split_fails_on_an_empty_separator {
 On a connection `split` writes at each tick of its text, an equal result
 included, a shorter list after a longer one, and is silent where the text is.
 
-Rules:
-    STDTEXT-7
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-7
 */
 test split_lifts_onto_a_connection {
     assert eval divided(text: ["a,b", "a,b", _, "c", ""]) ==
@@ -124,11 +179,11 @@ test split_lifts_onto_a_connection {
 The separator may be a connection. Nothing is written until both are valid, and
 a tick of the separator alone divides the held text again.
 
-Rules:
-    STDTEXT-7
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-7
 */
 test split_follows_its_separator {
     assert eval divided_at(text: ["a,b;c", _, _], separator: [_, ",", ";"]) ==
@@ -138,14 +193,359 @@ test split_follows_its_separator {
 /**
 An empty separator on a connection fails at its tick.
 
-Rules:
-    STDTEXT-4, STDTEXT-7
-
 Status:
     proposed
+
+Rules:
+    STDTEXT-4, STDTEXT-7
 */
 test split_fails_when_its_separator_becomes_empty {
     assert raises("std.text.separator") {
         eval divided_at(text: ["a,b", _], separator: [",", ""])
     }
+}
+
+/**
+The part goes from `begin` to `end`, and `closed` says which of the two it
+holds: `begin` alone where it is left out.
+
+Status:
+    proposed
+
+Rules:
+    STD-38, STDTEXT-9
+*/
+test slice_holds_the_ends_that_closed_says {
+    assert slice("abcdef", 2, 5) == "cde"
+    assert slice{closed: .begin}("abcdef", 2, 5) == "cde"
+    assert slice{closed: .end}("abcdef", 2, 5) == "def"
+    assert slice{closed: .both}("abcdef", 2, 5) == "cdef"
+    assert slice{closed: .neither}("abcdef", 2, 5) == "de"
+}
+
+/**
+A position below zero counts from the end. It is found first, and `closed` is
+applied to it afterwards.
+
+Status:
+    proposed
+
+Rules:
+    STD-39, STDTEXT-9
+*/
+test slice_counts_from_the_end_below_zero {
+    assert slice("abcdef", 2, -1) == "cde"
+    assert slice{closed: .both}("abcdef", 2, -1) == "cdef"
+    assert slice("abcdef", -2) == "ef"
+    assert slice("abcdef", -4, -2) == "cd"
+    assert slice{closed: .end}("abcdef", -4, -2) == "de"
+}
+
+/**
+What lies outside the text adds nothing, and a range with no position left is
+empty. No range fails, the furthest positions among them.
+
+Status:
+    proposed
+
+Rules:
+    STD-39, STDTEXT-9
+*/
+test slice_never_fails_because_of_its_ends {
+    assert slice("abcdef", 4, 99) == "ef"
+    assert slice("abcdef", -99, 2) == "ab"
+    assert slice{closed: .end}("abcdef", -99, 2) == "abc"
+    assert slice("abcdef", -99, -98) == ""
+    assert slice{closed: .both}("abcdef", -99, -7) == ""
+    assert slice{closed: .both}("abcdef", 6, 99) == ""
+    assert slice("abcdef", 5, 2) == ""
+    assert slice("abcdef", 3, 3) == ""
+    assert slice{closed: .both}("abcdef", 3, 3) == "d"
+    assert slice{closed: .neither}("abcdef", 3, 4) == ""
+    assert slice("", 0, 3) == ""
+    assert slice{closed: .both}("", 0, 0) == ""
+    let furthest = 9223372036854775807
+    assert slice{closed: .both}("abcdef", -furthest, furthest) == "abcdef"
+    assert slice{closed: .neither}("abcdef", furthest, furthest) == ""
+}
+
+/**
+An `end` of null, or left out, is the end of the text, whatever `closed`
+says.
+
+Status:
+    proposed
+
+Rules:
+    STD-39, STDTEXT-9
+*/
+test slice_without_an_end_goes_to_the_end {
+    assert slice("abcdef", 4) == "ef"
+    assert slice("abcdef", 4, null) == "ef"
+    assert slice{closed: .end}("abcdef", 4) == "f"
+    assert slice{closed: .both}("abcdef", 4) == "ef"
+    assert slice{closed: .neither}("abcdef", 4) == "f"
+}
+
+/**
+A program gives `slice` a type of its own by adding a candidate, which takes
+the same setting.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-11
+*/
+test slice_takes_a_type_of_a_programs_own {
+    assert slice(Word(text: "abcdef"), 2, 5) == Word(text: "cde")
+    assert slice{closed: .end}(Word(text: "abcdef"), 2) == Word(text: "def")
+}
+
+/**
+A position is a character's, in `slice` and in `find`, whatever number of bytes
+each character has.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-12
+*/
+test positions_count_characters {
+    assert slice("é→ü=", 1, 3) == "→ü"
+    assert slice("a😀b", 1, 2) == "😀"
+    assert slice("a😀b", -1) == "b"
+    assert find("é=7", "=") == 1
+    assert find("→😀é", "é") == 2
+    # U+0301 is a character of its own.
+    assert slice("e\u{301}x", 0, 1) == "e"
+}
+
+/**
+`find` gives the first match, or null, and finds an empty text at 0.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-13
+*/
+test find_gives_the_first_match {
+    assert find("path=a=b", "=") == 4
+    assert find("aXbxc", "x") == 3
+    assert find("abc", "x") == null
+    assert find("abc", "abcd") == null
+    assert find("abc", "") == 0
+    assert find("", "") == 0
+    assert find("", "a") == null
+}
+
+/**
+`contains` is true where `find` gives a position, and `starts_with` where it
+gives 0: both for an empty second argument.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-14
+*/
+test contains_and_starts_with_follow_find {
+    assert contains("abc", "bc")
+    assert contains("abc", "")
+    assert contains("", "")
+    assert !contains("", "a")
+    assert !contains("abc", "cb")
+    assert starts_with("abc", "ab")
+    assert starts_with("abc", "")
+    assert !starts_with("abc", "b")
+    assert !starts_with("ab", "abc")
+}
+
+/**
+Text is searched as written: no pattern, no change of case and no Unicode
+normalisation.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-16
+*/
+test find_matches_text_as_written {
+    assert find("ab.c", ".") == 2
+    assert !contains("abc", "B")
+    assert !starts_with("Abc", "a")
+    # U+00E9 does not match the same letter written as two code points.
+    assert find("e\u{301}", "é") == null
+}
+
+/**
+`trim` takes the white space off both ends and leaves what is inside. All of
+Unicode's `White_Space` is white space, and nothing else is.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-15
+*/
+test trim_takes_white_space_off_both_ends {
+    assert trim("  ABC ") == "ABC"
+    assert trim("\t A B\u{a0}\r\n") == "A B"
+    assert trim("é ") == "é"
+    assert trim("ABC") == "ABC"
+    assert trim(" ") == ""
+    assert trim("") == ""
+    let spaces = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
+    assert trim(spaces) == ""
+    assert trim(join{separator: ""}([spaces, "a", spaces])) == "a"
+    # U+200B, U+180E and U+FEFF are not white space, nor are U+001F and U+2060.
+    for other in ["\u{200b}a", "\u{180e}a", "\u{feff}a", "\u{1f}a", "\u{2060}a", "a\u{200b}"] {
+        assert trim(other) == other
+    }
+}
+
+/**
+A setting is divided at its first separator only.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-9, STDTEXT-13, STDTEXT-15
+*/
+test find_slice_and_trim_read_a_setting {
+    assert key_of("path = a=b") == "path"
+    assert key_of("path") == null
+}
+
+/**
+On connections `slice` waits for every input, and then writes at each tick of
+one, an equal result included.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-10, STDTEXT-17
+*/
+test slice_lifts_onto_connections {
+    assert eval cut(line: ["abcdef", _, "xy"], begin: [1, 2, _], end: [2, _, _]) == ["bc", "c", ""]
+    assert eval cut_from(line: ["abc", "abc", _, "x"], begin: [_, 1, _, _]) == [_, "bc", _, ""]
+    assert eval cut_from(line: ["abc", "xbc"], begin: [1, _]) == ["bc", "bc"]
+}
+
+/**
+On connections `find`, `contains` and `starts_with` write at each tick of an
+input, null and an equal result included.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-17
+*/
+test find_lifts_onto_connections {
+    assert eval sought_at(text: ["a=1", "b", _], sought: ["=", _, ""]) == [1, null, 0]
+    assert eval sought_at(text: ["a=1", _, "b=2"], sought: ["=", _, _]) == [1, _, 1]
+    assert eval holds(text: ["ab", "b", _, "a"], sought: ["b", _, _, _]) == [true, true, _, false]
+    assert eval starts(text: ["ab", _, "ac"], prefix: [_, "a", _]) == [_, true, true]
+}
+
+/**
+On a connection `trim` and `lower` write at each tick, an equal result
+included, and are silent where the text is.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-17
+*/
+test trim_and_lower_lift_onto_a_connection {
+    assert eval trimmed(text: [" a", "a ", _, " "]) == ["a", "a", _, ""]
+    assert eval lowered(text: ["BUY", "Buy", _, "SELL"]) == ["buy", "buy", _, "sell"]
+}
+
+/**
+`lower` follows Unicode's full mapping, in and outside ASCII, and beyond the
+first 65,536 characters. A character with no lower case stays.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-19
+*/
+test lower_maps_all_of_unicode {
+    assert lower("Buy") == "buy"
+    assert lower("ÉCOLE") == "école"
+    assert lower("") == ""
+    assert lower("a1→") == "a1→"
+    assert lower("ĀāŸǅ") == "āāÿǆ"
+    assert lower("ⱯꞍ") == "ɐɥ"
+    assert lower("𐐀") == "𐐨"
+    # U+A7DD is new in Unicode 18.0.0.
+    assert lower("\u{a7dd}") == "\u{277}"
+    # One character becomes two.
+    assert lower("İ") == "i\u{307}"
+}
+
+/**
+A Greek capital sigma is `ς` after a letter with none following, and `σ`
+elsewhere. What Unicode calls case-ignorable, an apostrophe or an accent, is
+passed over on both sides.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-20
+*/
+test lower_knows_a_final_sigma {
+    assert lower("ΟΔΟΣ") == "οδος"
+    assert lower("ΣΑΣ Σ") == "σας σ"
+    assert lower("Σ") == "σ"
+    assert lower("ΑΣΣ") == "ασς"
+    assert lower("ΑΣ.") == "ας."
+    assert lower("Α'Σ'") == "α'ς'"
+    assert lower("ΑΣ'Α") == "ασ'α"
+    assert lower("Α\u{301}Σ\u{301}") == "α\u{301}ς\u{301}"
+    assert lower("1Σ") == "1σ"
+    # U+02B0 is both cased and case-ignorable, and counts as cased.
+    assert lower("\u{2b0}Σ") == "\u{2b0}ς"
+}
+
+/**
+The mappings that Unicode has for one language are not used: Turkish and Azeri
+would give `ı` for `I`, and Lithuanian a dot kept above an accent.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-21
+*/
+test lower_follows_no_language {
+    assert lower("I") == "i"
+    assert lower("I\u{307}") == "i\u{307}"
+    assert lower("Ì") == "ì"
+}
+
+/**
+It is no case folding: `ß` stays, and is not `ss`.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-22
+*/
+test lower_is_no_case_folding {
+    assert lower("ß") == "ß"
+    assert lower("ẞ") == "ß"
+    assert lower("SS") == "ss"
+    assert lower("ς") == "ς"
 }

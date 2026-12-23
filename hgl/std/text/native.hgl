@@ -2,3 +2,18 @@ module std.text part native
 
 /** The work of `split`, whose `separator` is not empty (STDTEXT-8). */
 native const fn split_text(text: str, separator: str) -> list<str>
+
+/**
+The work of `slice` for a text. The two flags say which ends the range holds
+(STDTEXT-18).
+*/
+native const fn slice_text(text: str, holds_begin: bool, holds_end: bool, begin: i64, end: i64?) -> str
+
+/** The work of `find` (STDTEXT-18). */
+native const fn find_text(text: str, sought: str) -> i64?
+
+/** The work of `trim` (STDTEXT-18). */
+native const fn trim_text(text: str) -> str
+
+/** The work of `lower` (STDTEXT-18). */
+native const fn lower_text(text: str) -> str
