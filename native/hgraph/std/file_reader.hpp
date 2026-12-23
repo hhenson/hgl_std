@@ -1,6 +1,6 @@
 // Reads and follows a file of lines: what stands behind std.file's native adaptor
 // `file_reader` (hgl_std#63). The rules STDFILE-2 to STDFILE-8, STDFILE-10 and
-// STDFILE-12 are those of the page spec/file.md on hgl_std#39.
+// STDFILE-12 are those of the page spec/file.md.
 // Written by hand: no module is called std.file_reader, so `hgl prepare` writes no
 // header of this name. It uses no header of hgraph, so its tests need only a compiler;
 // file.cpp joins it to the connector.

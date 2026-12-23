@@ -1,0 +1,15 @@
+/** The lines of a file, read once or followed. */
+module std.file
+
+errors { "std.file.open", "std.file.read", "std.file.encoding", "std.file.line_length" }
+
+/** The lines of a file, then `null` for its end, or one failure. */
+export feed file_lines() -> result<str?, error>
+
+/** What the reader of a file gives. A test binds an adaptor of its own for it. */
+export channel file_input() -> result<str?, error>
+
+/** Gives the lines that `file_input` receives. */
+export adaptor file_service serves file_lines {
+    file_lines = file_input()
+}

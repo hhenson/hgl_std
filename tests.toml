@@ -9,8 +9,21 @@ env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
 name = "tests-cpp"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/test"
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "recipe.toml", "tests.toml"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
 # hgl-ai#1722: one CMake job at a time.
+env = { CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
+memcap_gb = 16
+time = "40m"
+parser = "hgl-test"
+needs = ["sdk:hgraph-deps", "tool:g++-15"]
+
+# The library's native adaptors, each gated here in a real-time run with scripted input
+# (hgl_std#39, Q7). It runs only when one of them, or its tests, changes.
+[[step]]
+name = "tests-live"
+run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/test-live"
+platforms = ["linux"]
+paths = ["hgl/std/file*", "hgl/std/file/**", "native/**", "tests/file_live.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
 env = { CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 16
 time = "40m"

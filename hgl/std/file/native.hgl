@@ -1,0 +1,6 @@
+module std.file part native
+
+/** Reads the file `file_name`, and follows it with `follow: true`. */
+export native adaptor file_reader{
+    file_name: str, follow: bool = false, max_line_length: i64 = 1_048_576,
+} serves file_input

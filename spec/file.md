@@ -1,0 +1,87 @@
+# std.file
+
+Status: STDFILE-1 to STDFILE-13, proposed, but for what a rule marks as agreed.
+The owner agreed the stream, the native and the unfinished line on 2026-12-22
+([hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248), 9 to 11),
+and the name `max_line_length`
+([hgl_std#39, comment 122440](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39#issuecomment-122440)).
+The module is in [std.file](../hgl/std/file.hgl), its native in
+[the part `native`](../hgl/std/file/native.hgl), and its tests are in
+[tests/file.hgl](../tests/file.hgl) and
+[tests/file_live.hgl](../tests/file_live.hgl).
+
+`std.file` is the contract page of the module (STD-16). It gives the lines of a
+file, read once or followed.
+
+| Declaration | Gives |
+| --- | --- |
+| `feed file_lines() -> result<str?, error>` | Each line, then `ok(null)` for the end, or one `err` |
+| `adaptor file_service serves file_lines` | `file_lines` from what `file_input` receives |
+| `channel file_input() -> result<str?, error>` | What a reader gives. A test binds an adaptor of its own for it |
+
+## Natives
+
+```hgl
+export native adaptor file_reader{
+    file_name: str, follow: bool = false, max_line_length: i64 = 1_048_576,
+} serves file_input
+```
+
+An exception to STD-2, agreed by the owner: core has no operation that reads a
+file, and HGL over core cannot write one. A provider reads the file on a thread
+of its own and offers each line to the channel.
+
+## Rules
+
+- **STDFILE-1.** `file_lines` gives the lines of one file in order, each as `ok(text)` in a cycle of its own. An equal line ticks again.
+- **STDFILE-2.** A line ends at LF. The LF is removed, and a CR directly before it. Nothing else is: a byte-order mark stays. A blank line is `ok("")`.
+- **STDFILE-3.** By default the file is read once, from byte zero. Text after the last LF is a last line. Then comes one `ok(null)`, and nothing after it. An empty file gives `ok(null)` alone.
+- **STDFILE-4.** With `follow: true` the reader is silent at the end of the file and gives lines as they are appended. It keeps an unfinished line until its LF arrives. It never gives `ok(null)`.
+- **STDFILE-5.** Following is by name. **Agreed (HPH, 2026-12-21):** when a new file has the name, the old one is read to its end, late writes included, and then the new one from byte zero. Later writes to the old file are ignored. **Agreed (22 December):** an unfinished line at the end of the old file is dropped. **That line is lost, and nothing reports it.** The reason to drop it is that it may be half a value, `10` of `101.5`.
+- **STDFILE-6.** **Agreed (HPH, 2026-12-21):** when the file is seen to be shorter than what was read, reading restarts at byte zero. **Agreed (22 December):** the unfinished line is dropped. A file that shrinks and grows back between two looks is not noticed.
+- **STDFILE-7.** With `follow: true`, a name that no file has is waited for in silence, at the start too. Without it, that is a failure.
+- **STDFILE-8.** A failure gives one `err(e)`, after every complete line before it, and nothing follows. This holds when following too: one bad line ends the feed.
+
+  | Code | When |
+  | --- | --- |
+  | `std.file.open` | The file is missing (without `follow`), unreadable, or not a regular file |
+  | `std.file.read` | A read fails |
+  | `std.file.encoding` | A line is not UTF-8 |
+  | `std.file.line_length` | A line is longer than `max_line_length` bytes, its line end not counted. A negative limit counts as 0 |
+
+- **STDFILE-9.** The end of the file does not end the run. A real-time run ends at its `end` or `length`, or when its host stops it (CRUN-2). Nothing is published once it stops.
+- **STDFILE-10.** No line is dropped to keep up: with `max_pending` lines waiting, the reader waits for room (CSVC-2). How soon an appended line is seen is not promised.
+- **STDFILE-11.** A second file has a path of its own: `bind file_service at "fills"`, `bind file_reader{file_name: "fills.txt"} at "fills"`, read as `file_lines{path: "fills"}()`. A file name is fixed in the application's source: what starts an application cannot replace an option of a `bind` (SVC-11).
+- **STDFILE-12.** The channel's status is `connecting` while the reader waits for a file, `connected` while one is open, and `not_connected` after `ok(null)`. After `err(e)` the reader ends itself with a terminal `failed` and the same error (CSVC-40). A status can arrive before lines that still wait, so `file_service` does not use it.
+- **STDFILE-13.** It runs in real time only. Under `eval` the native reader fails admission (SVC-28), so a test binds an HGL stand-in for `file_input`.
+
+## Example
+
+```hgl
+module examples.tail
+
+use std.file::{file_lines}
+
+/** The text of each line. Silent at the end of the file and on a failure. */
+fn text_of(line: result<str?, error>) -> str {
+    when is_ok(line) && line.value != null { return line.value }
+}
+
+export fn lines() -> str => text_of(file_lines())
+```
+
+```hgl
+application examples.tail.live
+
+use examples.tail::{lines}
+use std.file::{file_reader, file_service}
+
+inject run_config{length: 5s}
+bind file_service
+bind file_reader{file_name: "events.txt"}
+
+run lines()
+```
+
+The application needs `length`: a program has no way yet to stop its own run at
+the end of the file (hgl_core#400).

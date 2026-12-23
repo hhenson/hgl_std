@@ -10,10 +10,6 @@
 //       tests/native/hgraph/std/file_reader_test.cpp -o file_reader_test && ./file_reader_test
 #include "std/file_reader.hpp"
 
-// The recipe compiles a test with the one source it is named after, and the reader
-// needs this one too.
-#include "std/line_reader.cpp"
-
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
