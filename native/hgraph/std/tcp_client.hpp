@@ -35,6 +35,8 @@ enum class TcpEvent {
     read,        // every byte that has arrived is read. On the reading thread
     written,     // every line taken from the queue is with the system. On the writing thread
     closed,      // the connection is released. On the reading thread
+    sending,     // a `send` has changed the state and wakes the client's threads next. On
+                 // the thread that called it
 };
 
 struct TcpClientOptions {
@@ -79,8 +81,9 @@ public:
     void start();
 
     // Puts the lines in the queue, and after them ends this side where `shutdown` is set.
-    // Safe from any thread. A failure found here is given by the reading thread. After a
-    // failure or a stop it does nothing.
+    // Safe from any thread, also while another calls `start`: the lines are then dropped
+    // with the run before, or belong to the new one. A failure found here is given by the
+    // reading thread. After a failure or a stop it does nothing.
     void send(std::vector<std::string> lines, bool shutdown);
 
     // The client gives nothing more, but for a call already under way, and releases the

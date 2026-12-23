@@ -236,9 +236,11 @@ struct TcpClient::Run {
 
     std::thread reader;
     std::thread writer;  // joined by the reading thread
-    // Set by `start` before there is a thread.
+    // Set by `start` before there is a thread, and under `mutex`: a `send` of another
+    // thread may still be under way, and wakes by a `Wakes` that it took under `mutex`.
     std::shared_ptr<Wake> reader_wake;
     std::shared_ptr<Wake> writer_wake;
+    // Set by `start` before there is a thread.
     std::shared_ptr<Resolution> resolution;
     std::optional<TcpFailure> refused;  // the options, before any connection
     Clock::time_point deadline;
@@ -280,23 +282,35 @@ struct TcpClient::Run {
         return failure;
     }
 
-    void wake_both() const {
-        reader_wake->say();
-        writer_wake->say();
-    }
+    // The two wakes of one run, which stay while this names them.
+    struct Wakes {
+        std::shared_ptr<Wake> reader;
+        std::shared_ptr<Wake> writer;
+
+        void say() const {
+            reader->say();
+            writer->say();
+        }
+    };
+
+    // Called under `mutex`, and said after it.
+    Wakes both() const { return {reader_wake, writer_wake}; }
 
     // Keeps the failure for the reading thread to give, unless one came before it. No
     // line is sent from here on.
     void note(TcpFailure what) {
+        Wakes wakes;
         {
             const std::lock_guard lock(mutex);
             if (stopping || failure) return;
             failure = std::move(what);
+            wakes = both();
         }
-        wake_both();
+        wakes.say();
     }
 
     void send(std::vector<std::string>&& given, bool shutdown) {
+        Wakes wakes;
         {
             const std::lock_guard lock(mutex);
             if (stopping || failure) return;
@@ -312,8 +326,10 @@ struct TcpClient::Run {
                 for (auto& text : given) queue.push_back(std::move(text));
                 shutdown_asked = shutdown_asked || shutdown;
             }
+            wakes = both();
         }
-        wake_both();
+        event(TcpEvent::sending);
+        wakes.say();
     }
 
     // ---- The writing thread ----
@@ -664,31 +680,34 @@ struct TcpClient::Run {
 
     void start() {
         join();
-        // From here no other thread reads what follows, but for one that still looks for
-        // an address, which has a `Resolution` and a `Wake` of its own.
-        reader_wake = std::make_shared<Wake>();
-        writer_wake = std::make_shared<Wake>();
+        // The threads of the run before are gone, but for one that still looks for an
+        // address, which has a `Resolution` and a `Wake` of its own. Another thread may be
+        // in `send`, which reads only what is under `mutex`.
+        auto to_reader = std::make_shared<Wake>();
+        auto to_writer = std::make_shared<Wake>();
         // A time of years, so that the sum below stays in the clock's range.
         const std::chrono::microseconds longest = std::chrono::hours(24 * 3'650);
         deadline = Clock::now() + std::min(options.connect_timeout, longest);
-        refused = refusal();
-        connected = false;
-        shutdown_asked = false;
-        writer_ended = false;
-        unsent = 0;
-        queue.clear();
-        failure.reset();
         lines.reset();
         line_count = 0;
+        {
+            const std::lock_guard lock(mutex);
+            reader_wake = std::move(to_reader);
+            writer_wake = std::move(to_writer);
+            connected = false;
+            shutdown_asked = false;
+            writer_ended = false;
+            unsent = 0;
+            queue.clear();
+            failure.reset();
+            stopping = false;
+        }
+        refused = refusal();
         if (!refused) {
             resolution = std::make_shared<Resolution>(reader_wake);
             std::thread([to = resolution, host = options.host, port = options.port,
                          on_event = options.on_event] { resolve(to, host, port, on_event); })
                 .detach();
-        }
-        {
-            const std::lock_guard lock(mutex);
-            stopping = false;
         }
         // Without its pipe the writing thread would not wait, and there is nothing to write.
         if (!refused) writer = std::thread([this] { write(); });
@@ -696,12 +715,14 @@ struct TcpClient::Run {
     }
 
     void stop() {
+        Wakes wakes;
         {
             const std::lock_guard lock(mutex);
             if (stopping) return;
             stopping = true;
+            wakes = both();
         }
-        wake_both();
+        wakes.say();
     }
 };
 
