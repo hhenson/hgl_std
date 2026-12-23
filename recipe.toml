@@ -3,7 +3,7 @@
 # v2's recipe.hgl_std, revision 808444: a later change there comes here too.
 repo = "hgl_std"
 unit = "repository"
-env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "c577143d20f36a6673ff261e6657c228d1dda87a", CARGO_TERM_COLOR = "never" }
+env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "70ed3bc480cf86c2d393b659d6123aad2ab5439d", CARGO_TERM_COLOR = "never" }
 # Files no step reads.
 inert = [".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
 
@@ -16,14 +16,14 @@ sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 [[git]]
 name = "compiler"
 repo = "hgl-compiler"
-rev = "3a9cdf1827a748a2eefb5dacd7b457383686f46b"
+rev = "9533902d23705bcd8de1e48e5c4105c99ccb8bb4"
 cargo = true
 
 [[git]]
 name = "core"
 repo = "hgl_core"
 # The spec/hgl_core gitlink at the compiler pin above.
-rev = "c4c4a48aef5a6e1f2171c5f59b54f5165ed48ff7"
+rev = "22aec60103deca6b404009b714d6202c6f8de122"
 
 # Builds hgl and packs what tests-cpp reads: hgl, the hgraph SDK of its HGRAPH_TAG,
 # hgl.toml, hgl/, native/ and toolchain/test, which runs the tests. The builder packs
