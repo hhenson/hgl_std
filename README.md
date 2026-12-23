@@ -24,6 +24,13 @@ hgl test --target hgraph
 Do not name the roots as arguments: the build then has no `hgl.toml` to find
 the C++ under `native/` beside, and cases that need it do not run.
 
+A test that joins two units is an `integration_test`, which that command leaves
+out:
+
+```text
+hgl test --target hgraph --integration-only
+```
+
 `std.testing` is for a program's own tests: `tick_values`, `tick_times` and
 `tick_offsets` read a trace.
 
@@ -34,9 +41,10 @@ built on, and its minimum (STD-24, FND-12).
 
 `std.math` has `clip`, which keeps a value between two limits.
 
-`std.text` has `split`, which divides a text at a separator. It has the
-library's first native. Its C++, under `native/`, is built with every program
-that has the library in its build, whether or not the program calls `split`.
+`std.text` has `split`, `slice`, `find`, `contains`, `starts_with`, `trim` and
+`lower`. It has the library's natives. Their C++, under `native/`, is built
+with every program that has the library in its build, whether or not the
+program calls one.
 
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.

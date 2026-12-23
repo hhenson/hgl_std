@@ -172,8 +172,8 @@ flowchart TB
 
 ## Natives
 
-By default the library declares none (STD-2). It declares one, `split_text`
-of [std.text](text.md).
+By default the library declares none (STD-2). Those it declares are all of
+[std.text](text.md), whose page lists them.
 
 - **STD-23.** A proposal for an exception to STD-2 states why the
   operation's behaviour is not core's (STD-8), and gives its contract page,
