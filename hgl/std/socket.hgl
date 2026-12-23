@@ -4,9 +4,9 @@ module std.socket
 errors {
     /** No connection was made (STDSOCKET-7). */
     "std.socket.connect",
-    /** The connection broke while lines were received (STDSOCKET-12). */
+    /** The connection broke, or the other host no longer answered, before the other side's end (STDSOCKET-12, STDSOCKET-16). */
     "std.socket.read",
-    /** The connection broke while lines were sent, or a line was sent after the shutdown (STDSOCKET-10). */
+    /** A write failed, a line was sent after the shutdown (STDSOCKET-10), or, after the other side's end, the connection broke or the other host no longer answered (STDSOCKET-16). */
     "std.socket.write",
     /** Too many lines wait to be written (STDSOCKET-5). */
     "std.socket.unsent_limit",

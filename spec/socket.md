@@ -89,7 +89,7 @@ connection, and HGL over core cannot write one.
 - **STDSOCKET-11.** The connection closes when both sides have ended, or when the run ends. The end of a run does not wait, so lines not yet written are lost.
 
 **Failure**
-- **STDSOCKET-12.** A failure gives one `err(e)`, after every complete line received before it. Nothing follows, and later sends are dropped. After `ok(null)` an `err(e)` can still come, where a later write fails.
+- **STDSOCKET-12.** A failure gives one `err(e)`, after every complete line received before it. Nothing follows, and later sends are dropped. After `ok(null)` an `err(e)` can still come: `std.socket.write` where a later write fails, the connection breaks, or the other host no longer answers (STDSOCKET-16).
 
   | Code | When |
   | --- | --- |
