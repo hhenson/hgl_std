@@ -4,8 +4,8 @@ use std.socket::{TcpOutput, tcp_client, tcp_lines}
 
 # The real client, in real time: `hgl test --target hgraph --integration-only`.
 # `length` ends the run and decides nothing. What needs another side is in
-# tests/native/hgraph/std/tcp_client_test.cpp and scripts/socket-peer: HGL cannot
-# listen on a port.
+# tests/data/socket_peer_live.hgl.in, which scripts/socket-live runs with a peer for
+# each test: HGL cannot listen on a port.
 
 feed received() -> result<str?, error>
 

@@ -70,7 +70,7 @@ chmod +x "$pack/toolchain/test"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
 '''
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-peer", "recipe.toml", "tests.toml"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
