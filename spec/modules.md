@@ -69,7 +69,7 @@ fails at its trigger, and writes nothing.
 Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
 `std.collection`, `STDSOURCE` for `std.source`, `STDTESTING` for
 `std.testing`, `STDMATH` for `std.math`, `STDTEXT` for `std.text`,
-`STDFILE` for `std.file`.
+`STDFILE` for `std.file`, `STDSOCKET` for `std.socket`.
 
 `cumulative_sum`, `group_by`, `paced` and `every` are functions: one body serves
 every type (STD-17). `cumulative_sum` and `group_by` take what is held whole, an
