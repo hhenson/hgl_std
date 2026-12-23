@@ -35,8 +35,8 @@ built on, and its minimum (STD-24, FND-12).
 `std.math` has `clip`, which keeps a value between two limits.
 
 `std.text` has `split`, which divides a text at a separator. It has the
-library's first native, so a program that calls it builds the C++ under
-`native/`.
+library's first native. Its C++, under `native/`, is built with every program
+that has the library in its build, whether or not the program calls `split`.
 
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.
