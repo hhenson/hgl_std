@@ -1,0 +1,636 @@
+// Tests of hgl_std::FileReader (hgl_std#63): the ten scripted checks of hgl_std#39 and
+// the rules STDFILE-2 to STDFILE-8, STDFILE-10 and STDFILE-12 of its page spec/file.md.
+//
+// Nothing here sleeps or reads a clock. The reader tells a test where it is, on its own
+// thread, and waits for the answer. So a script does to the file what comes next, and
+// the reader goes on from there. It looks again at once, with no wait between.
+//
+// Build and run from the repository's top, with a C++20 compiler and nothing else:
+//   g++ -std=c++20 -I native/hgraph native/hgraph/std/file_reader.cpp
+//       tests/native/hgraph/std/file_reader_test.cpp -o file_reader_test && ./file_reader_test
+#include "std/file_reader.hpp"
+
+// The recipe compiles a test with the one source it is named after, and the reader
+// needs this one too.
+#include "std/line_reader.cpp"
+
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <sys/stat.h>
+#include <unistd.h>
+
+using hgl_std::FileEvent;
+using hgl_std::FileFailure;
+using hgl_std::FileOutput;
+using hgl_std::FileReader;
+using hgl_std::FileReaderOptions;
+using hgl_std::FileStatus;
+using namespace std::string_literals;
+namespace fs = std::filesystem;
+
+namespace {
+
+int failures = 0;
+
+#define CHECK(condition)                                                          \
+    do {                                                                          \
+        if (!(condition)) {                                                       \
+            std::fprintf(stderr, "%s:%d: %s: failed: %s\n", __FILE__, __LINE__,   \
+                         __func__, #condition);                                   \
+            ++failures;                                                           \
+        }                                                                         \
+    } while (false)
+
+// Something one thread waits for and another says.
+class Signal {
+public:
+    void say() {
+        const std::lock_guard lock(mutex_);
+        said_ = true;
+        changed_.notify_all();
+    }
+    void wait() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return said_; });
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool said_ = false;
+};
+
+// Everything the reader gives, in order, as text: `ok a`, `end`, `err CODE`, and a
+// status in brackets. `last` is said at the last thing a reader gives of itself.
+// Read the rest once the reader is gone, or on its thread.
+class Trace : public FileOutput {
+public:
+    explicit Trace(Signal& last) : last_(last) {}
+
+    void line(std::string&& text) override { given.push_back("ok " + text); }
+    void end() override { given.push_back("end"); }
+    void failed(const FileFailure& failure) override {
+        given.push_back("err " + failure.code);
+        message = failure.message;
+        last_.say();
+    }
+    void status(FileStatus status) override {
+        given.push_back(status == FileStatus::connecting  ? "[connecting]"
+                        : status == FileStatus::connected ? "[connected]"
+                                                          : "[not_connected]");
+        if (status == FileStatus::not_connected) last_.say();
+    }
+
+    std::vector<std::string> given;
+    std::string message;
+
+private:
+    Signal& last_;
+};
+
+using Given = std::vector<std::string>;
+
+// A directory of the test's own, removed with its files.
+struct Folder {
+    fs::path path;
+
+    Folder() {
+        std::string name = (fs::temp_directory_path() / "hgl_std_file_reader_XXXXXX").string();
+        if (::mkdtemp(name.data()) == nullptr) {
+            std::perror("file_reader: mkdtemp");
+            std::exit(1);
+        }
+        path = name;
+    }
+    ~Folder() { fs::remove_all(path); }
+
+    std::string file(const char* name) const { return (path / name).string(); }
+};
+
+void write(const std::string& name, std::string_view bytes) {
+    std::ofstream(name, std::ios::binary | std::ios::trunc) << bytes;
+}
+
+void append(const std::string& name, std::string_view bytes) {
+    std::ofstream(name, std::ios::binary | std::ios::app) << bytes;
+}
+
+// How many times this process has the file open, the test's own writer included.
+int times_open(const std::string& name) {
+    struct stat wanted{};
+    if (::stat(name.c_str(), &wanted) != 0) return 0;
+    int count = 0;
+    for (int descriptor = 0; descriptor < 256; ++descriptor) {
+        struct stat open{};
+        if (::fstat(descriptor, &open) == 0 && open.st_dev == wanted.st_dev &&
+            open.st_ino == wanted.st_ino) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+bool is_open(const std::string& name) { return times_open(name) != 0; }
+
+std::string text_of(FileEvent event, std::uint64_t offset) {
+    const char* names[] = {"absent", "opened", "end", "replaced", "rewound", "closed"};
+    return names[static_cast<int>(event)] + (" " + std::to_string(offset));
+}
+
+// One event the reader must come to, and what the test does to the file there.
+struct Step {
+    std::string event;
+    std::function<void()> then = [] {};
+};
+
+// Follows `options.file_name` through the steps, which must be exactly the reader's
+// events. At the last step the reader is stopped, unless that step is `closed`: then the
+// reader has failed, and ends itself. An event that is not the next step's stops the
+// reader too, so a wrong one fails a check and does not hang.
+Given follow(FileReaderOptions options, const std::vector<Step>& steps) {
+    Signal over;
+    Trace trace(over);
+    FileReader* running = nullptr;
+    std::size_t at = 0;
+    bool stopped = false;
+    std::vector<std::string> unexpected;
+    options.follow = true;
+    options.look_every = std::chrono::milliseconds(0);
+    options.on_event = [&](FileEvent event, std::uint64_t offset) {
+        const std::string what = text_of(event, offset);
+        if (stopped) {
+            // The file is released, and that is all.
+            if (event != FileEvent::closed) unexpected.push_back(what + " after the stop");
+            return;
+        }
+        const std::string wanted = at < steps.size() ? steps[at].event : "nothing";
+        if (what == wanted) {
+            steps[at].then();
+            if (++at < steps.size() || event == FileEvent::closed) return;
+        } else {
+            unexpected.push_back(what + " in place of " + wanted);
+        }
+        stopped = true;
+        running->stop();
+        over.say();
+    };
+    {
+        FileReader reader(options, trace);
+        running = &reader;
+        reader.start();
+        over.wait();
+    }
+    for (const auto& what : unexpected) {
+        std::fprintf(stderr, "%s:%d: follow: failed: %s\n", __FILE__, __LINE__, what.c_str());
+        ++failures;
+    }
+    CHECK(at == steps.size());
+    CHECK(!is_open(options.file_name));
+    return trace.given;
+}
+
+// Reads the file once, to its end or to a failure.
+struct Read {
+    Given given;
+    std::string message;
+};
+
+Read read_once(FileReaderOptions options) {
+    Signal over;
+    Trace trace(over);
+    {
+        FileReader reader(std::move(options), trace);
+        reader.start();
+        over.wait();
+    }
+    return {trace.given, trace.message};
+}
+
+FileReaderOptions named(const std::string& name, std::size_t max_line_length = 64) {
+    FileReaderOptions options;
+    options.file_name = name;
+    options.max_line_length = max_line_length;
+    return options;
+}
+
+Read read_bytes(std::string_view bytes, std::size_t max_line_length = 64) {
+    const Folder folder;
+    write(folder.file("events"), bytes);
+    return read_once(named(folder.file("events"), max_line_length));
+}
+
+void check_1_read_once() {
+    CHECK((read_bytes("a\na\n\nb").given ==
+           Given{"[connected]", "ok a", "ok a", "ok ", "ok b", "end", "[not_connected]"}));
+    CHECK((read_bytes("").given == Given{"[connected]", "end", "[not_connected]"}));
+    CHECK((read_bytes("a\r\n\xEF\xBB\xBF" "b\r").given ==
+           Given{"[connected]", "ok a", "ok \xEF\xBB\xBF" "b\r", "end", "[not_connected]"}));
+
+    // More than one read, divided anywhere.
+    for (const std::size_t size : {1, 2, 3, 5}) {
+        const Folder folder;
+        write(folder.file("events"), "a\r\n\xE2\x82\xAC\nlast");
+        FileReaderOptions options = named(folder.file("events"));
+        options.read_size = size;
+        CHECK((read_once(options).given == Given{"[connected]", "ok a", "ok \xE2\x82\xAC",
+                                                 "ok last", "end", "[not_connected]"}));
+    }
+}
+
+void failure_to_open() {
+    const Folder folder;
+    const Read missing = read_once(named(folder.file("none")));
+    CHECK((missing.given == Given{"err std.file.open"}));
+    CHECK(missing.message.starts_with("cannot open " + folder.file("none") + ": "));
+
+    CHECK((read_once(named(folder.path.string())).given == Given{"err std.file.open"}));
+
+    // A pipe with no writer must not hold the reader.
+    CHECK(::mkfifo(folder.file("pipe").c_str(), 0600) == 0);
+    CHECK((read_once(named(folder.file("pipe"))).given == Given{"err std.file.open"}));
+
+    // The bytes after a NUL are part of the name, so this is not the file `events`.
+    write(folder.file("events"), "a\n");
+    CHECK((read_once(named(folder.file("events") + "\0x"s)).given == Given{"err std.file.open"}));
+
+    // The superuser may read any file, so there is nothing to see as one.
+    if (::geteuid() != 0) {
+        CHECK(::chmod(folder.file("events").c_str(), 0) == 0);
+        CHECK((read_once(named(folder.file("events"))).given == Given{"err std.file.open"}));
+    }
+
+    // Following waits for a missing file alone: any other failure ends it.
+    CHECK((follow(named(folder.path.string()), {}) == Given{"err std.file.open"}));
+    CHECK((follow(named(folder.file("events") + "/x"), {}) == Given{"err std.file.open"}));
+}
+
+void failure_to_read() {
+#ifdef __linux__
+    // A regular file to `fstat`, whose first page is not there to read.
+    CHECK((read_once(named("/proc/self/mem")).given == Given{"[connected]", "err std.file.read"}));
+#endif
+}
+
+// Checks 2 to 6 of the issue, in one run of one reader.
+void checks_2_to_6_follow() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    const std::string old = folder.file("events.1");
+    write(name, "a\n");
+    std::ofstream old_writer(name, std::ios::binary | std::ios::app);
+    const auto write_old = [&](std::string_view bytes) { old_writer << bytes << std::flush; };
+
+    const Given given = follow(
+        named(name),
+        {
+            {"opened 0"},
+            {"end 2", [&] { write_old("b"); }},
+            {"end 3", [&] { write_old("c\n"); }},
+            // Rename and replace, with a writer still at the old file.
+            {"end 5",
+             [&] {
+                 fs::rename(name, old);
+                 write(name, "new-from-start\n");
+                 write_old("old\n");
+             }},
+            {"replaced 5",
+             [&] {
+                 write_old("late\nx");
+                 // Equal sizes, so that no shorter file is what makes the switch.
+                 CHECK(fs::file_size(old) == 15);
+                 CHECK(fs::file_size(name) == 15);
+             }},
+            {"end 15", [&] { CHECK(times_open(old) == 2); }},
+            {"closed 15", [&] { CHECK(times_open(old) == 1); }},
+            {"opened 0"},
+            // After the switch, the old file is nothing to the reader.
+            {"end 15",
+             [&] {
+                 write_old("ignored\n");
+                 append(name, "next\n");
+             }},
+            {"end 20", [&] { append(name, "partial"); }},
+            {"end 27", [&] { fs::resize_file(name, 0); }},
+            {"rewound 0", [&] { append(name, "fresh\n"); }},
+            {"end 6", [&] { append(name, "fragment"); }},
+            {"end 14", [&] { CHECK(is_open(name)); }},
+        });
+    CHECK((given == Given{"[connected]", "ok a", "ok bc", "ok old", "ok late",
+                          "ok new-from-start", "ok next", "ok fresh"}));
+}
+
+void check_7_follow_a_name_no_file_has() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    const Given given = follow(named(name), {
+                                                {"absent 0"},
+                                                {"absent 0"},
+                                                {"absent 0", [&] { write(name, "a\n"); }},
+                                                {"opened 0"},
+                                                {"end 2"},
+                                                {"end 2"},
+                                            });
+    CHECK((given == Given{"[connecting]", "[connected]", "ok a"}));
+}
+
+void check_8_a_line_that_is_not_utf8() {
+    const Read read = read_bytes("a\n\xFF\nb\n");
+    CHECK((read.given == Given{"[connected]", "ok a", "err std.file.encoding"}));
+    CHECK(read.message.starts_with("line 2 of "));
+
+    // One bad line ends a file that is followed, too.
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "a\n");
+    CHECK((follow(named(name), {{"opened 0"},
+                                {"end 2", [&] { append(name, "b\n\xFF\nc\n"); }},
+                                {"closed 8"}}) ==
+           Given{"[connected]", "ok a", "ok b", "err std.file.encoding"}));
+}
+
+void check_9_a_line_has_a_limit() {
+    CHECK((read_bytes("abcd\nabcd\r\nabcd", 4).given == Given{"[connected]", "ok abcd", "ok abcd",
+                                                              "ok abcd", "end",
+                                                              "[not_connected]"}));
+    const Read read = read_bytes("abcd\nabcde\nb\n", 4);
+    CHECK((read.given == Given{"[connected]", "ok abcd", "err std.file.line_length"}));
+    CHECK(read.message.starts_with("line 2 of "));
+    CHECK(read.message.ends_with(" is longer than 4 bytes"));
+    // The last line, which only the end of the file ends.
+    CHECK((read_bytes("abcd\r", 4).given == Given{"[connected]", "err std.file.line_length"}));
+
+    // Following does not wait for the line's end.
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "abcd");
+    CHECK((follow(named(name, 4),
+                  {{"opened 0"}, {"end 4", [&] { append(name, "e"); }}, {"closed 5"}}) ==
+           Given{"[connected]", "err std.file.line_length"}));
+}
+
+void check_10_a_line_end_and_a_character_in_two_appends() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "a\r");
+    CHECK((follow(named(name), {
+                                   {"opened 0"},
+                                   {"end 2", [&] { append(name, "\n\xE2\x82"); }},
+                                   {"end 5", [&] { append(name, "\xAC\n"); }},
+                                   {"end 7"},
+                               }) == Given{"[connected]", "ok a", "ok \xE2\x82\xAC"}));
+}
+
+// STDFILE-5: while no file has the name, the one that had it is still followed.
+void follow_while_the_name_is_absent() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    const std::string old = folder.file("events.1");
+    write(name, "a\n");
+    CHECK((follow(named(name),
+                  {
+                      {"opened 0"},
+                      {"end 2", [&] { fs::rename(name, old); }},
+                      {"end 2", [&] { append(old, "b\n"); }},
+                      {"end 4", [&] { fs::rename(old, name); }},  // the same file again
+                      {"end 4", [&] { fs::remove(name); }},
+                      {"end 4", [&] { write(name, "c\n"); }},
+                      {"replaced 4"},
+                      {"end 4"},
+                      {"closed 4"},
+                      {"opened 0"},
+                      {"end 2"},
+                  }) == Given{"[connected]", "ok a", "ok b", "ok c"}));
+}
+
+// A second replacement during the last read of the old file: no file is passed over.
+void follow_through_two_replacements() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "a\n");
+    const auto replace = [&](const char* old, std::string_view bytes) {
+        fs::rename(name, folder.file(old));
+        write(name, bytes);
+    };
+    CHECK((follow(named(name), {
+                                   {"opened 0"},
+                                   {"end 2", [&] { replace("1", "b\n"); }},
+                                   {"replaced 2", [&] { replace("2", "c\n"); }},
+                                   {"end 2"},
+                                   {"closed 2"},
+                                   {"opened 0"},
+                                   {"end 2"},
+                                   {"replaced 2"},
+                                   {"end 2"},
+                                   {"closed 2"},
+                                   {"opened 0"},
+                                   {"end 2"},
+                               }) == Given{"[connected]", "ok a", "ok b", "ok c"}));
+}
+
+// A file that takes the name and cannot be read: the old one's lines, then the failure.
+void follow_to_a_replacement_that_fails() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    const std::string old = folder.file("events.1");
+    write(name, "a\n");
+    CHECK((follow(named(name), {
+                                   {"opened 0"},
+                                   {"end 2",
+                                    [&] {
+                                        fs::rename(name, old);
+                                        fs::create_directory(name);
+                                    }},
+                                   {"replaced 2", [&] { append(old, "late\n"); }},
+                                   {"end 7"},
+                                   {"closed 7"},
+                               }) == Given{"[connected]", "ok a", "ok late", "err std.file.open"}));
+}
+
+// An output with room for one line, which the test takes out one at a time. A line that
+// finds no room waits, as the connector's `send_blocking` does, until it is taken or the
+// output is closed.
+class OneLine : public FileOutput {
+public:
+    void line(std::string&& text) override {
+        std::unique_lock lock(mutex_);
+        ++offered;
+        if (held_) {
+            waiting_ = true;
+            changed_.notify_all();
+        }
+        changed_.wait(lock, [this] { return closed_ || !held_; });
+        waiting_ = false;
+        if (closed_) return;
+        held_ = true;
+        text_ = std::move(text);
+        changed_.notify_all();
+    }
+    void end() override { line("(end)"); }
+    void failed(const FileFailure& failure) override { line("(" + failure.code + ")"); }
+    void status(FileStatus) override {}
+
+    std::string take() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return held_; });
+        held_ = false;
+        changed_.notify_all();
+        return text_;
+    }
+    void wait_until_a_line_waits() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return waiting_; });
+    }
+    void close() {
+        const std::lock_guard lock(mutex_);
+        closed_ = true;
+        changed_.notify_all();
+    }
+
+    int offered = 0;  // the calls of `line`; read once the reader is gone
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::string text_;
+    bool held_ = false;
+    bool waiting_ = false;
+    bool closed_ = false;
+};
+
+// STDFILE-10.
+void a_full_queue_drops_no_line() {
+    const Folder folder;
+    std::string bytes;
+    for (int at = 0; at < 1'000; ++at) bytes += std::to_string(at) + "\n";
+    write(folder.file("events"), bytes);
+
+    OneLine output;
+    FileReader reader(named(folder.file("events")), output);
+    reader.start();
+    output.wait_until_a_line_waits();
+    for (int at = 0; at < 1'000; ++at) CHECK(output.take() == std::to_string(at));
+    CHECK(output.take() == "(end)");
+}
+
+// A stop returns while a line waits for room, and the reader goes once the output, like
+// the connector, lets that line go.
+void a_stop_while_a_line_waits() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "a\nb\nc\n");
+    OneLine output;
+    {
+        FileReader reader(named(name), output);
+        reader.start();
+        output.wait_until_a_line_waits();
+        reader.stop();
+        CHECK(is_open(name));
+        output.close();
+    }
+    CHECK(!is_open(name));
+    CHECK(output.take() == "a");
+    CHECK(output.offered == 2);  // `c` is not given after the stop
+}
+
+// A stop ends the wait between two looks, however long that is.
+void a_stop_while_the_reader_waits() {
+    const Folder folder;
+    Signal looked;
+    Trace trace(looked);
+    FileReaderOptions options = named(folder.file("events"));
+    options.follow = true;
+    options.look_every = std::chrono::hours(24);
+    options.on_event = [&](FileEvent, std::uint64_t) { looked.say(); };
+    {
+        FileReader reader(options, trace);
+        reader.start();
+        looked.wait();
+    }
+    CHECK((trace.given == Given{"[connecting]"}));
+}
+
+// A reset starts the same reader again after its failure: from byte zero, with no error.
+void a_failed_reader_starts_again() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "a\n\xFF\n");
+    Signal first;
+    Signal second;
+    // The first run's last thing says `first`, and the second's says `second`.
+    class Twice : public Trace {
+    public:
+        Twice(Signal& first, Signal& second) : Trace(second), first_(first) {}
+        void failed(const FileFailure& failure) override {
+            if (std::exchange(again_, true)) return Trace::failed(failure);
+            given.push_back("err " + failure.code);
+            first_.say();
+        }
+
+    private:
+        Signal& first_;
+        bool again_ = false;
+    } trace(first, second);
+    {
+        FileReader reader(named(name), trace);
+        reader.start();
+        first.wait();
+        CHECK(!is_open(name));
+        reader.stop();
+        write(name, "b\n");
+        reader.start();
+        second.wait();
+    }
+    CHECK((trace.given == Given{"[connected]", "ok a", "err std.file.encoding", "[connected]",
+                                "ok b", "end", "[not_connected]"}));
+}
+
+void a_reader_that_never_starts() {
+    Signal over;
+    Trace trace(over);
+    { FileReader reader(named("none"), trace); }
+    {
+        FileReader reader(named("none"), trace);
+        reader.stop();
+    }
+    CHECK(trace.given.empty());
+}
+
+}  // namespace
+
+int main() {
+    check_1_read_once();
+    failure_to_open();
+    failure_to_read();
+    checks_2_to_6_follow();
+    check_7_follow_a_name_no_file_has();
+    check_8_a_line_that_is_not_utf8();
+    check_9_a_line_has_a_limit();
+    check_10_a_line_end_and_a_character_in_two_appends();
+    follow_while_the_name_is_absent();
+    follow_through_two_replacements();
+    follow_to_a_replacement_that_fails();
+    a_full_queue_drops_no_line();
+    a_stop_while_a_line_waits();
+    a_stop_while_the_reader_waits();
+    a_failed_reader_starts_again();
+    a_reader_that_never_starts();
+    if (failures != 0) {
+        std::fprintf(stderr, "file_reader: %d checks failed\n", failures);
+        return 1;
+    }
+    std::puts("file_reader: all checks passed");
+    return 0;
+}
