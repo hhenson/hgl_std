@@ -18,7 +18,9 @@
 #include <unistd.h>
 
 namespace hgl_std {
-namespace {
+// Named, because file.cpp includes this file: a class of an unnamed namespace in a
+// member of FileReader::Run would then be warned of (-Wsubobject-linkage).
+namespace file_detail {
 
 // An open file, closed with its object.
 class File {
@@ -52,7 +54,9 @@ FileFailure system_failure(const char* code, const std::string& what, int error)
     return failure(code, what + ": " + std::generic_category().message(error));
 }
 
-}  // namespace
+}  // namespace file_detail
+
+using namespace file_detail;
 
 struct FileReader::Run {
     Run(FileReaderOptions given, FileOutput& to)

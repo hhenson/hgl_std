@@ -1,0 +1,8 @@
+#!/bin/sh
+# The integration tests, the real file reader among them: the step `tests-live` of
+# tests.toml. Run from the top of the tree that std-pack.tar is unpacked in, which
+# has tests/ too: the tests name their files as tests/data/NAME.
+set -eu
+export HGL_HGRAPH_SDK="$PWD/toolchain/sdk"
+export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+exec toolchain/bin/hgl test --target hgraph --integration-only
