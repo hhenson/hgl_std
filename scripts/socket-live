@@ -381,6 +381,7 @@ def main():
         for peer in peers:
             peer.thread.join(LIMIT + 5)
 
+    # The step's parser, hgl-test, takes an error from a line that starts with `error: `.
     failed = False
     for peer in peers:
         if peer.script is nobody_listens:
@@ -389,13 +390,13 @@ def main():
             print(f"socket-live: {peer.name}: the peer saw what it expects")
         else:
             failed = True
-            print(f"socket-live: error: {peer.name}: {peer.result}")
+            print(f"error: socket-live: {peer.name}: {peer.result}")
     if status is None:
         failed = True
-        print("socket-live: error: the tests did not end in time and were stopped: a run does not end")
+        print("error: socket-live: the build or a test did not end in time, and was stopped")
     elif status != 0:
         failed = True
-        print(f"socket-live: error: the tests ended with {status}: what a program was given is above")
+        print(f"error: socket-live: the tests ended with {status}: what a program was given is above")
     sys.stdout.flush()
     sys.exit(1 if failed else 0)
 
