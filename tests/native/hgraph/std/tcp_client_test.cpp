@@ -483,6 +483,33 @@ void a_reset_that_a_write_meets() {
 #endif
 }
 
+// A connection that is made and broken before the client looks was made all the same: no
+// other address is tried, and the lines that arrived are given.
+void a_reset_before_the_client_looks() {
+#ifdef __linux__
+    // Other systems drop the lines that a reset finds unread.
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    Signal broken;
+    options.on_event = [&](TcpEvent event) {
+        if (event == TcpEvent::asked) broken.wait();
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        Connection other = peer.accept();
+        other.send("a\nb\n");
+        other.reset();
+        broken.say();
+        trace.wait_for_the_failure();
+    }
+    CHECK((trace.given() ==
+           Given{"[connecting]", "[connected]", "ok a", "ok b", "err std.socket.read"}));
+#endif
+}
+
 void check_8_too_many_lines_wait() {
     Peer peer;
     peer.listen();
@@ -847,6 +874,7 @@ int main() {
     nothing_answers();
     check_7_a_reset();
     a_reset_that_a_write_meets();
+    a_reset_before_the_client_looks();
     check_8_too_many_lines_wait();
     a_written_line_makes_room();
     check_9_a_full_output_drops_no_line_and_stops_no_write();

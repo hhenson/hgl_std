@@ -75,7 +75,7 @@ connection, and HGL over core cannot write one.
 **Sending**
 - **STDSOCKET-3.** Each tick of `tcp_send` writes the text and then LF. For CRLF, end the text with `\r`. A text that contains LF arrives as several lines.
 - **STDSOCKET-4.** The lines of one caller are sent in order. Between two callers in one cycle no order is promised.
-- **STDSOCKET-5.** A cycle never waits for the network, so lines not yet written wait in a queue. A line sent before the connection is up waits there too. A send that would make more than `max_unsent` lines wait, 10,000 by default, fails the connection with `std.socket.unsent_limit`. No line is dropped in silence.
+- **STDSOCKET-5.** A cycle never waits for the network, so lines not yet written wait in a queue. A line sent before the connection is up waits there too. A send that would make more than `max_unsent` lines wait, 10,000 by default, fails the connection with `std.socket.unsent_limit`. A negative limit counts as 0. No line is dropped in silence.
 - **STDSOCKET-6.** Sending gives no receipt (SVC-18). To know that everything arrived, call `tcp_shutdown(true)` and wait for the other side's `ok(null)`, where the protocol has the other side close in reply.
 
 **Connecting**
@@ -96,7 +96,7 @@ connection, and HGL over core cannot write one.
   | `std.socket.read`, `std.socket.write` | The connection breaks, or a line is sent after `tcp_shutdown` |
   | `std.socket.unsent_limit` | More than `max_unsent` lines wait to be written |
   | `std.socket.encoding` | A received line is not UTF-8 |
-  | `std.socket.line_length` | A received line is longer than `max_line_length` bytes, its line end not counted |
+  | `std.socket.line_length` | A received line is longer than `max_line_length` bytes, its line end not counted. A negative limit counts as 0 |
 
 **Other**
 - **STDSOCKET-13.** The channel's status is `connecting`, `connected`, and `not_connected` once both sides have ended. A failure ends the client with a terminal `failed` and the same error (CSVC-40).

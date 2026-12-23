@@ -29,6 +29,8 @@ enum class TcpEvent {
     resolving,   // the addresses of `host` are looked for next. On a thread of its own,
                  // which can outlive the client: the hook must not name what may be gone
     connecting,  // an address is tried next. On the reading thread
+    asked,       // the address is asked, and its answer is waited for next. On the reading
+                 // thread, and not where the answer is there at once
     connected,   // on the reading thread
     read,        // every byte that has arrived is read. On the reading thread
     written,     // every line taken from the queue is with the system. On the writing thread

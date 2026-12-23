@@ -497,6 +497,8 @@ struct TcpClient::Run {
         event(TcpEvent::connecting);
         int error = ::connect(tried.get(), address.get(), address.length) == 0 ? 0 : errno;
         const bool under_way = error == EINPROGRESS || error == EINTR;
+        if (under_way) event(TcpEvent::asked);
+        bool broken = false;
         while (under_way) {
             reader_wake->clear();
             if (stopped()) return Tried::done;
@@ -511,11 +513,14 @@ struct TcpClient::Run {
             }
             if (woken == Woken::socket) {
                 error = socket_error(tried.get());
+                // A refusal is ECONNREFUSED. These two are of a connection that was made
+                // and is broken already, whose lines may have arrived.
+                broken = error == ECONNRESET || error == EPIPE;
                 break;
             }
         }
         if (error == 0 && to_itself(tried.get())) error = ECONNREFUSED;
-        if (error != 0) {
+        if (error != 0 && !broken) {
             why = address.text() + ": " + text_of(error);
             return Tried::refused;
         }
@@ -523,6 +528,11 @@ struct TcpClient::Run {
             const std::lock_guard lock(mutex);
             socket = std::move(tried);
             connected = true;
+        }
+        // The system has told this error and does not tell it again: noted, it is given
+        // after the lines.
+        if (broken) {
+            note({"std.socket.read", "cannot read from " + place + ": " + text_of(error)});
         }
         writer_wake->say();
         return Tried::accepted;
