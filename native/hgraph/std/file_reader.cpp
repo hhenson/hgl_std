@@ -1,0 +1,312 @@
+#include "std/file_reader.hpp"
+
+#include "std/line_reader.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace hgl_std {
+namespace {
+
+// An open file, closed with its object.
+class File {
+public:
+    File() = default;
+    explicit File(int descriptor) : descriptor_(descriptor) {}
+    File(File&& other) noexcept : descriptor_(std::exchange(other.descriptor_, -1)) {}
+    File& operator=(File&& other) noexcept {
+        std::swap(descriptor_, other.descriptor_);
+        return *this;
+    }
+    ~File() {
+        if (descriptor_ >= 0) ::close(descriptor_);
+    }
+
+    explicit operator bool() const { return descriptor_ >= 0; }
+    int descriptor() const { return descriptor_; }
+
+private:
+    int descriptor_ = -1;
+};
+
+// A file that is open keeps its number, so no other file has it meanwhile.
+bool same_file(const struct stat& left, const struct stat& right) {
+    return left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+}
+
+FileFailure failure(const char* code, std::string message) { return {code, std::move(message)}; }
+
+FileFailure system_failure(const char* code, const std::string& what, int error) {
+    return failure(code, what + ": " + std::generic_category().message(error));
+}
+
+}  // namespace
+
+struct FileReader::Run {
+    Run(FileReaderOptions given, FileOutput& to)
+        : options(std::move(given)), output(to), lines(options.max_line_length) {}
+
+    const FileReaderOptions options;
+    FileOutput& output;
+
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool stopping = false;  // under `mutex`
+    std::thread thread;
+
+    // The thread's own.
+    LineReader lines;
+    std::vector<char> buffer;
+    File file;
+    std::uint64_t offset = 0;      // how far `file` has been read
+    std::uint64_t line_count = 0;  // the complete lines of `file` so far
+
+    // Each step below gives false where the reader is done: it has failed, and has said
+    // so, or it was stopped.
+
+    bool stopped() {
+        const std::lock_guard lock(mutex);
+        return stopping;
+    }
+
+    bool wait() {
+        std::unique_lock lock(mutex);
+        return !wake.wait_for(lock, options.look_every, [this] { return stopping; });
+    }
+
+    void event(FileEvent what) {
+        if (options.on_event) options.on_event(what, offset);
+    }
+
+    void close() {
+        if (!file) return;
+        file = File();
+        event(FileEvent::closed);
+    }
+
+    // The file is released before the failure is given: a reset may start the reader
+    // again as soon as it is.
+    bool fail(const FileFailure& what) {
+        close();
+        if (!stopped()) output.failed(what);
+        return false;
+    }
+
+    // What the name leads to: a file, or why it cannot be read. Neither where no file has
+    // the name and the reader follows (STDFILE-7).
+    struct Opened {
+        File file;
+        std::optional<FileFailure> error;
+    };
+
+    Opened open_name() const {
+        const std::string what = "cannot open " + options.file_name;
+        // The system reads a name up to its first NUL, which would be another file's.
+        if (options.file_name.find('\0') != std::string::npos) {
+            return {File(), system_failure("std.file.open", what, EINVAL)};
+        }
+        // Without O_NONBLOCK, the open of a pipe waits for a writer.
+        int descriptor = -1;
+        do {
+            descriptor = ::open(options.file_name.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        } while (descriptor < 0 && errno == EINTR);
+        if (descriptor < 0) {
+            if (errno == ENOENT && options.follow) return {};
+            return {File(), system_failure("std.file.open", what, errno)};
+        }
+        File opened(descriptor);
+        struct stat found{};
+        if (::fstat(descriptor, &found) != 0) {
+            return {File(), system_failure("std.file.open", what, errno)};
+        }
+        if (!S_ISREG(found.st_mode)) {
+            return {File(), failure("std.file.open", what + ": it is not a regular file")};
+        }
+        return {std::move(opened), std::nullopt};
+    }
+
+    // Takes a file to be read from byte zero. No text of another file is before it.
+    void begin(File&& next) {
+        file = std::move(next);
+        restart();
+        event(FileEvent::opened);
+    }
+
+    void restart() {
+        lines.reset();
+        offset = 0;
+        line_count = 0;
+    }
+
+    void give(std::string&& text) {
+        ++line_count;
+        if (!stopped()) output.line(std::move(text));
+    }
+
+    bool check(LineError error) {
+        const auto line = [this] {
+            return "line " + std::to_string(line_count + 1) + " of " + options.file_name;
+        };
+        switch (error) {
+        case LineError::none:
+            return true;
+        case LineError::encoding:
+            return fail(failure("std.file.encoding", line() + " is not UTF-8"));
+        case LineError::line_length:
+            return fail(failure("std.file.line_length",
+                                line() + " is longer than " +
+                                    std::to_string(options.max_line_length) + " bytes"));
+        }
+        return true;
+    }
+
+    bool read_failed(int error) {
+        return fail(system_failure("std.file.read", "cannot read " + options.file_name, error));
+    }
+
+    // Reads until the file has no more. A file that is followed and is shorter than what
+    // was read is read again from byte zero (STDFILE-6).
+    bool read_to_end() {
+        while (!stopped()) {
+            const auto count = ::pread(file.descriptor(), buffer.data(), buffer.size(),
+                                       static_cast<off_t>(offset));
+            if (count < 0) {
+                if (errno == EINTR) continue;
+                return read_failed(errno);
+            }
+            if (count > 0) {
+                offset += static_cast<std::uint64_t>(count);
+                const std::string_view bytes(buffer.data(), static_cast<std::size_t>(count));
+                if (!check(lines.feed(bytes, [this](std::string&& text) { give(std::move(text)); })))
+                    return false;
+                continue;
+            }
+            if (options.follow) {
+                struct stat now{};
+                if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
+                if (static_cast<std::uint64_t>(now.st_size) < offset) {
+                    restart();
+                    event(FileEvent::rewound);
+                    continue;
+                }
+            }
+            event(FileEvent::end);
+            return !stopped();
+        }
+        return false;
+    }
+
+    // The other file that has the name now, or why it cannot be read. Neither while the
+    // open file has the name, or none has: the open one is kept.
+    Opened replacement() const {
+        struct stat open{};
+        struct stat named{};
+        const bool known = ::fstat(file.descriptor(), &open) == 0;
+        if (known && ::stat(options.file_name.c_str(), &named) == 0 && same_file(named, open)) {
+            return {};
+        }
+        Opened next = open_name();
+        // The name may have come back to the open file between the two looks.
+        if (known && next.file && ::fstat(next.file.descriptor(), &named) == 0 &&
+            same_file(named, open)) {
+            return {};
+        }
+        return next;
+    }
+
+    // The first file of the name. Following waits for one (STDFILE-7).
+    bool open_first() {
+        bool waiting = false;
+        while (!stopped()) {
+            Opened first = open_name();
+            if (first.error) return fail(*first.error);
+            if (first.file) {
+                begin(std::move(first.file));
+                output.status(FileStatus::connected);
+                return true;
+            }
+            if (!waiting) output.status(FileStatus::connecting);
+            waiting = true;
+            event(FileEvent::absent);
+            if (!wait()) return false;
+        }
+        return false;
+    }
+
+    void read_once() {
+        if (!read_to_end()) return;
+        if (!check(lines.finish([this](std::string&& text) { give(std::move(text)); }))) return;
+        close();
+        if (stopped()) return;
+        output.end();
+        output.status(FileStatus::not_connected);
+    }
+
+    void follow() {
+        while (read_to_end()) {
+            // Held open from here, so that it is read even where a third file takes the
+            // name during the last read of the old one.
+            Opened next = replacement();
+            if (next.file || next.error) {
+                event(FileEvent::replaced);
+                if (!read_to_end()) return;
+                if (next.error) {
+                    fail(*next.error);
+                    return;
+                }
+                close();
+                begin(std::move(next.file));
+                continue;
+            }
+            if (!wait()) return;
+        }
+    }
+
+    void read() {
+        buffer.resize(std::max<std::size_t>(options.read_size, 1));
+        if (open_first()) {
+            if (options.follow) {
+                follow();
+            } else {
+                read_once();
+            }
+        }
+        close();
+    }
+};
+
+FileReader::FileReader(FileReaderOptions options, FileOutput& output)
+    : run_(std::make_unique<Run>(std::move(options), output)) {}
+
+FileReader::~FileReader() {
+    stop();
+    if (run_->thread.joinable()) run_->thread.join();
+}
+
+void FileReader::start() {
+    if (run_->thread.joinable()) run_->thread.join();
+    run_->stopping = false;  // no other thread is there to read it
+    run_->thread = std::thread([run = run_.get()] { run->read(); });
+}
+
+void FileReader::stop() {
+    {
+        const std::lock_guard lock(run_->mutex);
+        run_->stopping = true;
+    }
+    run_->wake.notify_all();
+}
+
+}  // namespace hgl_std
