@@ -31,6 +31,19 @@ time = "40m"
 parser = "hgl-test"
 needs = ["sdk:hgraph-deps", "tool:g++-15"]
 
+# The TCP client of std.socket against a real peer, a Python script, in one `hgl run`.
+[[step]]
+name = "socket-peer"
+run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-peer"
+platforms = ["linux"]
+paths = ["hgl/**", "native/**", "scripts/socket-peer", "recipe.toml", "tests.toml"]
+env = { CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
+memcap_gb = 16
+time = "40m"
+parser = "lines"
+patterns = { error = ['^socket-peer: error: .+$', '^error(\[[A-Za-z0-9]+\])?: .+$'] }
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
+
 [[step]]
 name = "native-cpp"
 run = "tar -xf artifacts/native-cpp-programs/native-test-programs.tar && native-test-programs/run"

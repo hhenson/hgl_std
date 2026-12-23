@@ -1,0 +1,47 @@
+module std_tests.socket_live
+
+use std.socket::{TcpOutput, tcp_client, tcp_lines}
+
+# The real client, in real time: `hgl test --target hgraph --integration-only`.
+# `length` ends the run and decides nothing. What needs another side is in
+# tests/native/hgraph/std/tcp_client_test.cpp and scripts/socket-peer: HGL cannot
+# listen on a port.
+
+feed received() -> result<str?, error>
+
+# Built in a function: a source that yields a literal with a list of texts in it
+# stops GCC 15.2 (hgl-compiler#2645).
+const fn greeting() -> TcpOutput => TcpOutput(lines: ["hello"], shutdown: false)
+
+adaptor connection serves received { received = tcp_lines(greeting()) }
+
+/** One word for each publication, so that a trace is easy to compare. */
+fn word(line: result<str?, error>) -> str {
+    when {
+        if is_err(line) {
+            let code = line.error.code
+            return if code == null { "no code" } else { code }
+        }
+        let text = line.value
+        return if text == null { "END" } else { "[" + text + "]" }
+    }
+}
+
+const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
+
+fn first() -> str => word(received())
+
+/**
+A port that no other side can have is one failure.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-7, STDSOCKET-12
+*/
+integration_test a_port_of_zero_is_one_failure {
+    bind connection
+    bind tcp_client{host: "localhost", port: 0}
+    assert words(run{length: 5s} first()) == ["std.socket.connect"]
+}

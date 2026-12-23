@@ -1,0 +1,31 @@
+/** A TCP connection that receives and sends lines. */
+module std.socket
+
+errors {
+    /** No connection was made (STDSOCKET-7). */
+    "std.socket.connect",
+    /** The connection broke while lines were received (STDSOCKET-12). */
+    "std.socket.read",
+    /** The connection broke while lines were sent, or a line was sent after the shutdown (STDSOCKET-10). */
+    "std.socket.write",
+    /** Too many lines wait to be written (STDSOCKET-5). */
+    "std.socket.unsent_limit",
+    /** A received line is not UTF-8 (STDSOCKET-12). */
+    "std.socket.encoding",
+    /** A received line is too long (STDSOCKET-12). */
+    "std.socket.line_length",
+}
+
+/** What the program sends in one cycle. */
+export struct TcpOutput {
+    /** The lines, in order, each without its line end. */
+    lines: list<str>
+    /** Whether the program's side ends after these lines (STDSOCKET-10). */
+    shutdown: bool
+}
+
+/**
+The connection itself: each line received, then `null` for the other side's
+end, or one failure. A test binds an adaptor of its own for it.
+*/
+export channel tcp_lines(send: atomic<TcpOutput>) -> result<str?, error>
