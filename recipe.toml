@@ -1,0 +1,127 @@
+# How hgl_std is built on v3 (hgl-ai#3535). tests.toml runs what these steps pack;
+# nothing built here runs here. v2 does not read either file. Written by hand from
+# v2's recipe.hgl_std, revision 808444: a later change there comes here too.
+repo = "hgl_std"
+unit = "repository"
+env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "ff5803561f0a1b7b485855e93be8fc3de83b41a2", CARGO_TERM_COLOR = "never" }
+# Files no step reads.
+inert = [".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
+
+# Only fetched when provisioning a missing SDK.
+[[source]]
+name = "date"
+url = "https://codeload.github.com/HowardHinnant/date/tar.gz/refs/tags/v3.0.4"
+sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
+
+[[git]]
+name = "compiler"
+repo = "hgl-compiler"
+rev = "f9e0a70c990d8349a32fb9983ccd935799255640"
+cargo = true
+
+[[git]]
+name = "core"
+repo = "hgl_core"
+# The spec/hgl_core gitlink at the compiler pin above.
+rev = "430dc5c79c143451b3dd2216fa28a41beb422776"
+
+# Builds hgl and packs what tests-cpp reads: hgl, the hgraph SDK of its HGRAPH_TAG,
+# hgl.toml, hgl/, native/ and toolchain/test, which runs the tests. The builder packs
+# tests/ itself. A v3 step writes only its own directories, so there is no compiler
+# cache under $HOME: Cargo's target directory, which the builder sets, is reused.
+[[step]]
+name = "compiler"
+run = '''
+set -eu
+git_local() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c protocol.allow=never -c protocol.file.allow=always "$@"
+}
+PIN=$(git_local --git-dir="$HGL_AI_GIT_COMPILER" rev-parse HEAD)
+src="$HGL_AI_BUILD_DIR/hgl-compiler-src"
+rm -rf "$src"
+printf 'Cloning pinned compiler %s from the builder mirror\n' "$PIN"
+git_local clone --quiet --no-local --template= -- "$HGL_AI_GIT_COMPILER" "$src"
+git_local -C "$src" checkout --quiet --detach "$PIN"
+git_local -C "$src" config submodule.spec/hgl_core.url "$HGL_AI_GIT_CORE"
+git_local -C "$src" submodule update --init --quiet spec/hgl_core
+(
+  cd "$src"
+  cargo build --release --locked --bin hgl
+)
+tag=${HGL_AI_HGRAPH_TAG:-$(cat -- "$src/HGRAPH_TAG")}
+sdk="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-$tag"
+[ -f "$sdk/hgl-sdk.txt" ] || { echo "no hgraph SDK $tag under $HGL_SDK_HGRAPH_SDKS" >&2; exit 1; }
+pack="$HGL_AI_BUILD_DIR/std-pack"
+rm -rf "$pack" "$pack.tar"
+mkdir -p "$pack/toolchain/bin" "$pack/toolchain/sdk"
+cp "${CARGO_TARGET_DIR:?}/release/hgl" "$pack/toolchain/bin/hgl"
+cp -a "$sdk/." "$pack/toolchain/sdk/"
+cp -a hgl.toml hgl "$pack/"
+if [ -d native ]; then cp -a native "$pack/"; fi
+cat > "$pack/toolchain/test" <<'EOF'
+#!/bin/sh
+# Run from the unpacked root: hgl.toml names both roots, so none is passed.
+set -eu
+export HGL_HGRAPH_SDK="$PWD/toolchain/sdk"
+export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
+exec toolchain/bin/hgl test --target hgraph
+EOF
+chmod +x "$pack/toolchain/test"
+(cd "$pack" && tar -cf "$pack.tar" -- *)
+'''
+platforms = ["linux"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "recipe.toml", "tests.toml"]
+cargo_group = "compiler"
+memcap_gb = 8
+time = "30m"
+parser = "lines"
+patterns = { error = ['^error(\[[A-Za-z0-9]+\])?: .+$', '^cargo: error: .+$'], warning = ['^warning: .+$'] }
+needs = ["tool:cargo", "tool:git", "tool:flock", "sdk:hgraph-sdks", "sdk:hgraph-deps", "git:compiler", "git:core"]
+artifacts = ["$HGL_AI_BUILD_DIR/std-pack.tar"]
+
+# Hand-written C++ with tests of its own, built with the C++ compiler alone.
+# tests/native/<root>/<path>_test.cpp tests native/<root>/<path>.cpp, with
+# native/<root> on the include path. A tree with neither a native source nor
+# such a test has nothing to run; native sources without any test fail.
+[[step]]
+name = "native-cpp-programs"
+run = '''
+set -eu
+out="$HGL_AI_BUILD_DIR/native-test-programs"
+list="$HGL_AI_BUILD_DIR/native-tests"
+rm -rf "$out"
+mkdir -p "$out/bin"
+: > "$list"
+if [ -d tests/native ]; then
+  find tests/native -name '*_test.cpp' | sort > "$list"
+fi
+if [ ! -s "$list" ] && [ -d native ] && [ -n "$(find native -name '*.[ch]pp')" ]; then
+  echo "native-cpp: error: native sources but no tests/native/**/*_test.cpp" >&2
+  exit 1
+fi
+n=0
+while IFS= read -r test; do
+  path=${test#tests/native/}
+  n=$((n + 1))
+  g++-15 -std=c++20 -Wall -Wextra -Werror -I "native/${path%%/*}" "native/${path%_test.cpp}.cpp" "$test" -o "$out/bin/$n-$(basename "$test" .cpp)"
+done < "$list"
+cat > "$out/run" <<'EOF'
+#!/bin/sh
+set -eu
+for program in native-test-programs/bin/*; do
+  [ -e "$program" ] || { echo "native-cpp: no native sources or tests in this tree"; break; }
+  echo "native-cpp: $program"
+  "./$program" < /dev/null
+done
+EOF
+chmod +x "$out/run"
+tar -cf "$out.tar" -C "$HGL_AI_BUILD_DIR" native-test-programs
+'''
+platforms = ["linux"]
+paths = ["native/**", "tests/native/**", "recipe.toml", "tests.toml"]
+memcap_gb = 4
+time = "10m"
+parser = "lines"
+patterns = { error = ['^.+:\d+:\d+: (fatal )?error: .+$', '^native-cpp: error: .+$'] }
+needs = ["tool:g++-15"]
+artifacts = ["$HGL_AI_BUILD_DIR/native-test-programs.tar"]
