@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -31,6 +32,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using hgl_std::TcpClient;
@@ -864,9 +866,22 @@ void a_failed_client_starts_again() {
                                   "[connected]", "ok a", "end", "[not_connected]"}));
 }
 
+// The pipes that this program has open. A test opens few descriptors, and the system gives
+// the lowest that is free.
+std::set<std::pair<dev_t, ino_t>> open_pipes() {
+    std::set<std::pair<dev_t, ino_t>> pipes;
+    for (int descriptor = 0; descriptor < 1'024; ++descriptor) {
+        struct stat found {};
+        if (::fstat(descriptor, &found) == 0 && S_ISFIFO(found.st_mode)) {
+            pipes.emplace(found.st_dev, found.st_ino);
+        }
+    }
+    return pipes;
+}
+
 // A send of another thread has let go of the lock and has yet to wake the client, which
-// starts again meanwhile (hgl_std#78). Built with -fsanitize=address, this also shows
-// that what it wakes is still there.
+// starts again meanwhile (hgl_std#78). A wake is a pipe, closed when the wake is freed: so
+// long as the send is under way, both pipes of the run it was made in stay open.
 void a_start_during_a_send() {
     Peer peer;
     peer.listen();
@@ -882,14 +897,20 @@ void a_start_during_a_send() {
             go.wait();
         };
         TcpClient client(options, trace);
+        const auto others = open_pipes();
         client.start();
         Connection before = peer.accept();
         trace.wait_for(2);
+        auto wakes = open_pipes();
+        for (const auto& other : others) wakes.erase(other);
+        CHECK(wakes.size() == 2);
         std::thread sender([&] { client.send({"old"}, false); });
         sending.wait();
         client.stop();
         client.start();
         Connection other = peer.accept();
+        const auto still_open = open_pipes();
+        for (const auto& wake : wakes) CHECK(still_open.contains(wake));
         go.say();
         sender.join();
         client.send({"new"}, true);

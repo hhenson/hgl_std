@@ -35,8 +35,8 @@ enum class TcpEvent {
     read,        // every byte that has arrived is read. On the reading thread
     written,     // every line taken from the queue is with the system. On the writing thread
     closed,      // the connection is released. On the reading thread
-    sending,     // a `send` has changed the state and wakes the client's threads next. On
-                 // the thread that called it
+    sending,     // a `send` has changed the state, holds the wakes of the run that it
+                 // changed, and wakes that run's threads next. On the thread that called it
 };
 
 struct TcpClientOptions {
