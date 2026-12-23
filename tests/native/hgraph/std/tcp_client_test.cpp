@@ -656,6 +656,7 @@ void check_10_a_line_end_and_a_character_in_two_writes() {
             other.send(part);
         }
         trace.wait_for(4);
+        client.stop();  // `other` closes before the client goes, which would give an end
     }
     CHECK((trace.given() ==
            Given{"[connecting]", "[connected]", "ok ab", "ok \xE2\x82\xAC"}));

@@ -31,6 +31,10 @@ out:
 hgl test --target hgraph --integration-only
 ```
 
+The tests of `std.socket` that need another side are in
+`tests/data/socket_peer_live.hgl.in`. The release step `tests-live` runs them
+with all the others, through `scripts/socket-live`, which plays that side.
+
 `std.testing` is for a program's own tests: `tick_values`, `tick_times` and
 `tick_offsets` read a trace.
 
