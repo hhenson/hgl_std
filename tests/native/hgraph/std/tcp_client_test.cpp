@@ -10,6 +10,7 @@
 //       tests/native/hgraph/std/tcp_client_test.cpp -o tcp_client_test && ./tcp_client_test
 #include "std/tcp_client.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
@@ -20,8 +21,10 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -29,6 +32,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 using hgl_std::TcpClient;
@@ -862,6 +866,94 @@ void a_failed_client_starts_again() {
                                   "[connected]", "ok a", "end", "[not_connected]"}));
 }
 
+// The pipes that this program has open. A test opens few descriptors, and the system gives
+// the lowest that is free.
+std::set<std::pair<dev_t, ino_t>> open_pipes() {
+    std::set<std::pair<dev_t, ino_t>> pipes;
+    for (int descriptor = 0; descriptor < 1'024; ++descriptor) {
+        struct stat found {};
+        if (::fstat(descriptor, &found) == 0 && S_ISFIFO(found.st_mode)) {
+            pipes.emplace(found.st_dev, found.st_ino);
+        }
+    }
+    return pipes;
+}
+
+// A send of another thread has let go of the lock and has yet to wake the client, which
+// starts again meanwhile (hgl_std#78). A wake is a pipe, closed when the wake is freed: so
+// long as the send is under way, both pipes of the run it was made in stay open.
+void a_start_during_a_send() {
+    Peer peer;
+    peer.listen();
+    Trace trace;
+    Signal sending;
+    Signal go;
+    std::atomic<bool> first = true;
+    {
+        TcpClientOptions options = to(peer);
+        options.on_event = [&](TcpEvent event) {
+            if (event != TcpEvent::sending || !first.exchange(false)) return;
+            sending.say();
+            go.wait();
+        };
+        TcpClient client(options, trace);
+        const auto others = open_pipes();
+        client.start();
+        Connection before = peer.accept();
+        trace.wait_for(2);
+        auto wakes = open_pipes();
+        for (const auto& other : others) wakes.erase(other);
+        CHECK(wakes.size() == 2);
+        std::thread sender([&] { client.send({"old"}, false); });
+        sending.wait();
+        client.stop();
+        client.start();
+        Connection other = peer.accept();
+        const auto still_open = open_pipes();
+        for (const auto& wake : wakes) CHECK(still_open.contains(wake));
+        go.say();
+        sender.join();
+        client.send({"new"}, true);
+        CHECK(other.read_to_end() == "new\n");
+        other.end();
+        trace.wait_for(6);
+    }
+    CHECK((trace.given() == Given{"[connecting]", "[connected]", "[connecting]", "[connected]",
+                                  "end", "[not_connected]"}));
+}
+
+// The same with no order between the two: each run fails, and the next starts while
+// another thread sends without a pause.
+void starts_while_another_thread_sends() {
+    constexpr std::size_t runs = 200;
+    Peer peer;  // refuses each connection
+    Trace trace;
+    {
+        TcpClient client(to(peer), trace);
+        std::atomic<bool> done = false;
+        std::thread sender([&] {
+            while (!done) {
+                client.send({"x"}, false);
+                std::this_thread::yield();
+            }
+        });
+        for (std::size_t run = 1; run <= runs; ++run) {
+            client.start();
+            trace.wait_for(2 * run);
+        }
+        done = true;
+        sender.join();
+    }
+    const Given given = trace.given();
+    CHECK(given.size() == 2 * runs);
+    for (std::size_t at = 0; at + 1 < given.size(); at += 2) {
+        CHECK(given[at] == "[connecting]");
+        // The other thread may fill the queue before the refusal comes.
+        CHECK((given[at + 1] == "err std.socket.connect" ||
+               given[at + 1] == "err std.socket.unsent_limit"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -890,6 +982,8 @@ int main() {
     a_stop_while_it_writes();
     a_stop_after_the_end();
     a_failed_client_starts_again();
+    a_start_during_a_send();
+    starts_while_another_thread_sends();
     if (failures != 0) {
         std::fprintf(stderr, "tcp_client: %d checks failed\n", failures);
         return 1;
