@@ -5,8 +5,10 @@
 // compares. Where it needs two pieces, it sends the second once the first was given.
 //
 // The other side is the test itself, on a port of the loopback address that the system
-// picks. Nothing here sleeps, and no check depends on how long a thing takes: the client
-// tells a test where it is, and what it gives says the rest.
+// picks. The client tells a test where it is, and what it gives says the rest. Nothing here
+// sleeps, and no check depends on how long a thing takes, but for the two tests that have
+// the time to connect run out: they sleep for that time, and in one of them the client must
+// ask within it.
 //
 // Build and run from the repository's top, with a C++20 compiler and nothing else:
 //   g++ -std=c++20 -I native/hgraph native/hgraph/std/tcp_client.cpp
@@ -24,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -268,6 +271,12 @@ public:
         const int socket = ::accept(socket_, nullptr, nullptr);
         need(socket >= 0, "tcp_client: accept");
         return Connection(socket);
+    }
+
+    // Whether a connection comes to be accepted within the time.
+    bool is_asked(std::chrono::milliseconds time) const {
+        pollfd waiting{socket_, POLLIN, 0};
+        return ::poll(&waiting, 1, static_cast<int>(time.count())) == 1;
     }
 
     // Fills a queue of one, so that the next connection is not answered.
@@ -569,6 +578,100 @@ void a_reset_before_the_client_looks() {
     CHECK((trace.given() ==
            Given{"[connecting]", "[connected]", "ok ab", "err std.socket.read"}));
 #endif
+}
+
+// A send fails when the connection is made and the client has yet to see it: the bytes that
+// arrived come before the failure (STDSOCKET-12).
+void a_failed_send_before_the_client_looks() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    options.max_unsent = 4;
+    Signal go;
+    options.on_event = [&](TcpEvent event) {
+        if (event == TcpEvent::asked) go.wait();
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        Connection other = peer.accept();
+        other.send("greeting");
+        client.send({"abcde"}, false);
+        go.say();
+        trace.wait_for_the_failure();
+    }
+    CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok greeting",
+                                  "err std.socket.unsent_limit"}));
+}
+
+// A send that fails before the address is asked: no connection is made for its sake.
+void a_failed_send_before_the_address_is_asked() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    options.max_unsent = 4;
+    TcpClient* running = nullptr;
+    options.on_event = [&](TcpEvent event) {
+        if (event == TcpEvent::connecting) running->send({"abcde"}, false);
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        running = &client;
+        client.start();
+        trace.wait_for(2);
+    }
+    CHECK((trace.given() == Given{"[connecting]", "err std.socket.unsent_limit"}));
+}
+
+// A connection made in time is taken, also where the client looks after the time
+// (STDSOCKET-7). The other side acts in the hook, once the client has asked. Where it has
+// not acted, no bytes are waited for, and the check fails.
+void the_time_runs_out_before_the_client_looks() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    const auto time = std::chrono::seconds(2);
+    options.connect_timeout = time;
+    std::optional<Connection> other;
+    options.on_event = [&](TcpEvent event) {
+        if (event != TcpEvent::asked || !peer.is_asked(std::chrono::seconds(10))) return;
+        other.emplace(peer.accept());
+        other->send("greeting");
+        other->end();
+        std::this_thread::sleep_for(time);
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        // A failure to connect would be the second and last thing given. The hook has run
+        // by then, if it runs at all: not where the connection is made at once.
+        trace.wait_for(2);
+        if (other && !trace.has_failed()) trace.wait_for(4);
+    }
+    CHECK(other.has_value());
+    CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok greeting", "end"}));
+}
+
+// After the time no address is asked, also one that would answer at once (STDSOCKET-7).
+void the_time_runs_out_before_the_address_is_asked() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    const auto time = std::chrono::milliseconds(200);
+    options.connect_timeout = time;
+    options.on_event = [&, time](TcpEvent event) {
+        if (event == TcpEvent::connecting) std::this_thread::sleep_for(time);
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        trace.wait_for(2);
+    }
+    CHECK((trace.given() == Given{"[connecting]", "err std.socket.connect"}));
 }
 
 void check_8_too_many_bytes_wait() {
@@ -1087,6 +1190,10 @@ int main() {
     check_7_a_reset();
     a_reset_that_a_write_meets();
     a_reset_before_the_client_looks();
+    a_failed_send_before_the_client_looks();
+    a_failed_send_before_the_address_is_asked();
+    the_time_runs_out_before_the_client_looks();
+    the_time_runs_out_before_the_address_is_asked();
     check_8_too_many_bytes_wait();
     a_value_larger_than_the_limit();
     empty_bytes_do_nothing();

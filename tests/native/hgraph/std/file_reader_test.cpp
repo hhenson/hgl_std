@@ -411,6 +411,30 @@ void follow_while_the_name_is_absent() {
                   }) == Given{"[connected]", "ok a", "ok b", "ok c"}));
 }
 
+// STDFILE-5 and STDFILE-6: a file is cut and loses its name, and a late write then makes it
+// as long as what was read of it before. The write is given, and the old fragment is not.
+void follow_a_file_that_is_cut_and_replaced() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    const std::string old = folder.file("events.1");
+    write(name, "a\nfrag");
+    CHECK((follow(named(name), {
+                                   {"opened 0"},
+                                   {"end 6",
+                                    [&] {
+                                        fs::resize_file(name, 0);
+                                        fs::rename(name, old);
+                                        write(name, "new\n");
+                                    }},
+                                   {"rewound 0"},
+                                   {"replaced 0", [&] { append(old, "late1\n"); }},
+                                   {"end 6"},
+                                   {"closed 6"},
+                                   {"opened 0"},
+                                   {"end 4"},
+                               }) == Given{"[connected]", "ok a", "ok late1", "ok new"}));
+}
+
 // A second replacement during the last read of the old file: no file is passed over.
 void follow_through_two_replacements() {
     const Folder folder;
@@ -616,6 +640,7 @@ int main() {
     check_9_a_line_has_a_limit();
     check_10_a_line_end_and_a_character_in_two_appends();
     follow_while_the_name_is_absent();
+    follow_a_file_that_is_cut_and_replaced();
     follow_through_two_replacements();
     follow_to_a_replacement_that_fails();
     a_full_queue_drops_no_line();
