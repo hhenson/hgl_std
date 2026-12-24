@@ -75,17 +75,23 @@ const fn last(seen: list<tuple<datetime, str>>) -> str {
     return found
 }
 
-/** Sends back what it receives, and counts its bytes. */
-fn echoed() -> i64 {
-    let data = not_null(ok_value(tcp_received()))
-    tcp_send(data)
-    return len(data)
+/** `|END` for the end, and `|` and its code for a failure. Bytes give nothing. */
+fn closing(piece: result<bytes?, error>) -> str {
+    when {
+        if is_err(piece) {
+            let code = piece.error.code
+            return if code == null { "|no code" } else { "|" + code }
+        }
+        let data = piece.value
+        if data == null { return "|END" }
+    }
 }
 
-const fn total(seen: list<tuple<datetime, i64>>) -> i64 {
-    var sum = 0
-    for cell in seen { sum = sum + cell[1] }
-    return sum
+/** Sends back what it receives, and says how the receiving ended. */
+fn echoed() -> str {
+    let piece = tcp_received()
+    tcp_send(not_null(ok_value(piece)))
+    return closing(piece)
 }
 
 /**
@@ -153,7 +159,7 @@ integration_test a_shutdown_behind_a_backlog {
 
 /**
 A character that two pieces divide: each piece is given as it came, and the
-program sends both back. The peer checks the bytes.
+program sends both back. The peer checks the bytes, and no failure comes of them.
 
 Status:
     proposed
@@ -164,7 +170,7 @@ Rules:
 integration_test two_pieces_divide_a_character {
     bind tcp_client_service
     bind tcp_client{host: "127.0.0.1", port: $two_pieces_divide_a_character}
-    assert total(run{length: 5s} echoed()) == 4
+    assert joined(run{length: 5s} echoed()) == "|END"
 }
 
 /**
