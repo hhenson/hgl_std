@@ -1,0 +1,2 @@
+# The bytes of these files are what the tests read: git changes no line end.
+tests/data/** -text

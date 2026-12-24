@@ -1,0 +1,73 @@
+module std_tests.file
+
+use std.file::{file_input, file_lines, file_service}
+
+# STDFILE-13: an adaptor of HGL stands in for the native reader. What it gives
+# reaches the channel's call one smallest step later (CSVC-12).
+fn written(const lines: list<result<str?, error>>) -> result<str?, error> {
+    for line in lines { yield 1ms: line }
+}
+
+adaptor scripted{lines: list<result<str?, error>>} serves file_input {
+    file_input = written(lines)
+}
+
+fn read() -> result<str?, error> => file_lines()
+
+/** The text of each line. Silent at the end of the file and on a failure. */
+fn text_of(line: result<str?, error>) -> str {
+    when is_ok(line) && line.value != null { return line.value }
+}
+
+fn texts() -> str => text_of(file_lines())
+
+fn code_of(line: result<str?, error>) -> str? {
+    when is_err(line) { return line.error.code }
+}
+
+fn codes() -> str? => code_of(file_lines())
+
+/**
+Each line ticks, one equal to the line before and a blank one too.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-1, STDFILE-2, STDFILE-13
+*/
+test each_line_ticks_an_equal_one_too {
+    bind file_service
+    bind scripted{lines: [ok("a"), ok("a"), ok(""), ok("b"), ok(null)]}
+    assert eval texts() == [1.001ms: "a", 2.001ms: "a", 3.001ms: "", 4.001ms: "b"]
+}
+
+/**
+The end of the file is an `ok(null)` after the last line.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-3, STDFILE-13
+*/
+test the_end_is_a_null {
+    bind file_service
+    bind scripted{lines: [ok("a"), ok(null)]}
+    assert eval read() == [1.001ms: ok("a"), 2.001ms: ok(null)]
+}
+
+/**
+A failure is an `err` whose code a program can read.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-8, STDFILE-13
+*/
+test a_failure_has_a_code {
+    bind file_service
+    bind scripted{lines: [ok("a"), err(error(code: "std.file.encoding", message: "line 2 is not UTF-8"))]}
+    assert eval codes() == [2.001ms: "std.file.encoding"]
+}

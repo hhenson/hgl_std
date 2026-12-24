@@ -1,0 +1,260 @@
+module std_tests.socket_peer_live
+
+use std.socket::{TcpOutput, tcp_client, tcp_lines}
+use std.stream::{cumulative_sum}
+use std.text::{split}
+
+# The real client against real sockets, in real time (hgl_std#75). HGL cannot listen on
+# a port, so scripts/socket-live is the other side: it writes this file into a copy of the
+# project's tests/, each `$$NAME` replaced by a free port, and runs all the integration
+# tests there. A test and its peer in that script have one name, but for the test
+# with two peers.
+#
+# `length` ends each run, and decides something only where a test says so.
+
+feed received() -> result<str?, error>
+
+# Built in functions: a source that yields a literal with a list of texts in it
+# stops GCC 15.2 (hgl-compiler#2645).
+const fn greeting() -> TcpOutput => TcpOutput(lines: ["hello"], shutdown: false)
+const fn farewell() -> TcpOutput => TcpOutput(lines: ["hello"], shutdown: true)
+const fn tick() -> TcpOutput => TcpOutput(lines: ["tick"], shutdown: false)
+
+/** 8,194 lines, about 8 MB, which is more than the system holds: "first", 8,192 of 1,024 bytes, "last". */
+const fn backlog() -> TcpOutput {
+    var line = "x"
+    for step in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] { line = line + line }
+    var middle = line + ","
+    for step in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] { middle = middle + middle }
+    return TcpOutput(lines: split("first," + middle + "last", ","), shutdown: true)
+}
+
+fn ticks() -> atomic<TcpOutput> {
+    while { yield 100ms: tick() }
+}
+
+adaptor greeter serves received { received = tcp_lines(greeting()) }
+adaptor leaver serves received { received = tcp_lines(farewell()) }
+adaptor hoarder serves received { received = tcp_lines(backlog()) }
+adaptor ticker serves received { received = tcp_lines(ticks()) }
+
+/** One word for each publication, so that a trace is easy to compare. */
+fn word(line: result<str?, error>) -> str {
+    when {
+        if is_err(line) {
+            let code = line.error.code
+            return if code == null { "no code" } else { code }
+        }
+        let text = line.value
+        return if text == null { "END" } else { "[" + text + "]" }
+    }
+}
+
+const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
+
+fn first() -> str => word(received())
+
+const fn spaced(text: str) -> str => text + " "
+const fn beside(one: str, other: str) -> str => one + "| " + other
+
+/** Every word so far of the connection at "open", and of the one at "ended". */
+fn both() -> str => beside(
+    cumulative_sum(spaced(word(received{path: "open"}()))),
+    cumulative_sum(spaced(word(received{path: "ended"}())))
+)
+
+const fn last(texts: list<str>) -> str {
+    var found = ""
+    for text in texts { found = text }
+    return found
+}
+
+/**
+The run ends while the connection is open. The peer sees the client close it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-1, STDSOCKET-11
+*/
+integration_test the_run_ends_while_connected {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $the_run_ends_while_connected}
+    assert words(run{length: 5s} first()) == ["[one]"]
+}
+
+/**
+The run ends while the connect is pending, and does not wait for it: the peer
+sees the client give up long before `connect_timeout`.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11
+*/
+integration_test the_run_ends_while_connecting {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $the_run_ends_while_connecting, connect_timeout: 120s}
+    assert words(run{length: 3s} first()) == []
+}
+
+/**
+A line and the shutdown, sent while the connect is pending, wait for the
+connection.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-5, STDSOCKET-10
+*/
+integration_test a_shutdown_while_connecting {
+    bind leaver
+    bind tcp_client{host: "127.0.0.1", port: $a_shutdown_while_connecting}
+    assert words(run{length: 15s} first()) == ["[answer]", "END"]
+}
+
+/**
+A shutdown behind more lines than the system holds: every line is written
+before this side ends.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-5, STDSOCKET-10
+*/
+integration_test a_shutdown_behind_a_backlog {
+    bind hoarder
+    bind tcp_client{host: "127.0.0.1", port: $a_shutdown_behind_a_backlog}
+    assert words(run{length: 15s} first()) == ["[all]", "END"]
+}
+
+/**
+A line in several parts, a line end and a character divided among them, and
+two lines in one part.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-1
+*/
+integration_test lines_and_parts_differ {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $lines_and_parts_differ}
+    assert words(run{length: 5s} first()) == ["[ab]", "[twö]", "[one]", "[two]", "END"]
+}
+
+/**
+A line longer than `max_line_length` is a failure, after the line before it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12
+*/
+integration_test a_line_is_too_long {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $a_line_is_too_long, max_line_length: 4}
+    assert words(run{length: 5s} first()) == ["[abcd]", "std.socket.line_length"]
+}
+
+/**
+A peer that closes is one `null` and no failure.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9
+*/
+integration_test the_peer_closes {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $the_peer_closes}
+    assert words(run{length: 5s} first()) == ["[one]", "END"]
+}
+
+/**
+A peer that resets the connection is a failure and no `null`.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12
+*/
+integration_test the_peer_resets {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $the_peer_resets}
+    assert words(run{length: 5s} first()) == ["[one]", "std.socket.read"]
+}
+
+/**
+After the end of the input was given, a write that fails is still a failure.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9, STDSOCKET-12
+*/
+integration_test a_write_fails_after_the_end {
+    bind ticker
+    bind tcp_client{host: "127.0.0.1", port: $a_write_fails_after_the_end}
+    assert words(run{length: 10s} first()) == ["END", "std.socket.write"]
+}
+
+/**
+A port that refuses is one failure.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-7, STDSOCKET-12
+*/
+integration_test nobody_listens {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $nobody_listens}
+    assert words(run{length: 5s} first()) == ["std.socket.connect"]
+}
+
+/**
+A peer that never answers is one failure, within `connect_timeout`: the run
+ends soon after it, and long before the system itself gives up.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-7, STDSOCKET-12
+*/
+integration_test nobody_answers {
+    bind greeter
+    bind tcp_client{host: "127.0.0.1", port: $nobody_answers, connect_timeout: 1s}
+    assert words(run{length: 5s} first()) == ["std.socket.connect"]
+}
+
+/**
+A peer whose system no longer answers is one failure, ten times `keep_alive`
+after its last sign of life: of the reading, or of the writing where the peer
+had ended its side. Each takes 10 s, so one run has both connections. `length`
+is the limit: a client that does not ask gives no failure within it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12, STDSOCKET-16
+*/
+integration_test the_other_host_vanishes {
+    bind greeter at "open"
+    bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes, keep_alive: 1s} at "open"
+    bind greeter at "ended"
+    bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes_after_its_end, keep_alive: 1s} at "ended"
+    assert last(words(run{length: 20s} both())) == "[one] [two] std.socket.read | [one] END std.socket.write "
+}

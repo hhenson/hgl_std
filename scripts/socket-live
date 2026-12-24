@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""All integration tests, with the peers of std.socket's: the step `tests-live` of
+tests.toml. Run from the top of the tree that std-pack.tar is unpacked in, which has
+tests/ and scripts/ too.
+
+Each test of tests/data/socket_peer_live.hgl.in has a peer here of the same name, and
+`the_other_host_vanishes` has the two `the_peer_vanishes...`. Each peer is on a
+free port of the loopback address that is bound before anything is built. The ports are
+written into a copy of the project, because the options of a `bind` are fixed in the
+source, and scripts/test-live runs there once. The HGL test checks what the program is
+given; the peer checks what the client does to the connection. Each says so itself.
+
+Nothing sleeps for a time that a check depends on. A peer waits for what it expects, up
+to LIMIT, and asks /proc/net/tcp (Linux) what the client's system has done.
+"""
+
+import os
+import select
+import shutil
+import signal
+import socket
+import string
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+LIMIT = 45  # seconds for one step of a peer. Longer than any run, below 120s of connect_timeout
+WHOLE = 35 * 60  # for the build and every test: below the step's own time
+AFTER_PEERS = 10 * 60  # for what is left once every peer is done
+
+ESTABLISHED, SYN_SENT, CLOSE_WAIT = 0x01, 0x02, 0x08
+TCP_MD5SIG = 14  # of <linux/tcp.h>; Python has no name for it
+
+TEMPLATE = "socket_peer_live.hgl.in"
+BACKLOG = b"first\n" + (b"x" * 1024 + b"\n") * 8192 + b"last\n"
+
+
+class Fault(Exception):
+    """What a peer saw that it should not have, and on which side."""
+
+
+class NoClient(Exception):
+    """The tests ended before a client came."""
+
+
+def sockets(port):
+    """(state, unacknowledged, unread, own port, other port) of each socket of `port`."""
+    found = []
+    for row in Path("/proc/net/tcp").read_text(encoding="ascii").splitlines()[1:]:
+        _, here, there, state, queues, *_ = row.split()
+        here, there = (int(end.split(":")[1], 16) for end in (here, there))
+        if port in (here, there):
+            unacknowledged, unread = (int(size, 16) for size in queues.split(":"))
+            found.append((int(state, 16), unacknowledged, unread, here, there))
+    return found
+
+
+def wait_until(what, condition):
+    until = time.monotonic() + LIMIT
+    while not condition():
+        if time.monotonic() > until:
+            raise Fault(f"the client did not do this in {LIMIT}s: {what}")
+        time.sleep(0.01)  # between two looks
+
+
+class Connection:
+    """The peer's end of one connection."""
+
+    def __init__(self, accepted, port):
+        self.socket = accepted
+        self.socket.settimeout(LIMIT)
+        self.port = port
+        self.client_port = accepted.getpeername()[1]
+
+    def send(self, data):
+        try:
+            self.socket.sendall(data)
+        except OSError as error:
+            raise Fault(f"the client broke the connection before it was sent {data!r}: {error}") from error
+
+    def receive(self, size, wanted):
+        try:
+            return self.socket.recv(size)
+        except TimeoutError:
+            raise Fault(f"the client sent nothing for {LIMIT}s; the peer waited for {wanted}") from None
+        except OSError as error:
+            raise Fault(f"the client broke the connection; the peer waited for {wanted}: {error}") from error
+
+    def expect(self, data):
+        received = b""
+        while len(received) < len(data):
+            part = self.receive(len(data) - len(received), repr(data))
+            if not part:
+                raise Fault(f"the client ended after {received!r}; the peer waited for {data!r}")
+            received += part
+        if received != data:
+            raise Fault(f"the client sent {received!r}, not {data!r}")
+
+    def expect_end(self):
+        """The client closes, or ends its side, and sends nothing before that."""
+        part = self.receive(4096, "the client's end")
+        if part:
+            raise Fault(f"the client sent {part!r}, not its end")
+
+    def end(self):
+        try:
+            self.socket.shutdown(socket.SHUT_WR)
+        except OSError as error:
+            raise Fault(f"the client broke the connection before the peer ended: {error}") from error
+
+    def client(self):
+        """The client's own socket: (state, unacknowledged, unread), or None."""
+        for state, unacknowledged, unread, here, _ in sockets(self.port):
+            if here == self.client_port:
+                return state, unacknowledged, unread
+        return None
+
+    def wait_until_read(self):
+        """The client has read all that was sent. Two looks: what is acknowledged is in
+        its queue, and only then does an empty queue say that it was read."""
+
+        def acknowledged():
+            return all(
+                sent == 0 for _, sent, _, here, there in sockets(self.port)
+                if (here, there) == (self.port, self.client_port)
+            )
+
+        def read():
+            seen = self.client()
+            return seen is None or seen[2] == 0
+
+        wait_until("acknowledge what the peer sent", acknowledged)
+        wait_until("read what the peer sent", read)
+
+    def vanish(self):
+        """From here the peer's system answers nothing, as where its host is gone.
+
+        It now expects signed segments from the client's address, and drops the client's
+        without an answer (TCP_MD5SIG, Linux). That needs no special rights."""
+        # Text on its way would hold back the client's questions (STDSOCKET-16).
+        wait_until("have all that it sent acknowledged", lambda: (self.client() or (0, 0, 0))[1] == 0)
+        host, port = self.socket.getpeername()
+        address = struct.pack("=H", socket.AF_INET) + struct.pack("!H", port) + socket.inet_aton(host)
+        key = b"key"
+        signed = address.ljust(128, b"\0") + struct.pack("=BBHI", 0, 0, len(key), 0) + key.ljust(80, b"\0")
+        try:
+            self.socket.setsockopt(socket.IPPROTO_TCP, TCP_MD5SIG, signed)
+        except OSError as error:
+            raise Fault(f"this system refuses TCP_MD5SIG, so the peer cannot vanish: {error}") from error
+
+    def wait_until_given_up(self):
+        """The client's socket is gone. One that the end of the run closes is not: its
+        end stays without an answer, and its system goes on sending that."""
+        wait_until("give up the connection to a host that is gone", lambda: self.client() is None)
+
+    def reset(self):
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.socket.close()
+
+
+class Peer:
+    """One port, and the thread that plays the other side on it."""
+
+    def __init__(self, script, full):
+        self.name = script.__name__
+        self.script = script
+        self.result = "no client came"
+        self.over = threading.Event()  # the tests have ended
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.filler = None
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        if full is None:  # it never listens: a connection is refused
+            return
+        self.listener.listen(0 if full else 8)
+        if full:
+            # Linux gives no answer while the queue of a port is full.
+            self.filler = socket.create_connection(("127.0.0.1", self.port))
+            select.select([self.listener], [], [])
+
+    def run(self):
+        try:
+            self.script(self)
+            self.result = None
+        except NoClient:
+            pass
+        except Fault as fault:
+            self.result = str(fault)
+        except Exception as error:  # the script's own fault, and no client's
+            self.result = f"the peer itself failed: {error!r}"
+
+    def accept(self):
+        while True:
+            ready, _, _ = select.select([self.listener], [], [], 1)
+            if ready:
+                return Connection(self.listener.accept()[0], self.port)
+            if self.over.is_set():
+                raise NoClient
+
+    def connecting(self):
+        return any(state == SYN_SENT and there == self.port for state, _, _, _, there in sockets(self.port))
+
+    def wait_until_connecting(self):
+        while not self.connecting():
+            if self.over.wait(0.01):
+                raise NoClient
+
+    def make_room(self):
+        """Takes the connection that fills the queue. The system asks again by itself."""
+        self.listener.accept()[0].close()
+        self.filler.close()
+
+
+# ---- The scripts, each named as its test ----
+
+
+def the_run_ends_while_connected(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\n")
+    client.expect_end()
+
+
+def the_run_ends_while_connecting(peer):
+    peer.wait_until_connecting()
+    wait_until("give up its connect when the run ended", lambda: not peer.connecting())
+    peer.make_room()
+    if select.select([peer.listener], [], [], 0)[0]:
+        raise Fault("the client connected, though nothing answered it")
+
+
+def a_shutdown_while_connecting(peer):
+    peer.wait_until_connecting()
+    peer.make_room()
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.expect_end()
+    client.send(b"answer\n")
+    client.end()
+
+
+def a_shutdown_behind_a_backlog(peer):
+    client = peer.accept()
+
+    def blocked():
+        seen = client.client()
+        if seen is None or seen[0] != ESTABLISHED:
+            raise Fault("the client ended its side before the peer read its lines")
+        return seen[1] > 100_000
+
+    # The peer has read nothing, so much is under way, and the most of it waits in the
+    # client's queue: the two systems hold about half of the backlog at most.
+    wait_until("send its lines until the peer's system takes no more", blocked)
+    received = bytearray()
+    while part := client.receive(1 << 20, f"{len(BACKLOG) - len(received)} more bytes and the end"):
+        received += part
+    if received != BACKLOG:
+        at = next(
+            (at for at, (one, other) in enumerate(zip(received, BACKLOG)) if one != other),
+            min(len(received), len(BACKLOG)),
+        )
+        raise Fault(
+            f"the client ended after {len(received)} bytes, not {len(BACKLOG)}; they differ from byte {at}"
+        )
+    client.send(b"all\n")
+    client.end()
+
+
+def lines_and_parts_differ(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    for part in (b"a", b"b\r", b"\ntw\xc3", b"\xb6\n", b"one\ntwo\n"):
+        client.send(part)
+        client.wait_until_read()
+    client.end()
+    client.expect_end()
+
+
+def a_line_is_too_long(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"abcd\nabcde")
+    client.expect_end()
+
+
+def the_peer_closes(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\n")
+    client.end()
+    client.expect_end()
+
+
+def the_peer_resets(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\n")
+    client.wait_until_read()
+    client.reset()
+
+
+def a_write_fails_after_the_end(peer):
+    client = peer.accept()
+    client.expect(b"tick\n")
+    client.end()
+
+    def end_read():
+        seen = client.client()
+        if seen is None:
+            raise Fault("the client closed the connection when the peer ended")
+        return seen[0] == CLOSE_WAIT and seen[2] == 0
+
+    wait_until("read the peer's end", end_read)
+    # Its side is still open: it goes on sending. At most a few ticks were under way.
+    client.expect(b"tick\n" * 5)
+    client.reset()
+
+
+def the_peer_vanishes(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\ntwo\n")
+    client.wait_until_read()
+    client.vanish()
+    client.wait_until_given_up()
+
+
+def the_peer_vanishes_after_its_end(peer):
+    client = peer.accept()
+    client.expect(b"hello\n")
+    client.send(b"one\n")
+    client.end()
+
+    def end_read():
+        seen = client.client()
+        if seen is None:
+            raise Fault("the client closed the connection when the peer ended")
+        return seen[0] == CLOSE_WAIT and seen[2] == 0
+
+    wait_until("read the peer's end", end_read)
+    client.vanish()
+    client.wait_until_given_up()
+
+
+def nobody_answers(peer):
+    peer.wait_until_connecting()
+    wait_until("give up its connect within connect_timeout", lambda: not peer.connecting())
+
+
+def nobody_listens(peer):
+    """The port is held and never listens. Its test alone checks this one."""
+
+
+def start_peers():
+    peers = [
+        Peer(script, full=False)
+        for script in (
+            the_run_ends_while_connected,
+            a_shutdown_behind_a_backlog,
+            lines_and_parts_differ,
+            a_line_is_too_long,
+            the_peer_closes,
+            the_peer_resets,
+            a_write_fails_after_the_end,
+            the_peer_vanishes,
+            the_peer_vanishes_after_its_end,
+        )
+    ]
+    peers += [
+        Peer(script, full=True)
+        for script in (the_run_ends_while_connecting, a_shutdown_while_connecting, nobody_answers)
+    ]
+    peers.append(Peer(nobody_listens, full=None))
+    for peer in peers:
+        if peer.script is a_shutdown_behind_a_backlog:
+            # Fixed, or the system would let it grow to hold the whole backlog.
+            peer.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 200_000)
+        peer.thread.start()
+    return peers
+
+
+def wait_for(tests, peers):
+    """The status of the tests, or None where they did not end in time."""
+    until = time.monotonic() + WHOLE
+    peers_done = False
+    while True:
+        try:
+            return tests.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        if not peers_done and not any(peer.thread.is_alive() for peer in peers):
+            peers_done = True
+            until = min(until, time.monotonic() + AFTER_PEERS)
+        if time.monotonic() > until:
+            return None
+
+
+def main():
+    top = Path.cwd()
+    with tempfile.TemporaryDirectory(prefix="socket-live-", dir=top) as directory:
+        project = Path(directory)
+        for tree in ("hgl", "native", "tests"):
+            shutil.copytree(top / tree, project / tree)
+        shutil.copy(top / "hgl.toml", project)
+        (project / "toolchain").symlink_to(top / "toolchain")
+
+        peers = start_peers()
+        template = string.Template((top / "tests" / "data" / TEMPLATE).read_text(encoding="utf-8"))
+        module = template.substitute({peer.name: peer.port for peer in peers})
+        (project / "tests" / "socket_peer_live.hgl").write_text(module, encoding="utf-8")
+
+        # A session of its own, so that a run that hangs is ended with all it started.
+        tests = subprocess.Popen(
+            [str(top / "scripts" / "test-live")],
+            cwd=project,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            status = wait_for(tests, peers)
+        finally:
+            if tests.poll() is None:
+                os.killpg(tests.pid, signal.SIGKILL)
+                tests.wait()
+        for peer in peers:
+            peer.over.set()
+        for peer in peers:
+            peer.thread.join(LIMIT + 5)
+
+    # The step's parser, hgl-test, takes an error from a line that starts with `error: `.
+    failed = False
+    for peer in peers:
+        if peer.script is nobody_listens:
+            continue
+        if peer.result is None:
+            print(f"socket-live: {peer.name}: the peer saw what it expects")
+        else:
+            failed = True
+            print(f"error: socket-live: {peer.name}: {peer.result}")
+    if status is None:
+        failed = True
+        print("error: socket-live: the build or a test did not end in time, and was stopped")
+    elif status != 0:
+        failed = True
+        print(f"error: socket-live: the tests ended with {status}: what a program was given is above")
+    sys.stdout.flush()
+    sys.exit(1 if failed else 0)
+
+
+main()

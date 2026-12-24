@@ -1,0 +1,135 @@
+module std_tests.file_live
+
+use std.file::{file_lines, file_reader, file_service}
+
+# The real reader, in real time: `hgl test --target hgraph --integration-only`.
+# `length` ends each run and decides nothing: a run cannot end itself yet
+# (hgl_core#400). A file that changes while it is followed is in
+# tests/native/hgraph/std/file_reader_test.cpp: HGL cannot append to a file.
+
+/** One word for each publication, so that a trace is easy to compare. */
+fn word(line: result<str?, error>) -> str {
+    when {
+        if is_err(line) {
+            let code = line.error.code
+            return if code == null { "no code" } else { code }
+        }
+        let text = line.value
+        return if text == null { "END" } else { "[" + text + "]" }
+    }
+}
+
+const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
+
+fn first() -> str => word(file_lines())
+fn second() -> str => word(file_lines{path: "second"}())
+
+/**
+Each line in order, a CR before its LF removed, the text after the last LF as
+a last line, and then the end.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-1, STDFILE-2, STDFILE-3
+*/
+integration_test a_file_is_read_to_its_end {
+    bind file_service
+    bind file_reader{file_name: "tests/data/lines.txt"}
+    assert words(run{length: 5s} first()) == ["[a]", "[a]", "[]", "[b]", "END"]
+}
+
+/**
+An empty file has no line, and its end is given.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-3
+*/
+integration_test an_empty_file_is_its_end_alone {
+    bind file_service
+    bind file_reader{file_name: "tests/data/empty.txt"}
+    assert words(run{length: 5s} first()) == ["END"]
+}
+
+/**
+Without `follow`, a name that no file has is a failure.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-7, STDFILE-8
+*/
+integration_test a_missing_file_is_one_failure {
+    bind file_service
+    bind file_reader{file_name: "tests/data/absent.txt"}
+    assert words(run{length: 5s} first()) == ["std.file.open"]
+}
+
+/**
+A line that is not UTF-8 is a failure after the lines before it, and no line
+after it is given.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-8
+*/
+integration_test a_bad_line_ends_the_feed {
+    bind file_service
+    bind file_reader{file_name: "tests/data/not_utf8.txt"}
+    assert words(run{length: 5s} first()) == ["[ok]", "std.file.encoding"]
+}
+
+/**
+A line longer than `max_line_length` is a failure.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-8
+*/
+integration_test a_long_line_ends_the_feed {
+    bind file_service
+    bind file_reader{file_name: "tests/data/lines.txt", max_line_length: 0}
+    assert words(run{length: 5s} first()) == ["std.file.line_length"]
+}
+
+/**
+Following, the text after the last LF waits for its LF, and no end is given.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-4
+*/
+integration_test following_gives_no_end_and_keeps_the_unfinished_line {
+    bind file_service
+    bind file_reader{file_name: "tests/data/lines.txt", follow: true}
+    assert words(run{length: 5s} first()) == ["[a]", "[a]", "[]"]
+}
+
+/**
+A second file is read by its path, and with room for one waiting line the
+reader waits and drops none.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-10, STDFILE-11
+*/
+integration_test a_second_file_has_a_path_and_a_full_queue_loses_nothing {
+    bind file_service
+    bind file_reader{file_name: "tests/data/empty.txt"}
+    bind file_service at "second"
+    bind{max_pending: 1} file_reader{file_name: "tests/data/lines.txt"} at "second"
+    assert words(run{length: 5s} second()) == ["[a]", "[a]", "[]", "[b]", "END"]
+}

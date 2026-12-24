@@ -31,6 +31,10 @@ out:
 hgl test --target hgraph --integration-only
 ```
 
+The tests of `std.socket` that need another side are in
+`tests/data/socket_peer_live.hgl.in`. The release step `tests-live` runs them
+with all the others, through `scripts/socket-live`, which plays that side.
+
 `std.testing` is for a program's own tests: `tick_values`, `tick_times` and
 `tick_offsets` read a trace.
 
@@ -42,9 +46,17 @@ built on, and its minimum (STD-24, FND-12).
 `std.math` has `clip`, which keeps a value between two limits.
 
 `std.text` has `split`, `slice`, `find`, `contains`, `starts_with`, `trim` and
-`lower`. It has the library's natives. Their C++, under `native/`, is built
+`lower`, over natives of its own.
+
+[`std.file`](spec/file.md) gives the lines of a file, read once or followed,
+through a native adaptor.
+
+[`std.socket`](spec/socket.md) has a TCP client that receives and sends lines,
+as a channel and a native adaptor for a program's own adaptor.
+
+The C++ of `std.text`, `std.file` and `std.socket`, under `native/`, is built
 with every program that has the library in its build, whether or not the
-program calls one.
+program calls it.
 
 Track [open decisions](https://github.com/hhenson/hgl_std/issues/1) separately
 from the specifications.

@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""One run of std.socket's `tcp_client` against a real peer: the step `socket-peer` of
+tests.toml. Run from the top of the tree that std-pack.tar is unpacked in.
+
+The peer is this script, on a free port of the loopback address. It writes a program that
+binds the client to that port, runs it with `hgl run`, and checks both sides. The port is
+in the source, because what starts an application cannot replace an option of a `bind`
+(SVC-11).
+"""
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+# The program's own source and the library's are one project: a library that a project
+# names needs a lock.
+MANIFEST = 'source = ["hgl", "app"]\n'
+
+MODULE = """\
+module socket_peer
+
+use std.socket::{TcpOutput, tcp_lines}
+
+export feed received() -> result<str?, error>
+
+const fn greeting() -> TcpOutput => TcpOutput(lines: ["hello", "", "gr\u00fcezi"], shutdown: true)
+
+export adaptor connection serves received { received = tcp_lines(greeting()) }
+
+fn word(line: result<str?, error>) -> str {
+    when {
+        if is_err(line) {
+            let code = line.error.code
+            return if code == null { "no code" } else { code }
+        }
+        let text = line.value
+        return if text == null { "END" } else { "[" + text + "]" }
+    }
+}
+
+export fn words() -> str => word(received())
+"""
+
+# `length` ends the run and decides nothing: a run cannot end itself yet.
+APPLICATION = """\
+application socket_peer.live
+
+use socket_peer as peer
+use std.socket::{{tcp_client}}
+
+inject run_config{{length: 10s}}
+
+bind peer::connection
+bind tcp_client{{host: "127.0.0.1", port: {port}}}
+
+run peer::words()
+"""
+
+SENT = "hello\n\ngr\u00fcezi\n".encode()
+ANSWER = "one\r\n\ntw\u00f6".encode()
+PUBLISHED = ["[one]", "[]", "[tw\u00f6]", "END"]
+
+
+def fail(what):
+    print(f"socket-peer: error: {what}", flush=True)
+    sys.exit(1)
+
+
+def serve(listener, program):
+    """Reads to the client's end, and answers. None where the program ends first."""
+    listener.settimeout(1)
+    while True:
+        try:
+            connection, _ = listener.accept()
+            break
+        except TimeoutError:
+            if program.poll() is not None:
+                return None
+    with connection:
+        connection.settimeout(60)
+        received = b""
+        try:
+            while part := connection.recv(65536):
+                received += part
+            connection.sendall(ANSWER)
+        except OSError as error:
+            print(f"socket-peer: the connection failed: {error}", flush=True)
+        return received
+
+
+def main():
+    top = Path.cwd()
+    environment = dict(os.environ)
+    environment["HGL_HGRAPH_SDK"] = str(top / "toolchain" / "sdk")
+    environment["PATH"] = f"{environment['HGL_SDK_HGRAPH_DEPS']}/bin:{environment['PATH']}"
+
+    with (
+        tempfile.TemporaryDirectory(prefix="socket-peer-", dir=top) as directory,
+        socket.create_server(("127.0.0.1", 0)) as listener,
+        tempfile.TemporaryFile() as output,
+    ):
+        project = Path(directory)
+        for tree in ("hgl", "native"):
+            shutil.copytree(top / tree, project / tree)
+        (project / "app").mkdir()
+        (project / "hgl.toml").write_text(MANIFEST, encoding="utf-8")
+        (project / "app" / "peer.hgl").write_text(MODULE, encoding="utf-8")
+        port = listener.getsockname()[1]
+        application = APPLICATION.format(port=port)
+        (project / "app" / "live.hgl").write_text(application, encoding="utf-8")
+
+        # A file, and no pipe: nobody reads the output while the peer waits.
+        program = subprocess.Popen(
+            [str(top / "toolchain" / "bin" / "hgl"), "run", "--target", "hgraph"],
+            cwd=project,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+        )
+        try:
+            received = serve(listener, program)
+            status = program.wait()
+        finally:
+            if program.poll() is None:
+                program.kill()
+                program.wait()
+        output.seek(0)
+        text = output.read().decode("utf-8", "replace")
+
+    print(text, end="", flush=True)
+    if status != 0:
+        fail(f"hgl run ended with {status}")
+    if received != SENT:
+        fail(f"the peer received {received!r}, not {SENT!r}")
+    # A line for each publication, `INSTANT  VALUE`, and one that counts them.
+    published = [
+        line.split("  ", 1)[1].strip().strip('"')
+        for line in text.splitlines()
+        if "Z  " in line
+    ]
+    if published != PUBLISHED:
+        fail(f"the program published {published!r}, not {PUBLISHED!r}")
+    print("socket-peer: all checks passed", flush=True)
+
+
+main()
