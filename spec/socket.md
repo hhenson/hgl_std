@@ -54,7 +54,7 @@ writes that loop in one adaptor (TIME-2).
 export native adaptor tcp_client{
     host: str, port: i64, connect_timeout: duration = 30s,
     keep_alive: duration? = 15s,
-    max_receive_size: i64 = 8_192, max_unsent: i64 = 8_388_608,
+    max_unsent: i64 = 8_388_608,
 } serves tcp_connection
 ```
 
@@ -64,8 +64,8 @@ connection, and HGL over core cannot write one.
 ## Rules
 
 **Receiving**
-- **STDSOCKET-1.** `tcp_received` gives the bytes the other side sends, in the order they arrive, as `ok(data)`. Each piece comes in a cycle of its own and has from 1 to `max_receive_size` bytes, 8,192 by default. A setting below 1 counts as 1. Where a piece ends says nothing about the other side's writes: a message can come in several pieces, one piece can hold several messages, and a piece can end inside a UTF-8 character.
-- **STDSOCKET-2.** With `max_pending` pieces waiting, the client stops reading, and TCP slows the other side. No byte is dropped. So about `max_pending` times `max_receive_size` bytes can wait in the program, 78 MiB by default. `bind{max_pending: 100} tcp_client{…}` lowers that.
+- **STDSOCKET-1.** `tcp_received` gives the bytes the other side sends, in the order they arrive, as `ok(data)`. Each piece comes in a cycle of its own and has at least one byte. How long it can be is the client's affair, and no program may rely on it. Where a piece ends says nothing about the other side's writes: a message can come in several pieces, one piece can hold several messages, and a piece can end inside a UTF-8 character.
+- **STDSOCKET-2.** With `max_pending` pieces waiting, the client stops reading, and TCP slows the other side. No byte is dropped. The client reads at most 8,192 bytes at once, so about 78 MiB can wait in the program by default (10,000 pieces, CSVC-10). `bind{max_pending: 100} tcp_client{…}` lowers that.
 
 **Sending**
 - **STDSOCKET-3.** Each tick of `tcp_send` writes the bytes it is given and adds nothing. Equal bytes are written again. Empty bytes do nothing.
