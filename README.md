@@ -52,7 +52,7 @@ and `normal_cdf`, over natives of its own.
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.
 
-[`std.socket`](spec/socket.md) has a TCP client that receives and sends lines:
+[`std.socket`](spec/socket.md) has a TCP client that receives and sends bytes:
 the services `tcp_received`, `tcp_send` and `tcp_shutdown`, over a channel and
 a native adaptor.
 

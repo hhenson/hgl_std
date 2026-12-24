@@ -1,5 +1,8 @@
-// Tests of hgl_std::TcpClient (hgl_std#68): its ten scripted checks and the rules
-// STDSOCKET-1 to STDSOCKET-13 of its page spec/socket.md.
+// Tests of hgl_std::TcpClient (hgl_std#68, hgl_std#90): its ten scripted checks and the
+// rules STDSOCKET-1 to STDSOCKET-13 of its page spec/socket.md.
+//
+// TCP may cut or join what is sent anywhere, so a test joins what arrives before it
+// compares. Where it needs two pieces, it sends the second once the first was given.
 //
 // The other side is the test itself, on a port of the loopback address that the system
 // picks. Nothing here sleeps, and no check depends on how long a thing takes: the client
@@ -108,16 +111,25 @@ private:
 using Given = std::vector<std::string>;
 
 // Everything the client gives, in order, as text: `ok a`, `end`, `err CODE`, and a status
-// in brackets.
+// in brackets. Bytes that follow bytes join them in one `ok`, wherever the pieces end.
 class Trace : public TcpClientOutput {
 public:
-    void line(std::string&& text) override {
-        add("ok " + text);
-        if (on_line) on_line(text);
+    void received(std::string&& bytes) override {
+        {
+            const std::lock_guard lock(mutex_);
+            if (!in_bytes_) given_.push_back("ok ");
+            in_bytes_ = true;
+            given_.back() += bytes;
+            size_ += bytes.size();
+            pieces_.push_back(bytes);
+            changed_.notify_all();
+        }
+        if (on_received) on_received(bytes);
     }
     void end() override { add("end"); }
     void failed(const TcpFailure& failure) override {
         const std::lock_guard lock(mutex_);
+        in_bytes_ = false;
         given_.push_back("err " + failure.code);
         message_ = failure.message;
         failed_ = true;
@@ -133,6 +145,10 @@ public:
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [&] { return given_.size() >= count; });
     }
+    void wait_for_bytes(std::size_t size) {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return size_ >= size; });
+    }
     void wait_for_the_failure() {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [this] { return failed_; });
@@ -140,6 +156,11 @@ public:
     Given given() {
         const std::lock_guard lock(mutex_);
         return given_;
+    }
+    // The bytes as they were given, piece by piece.
+    std::vector<std::string> pieces() {
+        const std::lock_guard lock(mutex_);
+        return pieces_;
     }
     std::string message() {
         const std::lock_guard lock(mutex_);
@@ -150,11 +171,12 @@ public:
         return failed_;
     }
 
-    std::function<void(const std::string&)> on_line;  // set before the client starts
+    std::function<void(const std::string&)> on_received;  // set before the client starts
 
 private:
     void add(std::string what) {
         const std::lock_guard lock(mutex_);
+        in_bytes_ = false;
         given_.push_back(std::move(what));
         changed_.notify_all();
     }
@@ -162,6 +184,9 @@ private:
     std::mutex mutex_;
     std::condition_variable changed_;
     Given given_;
+    std::vector<std::string> pieces_;
+    std::size_t size_ = 0;   // of all pieces
+    bool in_bytes_ = false;  // the last of `given_` is an `ok`
     std::string message_;
     bool failed_ = false;
 };
@@ -261,6 +286,16 @@ private:
     sockaddr_in address_{};
 };
 
+// `size` bytes with every value among them. A part of them that is lost, or moved by less
+// than 65,536 bytes, shows.
+std::string some_bytes(std::size_t size) {
+    std::string bytes(size, '\0');
+    for (std::size_t at = 0; at < size; ++at) {
+        bytes[at] = static_cast<char>(static_cast<unsigned char>((at + at / 256) % 256));
+    }
+    return bytes;
+}
+
 TcpClientOptions to(const Peer& peer) {
     TcpClientOptions options;
     options.host = "127.0.0.1";
@@ -288,18 +323,17 @@ void checks_1_and_2_read_to_the_end_and_send_after_it() {
         Connection other = peer.accept();
         other.send("a\r\n\nb");
         other.end();
-        trace.wait_for(6);
-        CHECK((trace.given() ==
-               Given{"[connecting]", "[connected]", "ok a", "ok ", "ok b", "end"}));
+        trace.wait_for(4);
+        CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok a\r\n\nb", "end"}));
 
         client.send({"late"}, false);
-        CHECK(other.read(5) == "late\n");
+        CHECK(other.read(4) == "late");
         // Both sides have ended.
         client.send({}, true);
         CHECK(other.read_to_end().empty());
-        trace.wait_for(7);
+        trace.wait_for(5);
     }
-    CHECK(trace.given().size() == 7);
+    CHECK(trace.given().size() == 5);
     CHECK(trace.given().back() == "[not_connected]");
 }
 
@@ -313,8 +347,8 @@ void check_3_shut_down_and_read_the_answer() {
         client.send({"x"}, false);
         client.send({"y"}, true);
         Connection other = peer.accept();
-        CHECK(other.read_to_end() == "x\ny\n");
-        other.send("answer\n");
+        CHECK(other.read_to_end() == "xy");
+        other.send("answer");
         other.end();
         trace.wait_for(5);
         // The shutdown said again is nothing new.
@@ -324,35 +358,55 @@ void check_3_shut_down_and_read_the_answer() {
            Given{"[connecting]", "[connected]", "ok answer", "end", "[not_connected]"}));
 }
 
-void check_4_answer_each_line() {
+void check_4_answer_each_piece() {
     Peer peer;
     peer.listen();
     Trace trace;
     TcpClient* running = nullptr;
-    trace.on_line = [&](const std::string& text) { running->send({"re " + text}, false); };
+    trace.on_received = [&](const std::string& bytes) { running->send({bytes}, false); };
     std::string sent;
-    std::string answers;
-    Given wanted{"[connecting]", "[connected]"};
-    for (int at = 0; at < 1'000; ++at) {
-        sent += std::to_string(at) + "\n";
-        answers += "re " + std::to_string(at) + "\n";
-        wanted.push_back("ok " + std::to_string(at));
-    }
-    wanted.push_back("end");
+    for (int at = 0; at < 1'000; ++at) sent += std::to_string(at) + "\n";
     {
         TcpClient client(to(peer), trace);
         running = &client;
         client.start();
         Connection other = peer.accept();
         other.send(sent);
-        CHECK(other.read(answers.size()) == answers);
+        CHECK(other.read(sent.size()) == sent);
         other.end();
-        trace.wait_for(wanted.size());
+        trace.wait_for(4);
     }
-    CHECK(trace.given() == wanted);
+    CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok " + sent, "end"}));
 }
 
-void check_5_a_line_before_the_connection() {
+// Every byte value goes both ways unchanged. More waits than one read takes, and no piece
+// is longer than that (STDSOCKET-2).
+void every_byte_both_ways_in_pieces_of_a_limit() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    Signal sent;
+    options.on_event = [&](TcpEvent event) {
+        if (event == TcpEvent::connected) sent.wait();
+    };
+    const std::string bytes = some_bytes(30'000);
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        Connection other = peer.accept();
+        other.send(bytes);
+        other.end();
+        sent.say();
+        trace.wait_for(4);
+        client.send({bytes}, true);
+        CHECK(other.read_to_end() == bytes);
+    }
+    CHECK(trace.given()[2] == "ok " + bytes);
+    for (const auto& piece : trace.pieces()) CHECK(!piece.empty() && piece.size() <= 8'192);
+}
+
+void check_5_bytes_before_the_connection() {
     Peer peer;
     peer.listen();
     TcpClientOptions options = to(peer);
@@ -363,7 +417,7 @@ void check_5_a_line_before_the_connection() {
     client.send({"early", "\xE2\x82\xAC"}, false);
     go->say();
     Connection other = peer.accept();
-    CHECK(other.read(10) == "early\n\xE2\x82\xAC\n");
+    CHECK(other.read(8) == "early\xE2\x82\xAC");
 }
 
 struct Failed {
@@ -450,51 +504,51 @@ void check_7_a_reset() {
         client.start();
         Connection other = peer.accept();
         other.send("a\nunfinished");
-        trace.wait_for(3);
+        trace.wait_for_bytes(12);
         other.reset();
         trace.wait_for(4);
         client.send({"dropped"}, true);
     }
     CHECK((trace.given() ==
-           Given{"[connecting]", "[connected]", "ok a", "err std.socket.read"}));
+           Given{"[connecting]", "[connected]", "ok a\nunfinished", "err std.socket.read"}));
 }
 
 // The writing thread may be the one that is told of the reset. The reading thread must
-// not take what it then sees for the other side's end, and gives the lines before it.
+// not take what it then sees for the other side's end, and gives the bytes before it.
 void a_reset_that_a_write_meets() {
 #ifdef __linux__
-    // Other systems drop the lines that a reset finds unread.
+    // Other systems drop the bytes that a reset finds unread.
     Peer peer;
     peer.listen();
     Trace trace;
     Signal go;
-    trace.on_line = [&](const std::string& text) {
-        if (text == "a") go.wait();
+    trace.on_received = [&](const std::string& bytes) {
+        if (bytes == "a") go.wait();
     };
     {
         TcpClient client(to(peer), trace);
         client.start();
         Connection other = peer.accept();
-        other.send("a\n");
-        trace.wait_for(3);
-        other.send("b\n");
+        other.send("a");
+        trace.wait_for_bytes(1);
+        other.send("b");
         other.reset();
         client.send({"x"}, false);
         go.say();
-        trace.wait_for(5);
+        trace.wait_for_the_failure();
     }
     const Given given = trace.given();
-    CHECK(given.size() == 5);
-    CHECK(given[3] == "ok b");
-    CHECK(given[4] == "err std.socket.read" || given[4] == "err std.socket.write");
+    CHECK(given.size() == 4);
+    CHECK(given[2] == "ok ab");
+    CHECK(given.back() == "err std.socket.read" || given.back() == "err std.socket.write");
 #endif
 }
 
 // A connection that is made and broken before the client looks was made all the same: no
-// other address is tried, and the lines that arrived are given.
+// other address is tried, and the bytes that arrived are given.
 void a_reset_before_the_client_looks() {
 #ifdef __linux__
-    // Other systems drop the lines that a reset finds unread.
+    // Other systems drop the bytes that a reset finds unread.
     Peer peer;
     peer.listen();
     TcpClientOptions options = to(peer);
@@ -507,21 +561,21 @@ void a_reset_before_the_client_looks() {
         TcpClient client(options, trace);
         client.start();
         Connection other = peer.accept();
-        other.send("a\nb\n");
+        other.send("ab");
         other.reset();
         broken.say();
         trace.wait_for_the_failure();
     }
     CHECK((trace.given() ==
-           Given{"[connecting]", "[connected]", "ok a", "ok b", "err std.socket.read"}));
+           Given{"[connecting]", "[connected]", "ok ab", "err std.socket.read"}));
 #endif
 }
 
-void check_8_too_many_lines_wait() {
+void check_8_too_many_bytes_wait() {
     Peer peer;
     peer.listen();
     TcpClientOptions options = to(peer);
-    options.max_unsent = 2;
+    options.max_unsent = 1'000'000;
     {
         Trace trace;
         {
@@ -533,25 +587,116 @@ void check_8_too_many_lines_wait() {
         }
         CHECK((trace.given() ==
                Given{"[connecting]", "[connected]", "err std.socket.unsent_limit"}));
-        CHECK(trace.message().starts_with("more than 2 lines wait"));
+        CHECK(trace.message().starts_with("more than 1000000 bytes wait"));
     }
-    // Before there is a connection too. Two lines are not too many.
+    // Before there is a connection too. As many as the limit are not too many.
+    options.max_unsent = 4;
     const auto go = hold_the_search(options);
     Trace trace;
     {
         TcpClient client(options, trace);
         client.start();
-        client.send({"1", "2"}, false);
+        client.send({"ab", "cd"}, false);
         client.send({}, false);
-        client.send({"3"}, false);
+        client.send({"e"}, false);
         trace.wait_for(2);
     }
     CHECK((trace.given() == Given{"[connecting]", "err std.socket.unsent_limit"}));
     go->say();
 }
 
-// A written line waits no longer.
-void a_written_line_makes_room() {
+// One value alone can be too large, with nothing before it in the queue.
+void a_value_larger_than_the_limit() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    options.max_unsent = 4;
+    {
+        Trace trace;
+        {
+            TcpClient client(options, trace);
+            client.start();
+            Connection other = peer.accept();
+            client.send({"abcd"}, true);
+            CHECK(other.read_to_end() == "abcd");
+        }
+        CHECK(!trace.has_failed());
+    }
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        Connection other = peer.accept();
+        trace.wait_for(2);
+        client.send({"abcde"}, false);
+        CHECK(other.read_to_end().empty());
+        trace.wait_for_the_failure();
+    }
+    CHECK((trace.given() ==
+           Given{"[connecting]", "[connected]", "err std.socket.unsent_limit"}));
+    CHECK(trace.message().starts_with("more than 4 bytes wait"));
+}
+
+// Empty bytes are nothing: not in the queue, and no failure after the shutdown.
+void empty_bytes_do_nothing() {
+    Peer peer;
+    peer.listen();
+    Trace trace;
+    {
+        TcpClient client(to(peer), trace);
+        client.start();
+        Connection other = peer.accept();
+        client.send({""}, false);
+        client.send({"", "a", "", "b", ""}, false);
+        client.send({""}, true);
+        client.send({""}, false);
+        client.send({"", ""}, true);
+        CHECK(other.read_to_end() == "ab");
+        other.end();
+        trace.wait_for(4);
+    }
+    CHECK((trace.given() == Given{"[connecting]", "[connected]", "end", "[not_connected]"}));
+}
+
+// What one call sends is written whole, with nothing of another call inside it
+// (STDSOCKET-4).
+void two_calls_are_not_mixed() {
+    constexpr std::size_t calls = 200;
+    constexpr std::size_t size = 1'000;  // of each call
+    const std::string one = std::string(size - 1, 'a') + "A";
+    const std::string two = std::string(size - 1, 'b') + "B";
+    Peer peer;
+    peer.listen();
+    Trace trace;
+    std::string received;
+    {
+        TcpClient client(to(peer), trace);
+        client.start();
+        Connection other = peer.accept();
+        const auto send = [&client](const std::string& whole) {
+            for (std::size_t call = 0; call < calls; ++call) {
+                client.send({whole.substr(0, size - 1), whole.substr(size - 1)}, false);
+            }
+        };
+        std::thread first([&] { send(one); });
+        std::thread second([&] { send(two); });
+        received = other.read(2 * calls * size);
+        first.join();
+        second.join();
+    }
+    std::size_t ones = 0;
+    std::size_t twos = 0;
+    for (std::size_t at = 0; at < received.size(); at += size) {
+        const auto call = std::string_view(received).substr(at, size);
+        ones += call == one ? 1 : 0;
+        twos += call == two ? 1 : 0;
+    }
+    CHECK(ones == calls);
+    CHECK(twos == calls);
+}
+
+// Written bytes wait no longer.
+void written_bytes_make_room() {
     Peer peer;
     peer.listen();
     TcpClientOptions options = to(peer);
@@ -571,17 +716,17 @@ void a_written_line_makes_room() {
             written.wait_for(at);
         }
         client.send({}, true);
-        CHECK(other.read_to_end().size() == 20);
+        CHECK(other.read_to_end() == std::string(10, 'x'));
     }
     CHECK(!trace.has_failed());
 }
 
-// An output with room for one line, which the test takes out one at a time. A line that
-// finds no room waits, as the connector's `send_blocking` does, until it is taken or the
+// An output with room for one piece, which the test takes out one at a time. A piece that
+// finds no room waits, as the connector's `send_blocking` does, until there is room or the
 // output is closed.
-class OneLine : public TcpClientOutput {
+class OnePiece : public TcpClientOutput {
 public:
-    void line(std::string&& text) override {
+    void received(std::string&& bytes) override {
         std::unique_lock lock(mutex_);
         if (held_) {
             waiting_ = true;
@@ -591,11 +736,11 @@ public:
         waiting_ = false;
         if (closed_) return;
         held_ = true;
-        text_ = std::move(text);
+        bytes_ = std::move(bytes);
         changed_.notify_all();
     }
-    void end() override { line("(end)"); }
-    void failed(const TcpFailure& failure) override { line("(" + failure.code + ")"); }
+    void end() override { received("(end)"); }
+    void failed(const TcpFailure& failure) override { received("(" + failure.code + ")"); }
     void status(TcpStatus) override {}
 
     std::string take() {
@@ -603,9 +748,9 @@ public:
         changed_.wait(lock, [this] { return held_; });
         held_ = false;
         changed_.notify_all();
-        return text_;
+        return bytes_;
     }
-    void wait_until_a_line_waits() {
+    void wait_until_a_piece_waits() {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [this] { return waiting_; });
     }
@@ -618,56 +763,51 @@ public:
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
-    std::string text_;
+    std::string bytes_;
     bool held_ = false;
     bool waiting_ = false;
     bool closed_ = false;
 };
 
-void check_9_a_full_output_drops_no_line_and_stops_no_write() {
+void check_9_a_full_output_drops_no_byte_and_stops_no_write() {
     Peer peer;
     peer.listen();
-    OneLine output;
+    OnePiece output;
     TcpClient client(to(peer), output);
     client.start();
     Connection other = peer.accept();
-    std::string bytes;
-    for (int at = 0; at < 1'000; ++at) bytes += std::to_string(at) + "\n";
+    const std::string bytes = some_bytes(30'000);  // of several pieces
     other.send(bytes);
     other.end();
-    output.wait_until_a_line_waits();
+    output.wait_until_a_piece_waits();
     client.send({"out"}, false);
-    CHECK(other.read(4) == "out\n");
-    for (int at = 0; at < 1'000; ++at) CHECK(output.take() == std::to_string(at));
+    CHECK(other.read(3) == "out");
+    std::string taken;
+    while (taken.size() < bytes.size()) taken += output.take();
+    CHECK(taken == bytes);
     CHECK(output.take() == "(end)");
 }
 
-void check_10_a_line_end_and_a_character_in_two_writes() {
+// Bytes are given as they come: the client waits for no more of a character.
+void check_10_a_character_in_two_pieces() {
     Peer peer;
     peer.listen();
-    TcpClientOptions options = to(peer);
-    Count read(TcpEvent::read);
-    options.on_event = [&](TcpEvent event) {
-        if (event != TcpEvent::resolving) read(event);
-    };
     Trace trace;
     {
-        TcpClient client(options, trace);
+        TcpClient client(to(peer), trace);
         client.start();
         Connection other = peer.accept();
-        int reads = 0;
-        for (const char* part : {"a", "b\r", "\n\xE2\x82", "\xAC\n"}) {
-            read.wait_for(++reads);  // all that was sent before is read
-            other.send(part);
-        }
-        trace.wait_for(4);
+        other.send("a\xE2\x82");
+        trace.wait_for_bytes(3);
+        other.send("\xAC");
+        trace.wait_for_bytes(4);
         client.stop();  // `other` closes before the client goes, which would give an end
     }
-    CHECK((trace.given() ==
-           Given{"[connecting]", "[connected]", "ok ab", "ok \xE2\x82\xAC"}));
+    CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok a\xE2\x82\xAC"}));
+    CHECK(trace.pieces().back() == "\xAC");
 }
 
-void a_line_after_the_shutdown() {
+void bytes_after_the_shutdown() {
     Peer peer;
     peer.listen();
     {
@@ -699,36 +839,6 @@ void a_line_after_the_shutdown() {
     }
     CHECK((trace.given() == Given{"[connecting]", "[connected]", "end", "[not_connected]",
                                   "err std.socket.write"}));
-}
-
-// Sends the bytes to a client with a limit of 4 bytes, and gives what it makes of them.
-Failed receive(std::string_view bytes) {
-    Peer peer;
-    peer.listen();
-    TcpClientOptions options = to(peer);
-    options.max_line_length = 4;
-    Trace trace;
-    {
-        TcpClient client(options, trace);
-        client.start();
-        Connection other = peer.accept();
-        other.send(bytes);
-        trace.wait_for_the_failure();
-    }
-    return {trace.given(), trace.message()};
-}
-
-void a_bad_line() {
-    const Failed encoding = receive("a\n\xFF\nb\n");
-    CHECK((encoding.given ==
-           Given{"[connecting]", "[connected]", "ok a", "err std.socket.encoding"}));
-    CHECK(encoding.message.starts_with("line 2 from 127.0.0.1 port "));
-
-    // The client does not wait for the line's end.
-    const Failed length = receive("abcd\r\nabcde");
-    CHECK((length.given ==
-           Given{"[connecting]", "[connected]", "ok abcd", "err std.socket.line_length"}));
-    CHECK(length.message.ends_with(" is longer than 4 bytes"));
 }
 
 void a_client_that_never_starts() {
@@ -781,7 +891,7 @@ void a_stop_while_it_connects() {
     CHECK((trace.given() == Given{"[connecting]"}));
 }
 
-void a_stop_while_it_waits_for_a_line() {
+void a_stop_while_it_waits_for_bytes() {
     Peer peer;
     peer.listen();
     Trace trace;
@@ -796,31 +906,34 @@ void a_stop_while_it_waits_for_a_line() {
     CHECK((trace.given() == Given{"[connecting]", "[connected]"}));
 }
 
-void a_stop_while_a_line_waits() {
+void a_stop_while_a_piece_waits() {
     Peer peer;
     peer.listen();
-    OneLine output;
+    OnePiece output;
+    const std::string bytes = some_bytes(30'000);  // of several pieces
     {
         TcpClient client(to(peer), output);
         client.start();
         Connection other = peer.accept();
-        other.send("a\nb\nc\n");
-        output.wait_until_a_line_waits();
+        other.send(bytes);
+        output.wait_until_a_piece_waits();
         client.stop();
         output.close();
     }
-    CHECK(output.take() == "a");
+    CHECK(bytes.starts_with(output.take()));
 }
 
-// Lines not yet written are lost, and nothing waits for them (STDSOCKET-11).
+// Bytes not yet written are lost, and nothing waits for them (STDSOCKET-11).
 void a_stop_while_it_writes() {
     Peer peer;
     peer.listen();
     constexpr std::size_t size = 64'000'000;  // more than the system holds
+    TcpClientOptions options = to(peer);
+    options.max_unsent = size;
     Trace trace;
     std::size_t received = 0;
     {
-        TcpClient client(to(peer), trace);
+        TcpClient client(options, trace);
         client.start();
         Connection other = peer.accept();
         trace.wait_for(2);
@@ -860,7 +973,7 @@ void a_failed_client_starts_again() {
         client.start();
         Connection other = peer.accept();
         client.send({"x"}, true);
-        CHECK(other.read_to_end() == "x\n");
+        CHECK(other.read_to_end() == "x");
         other.send("a");
         other.end();
         trace.wait_for(7);
@@ -917,7 +1030,7 @@ void a_start_during_a_send() {
         go.say();
         sender.join();
         client.send({"new"}, true);
-        CHECK(other.read_to_end() == "new\n");
+        CHECK(other.read_to_end() == "new");
         other.end();
         trace.wait_for(6);
     }
@@ -930,9 +1043,11 @@ void a_start_during_a_send() {
 void starts_while_another_thread_sends() {
     constexpr std::size_t runs = 200;
     Peer peer;  // refuses each connection
+    TcpClientOptions options = to(peer);
+    options.max_unsent = 10'000;
     Trace trace;
     {
-        TcpClient client(to(peer), trace);
+        TcpClient client(options, trace);
         std::atomic<bool> done = false;
         std::thread sender([&] {
             while (!done) {
@@ -963,25 +1078,28 @@ int main() {
     ::alarm(480);  // ends the program where a client hangs, before the step's own time does
     checks_1_and_2_read_to_the_end_and_send_after_it();
     check_3_shut_down_and_read_the_answer();
-    check_4_answer_each_line();
-    check_5_a_line_before_the_connection();
+    check_4_answer_each_piece();
+    every_byte_both_ways_in_pieces_of_a_limit();
+    check_5_bytes_before_the_connection();
     check_6_no_connection();
     the_search_takes_too_long();
     nothing_answers();
     check_7_a_reset();
     a_reset_that_a_write_meets();
     a_reset_before_the_client_looks();
-    check_8_too_many_lines_wait();
-    a_written_line_makes_room();
-    check_9_a_full_output_drops_no_line_and_stops_no_write();
-    check_10_a_line_end_and_a_character_in_two_writes();
-    a_line_after_the_shutdown();
-    a_bad_line();
+    check_8_too_many_bytes_wait();
+    a_value_larger_than_the_limit();
+    empty_bytes_do_nothing();
+    two_calls_are_not_mixed();
+    written_bytes_make_room();
+    check_9_a_full_output_drops_no_byte_and_stops_no_write();
+    check_10_a_character_in_two_pieces();
+    bytes_after_the_shutdown();
     a_client_that_never_starts();
     a_stop_during_the_search();
     a_stop_while_it_connects();
-    a_stop_while_it_waits_for_a_line();
-    a_stop_while_a_line_waits();
+    a_stop_while_it_waits_for_bytes();
+    a_stop_while_a_piece_waits();
     a_stop_while_it_writes();
     a_stop_after_the_end();
     a_failed_client_starts_again();

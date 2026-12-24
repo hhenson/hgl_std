@@ -4,17 +4,19 @@ tests.toml. Run from the top of the tree that std-pack.tar is unpacked in.
 
 The peer is this script, on a free port of the loopback address. For each run it writes a
 program that binds the client to that port, runs it with `hgl run`, and checks both sides.
-The first uses the channel alone. The second is `examples.ping` of spec/socket.md, over the
+The first uses the channel alone. The second is `examples.echo` of spec/socket.md, over the
 services. The port is in the source, because what starts an application cannot replace an
 option of a `bind` (SVC-11).
 """
 
 import os
+import random
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 # The program's own source and the library's are one project: a library that a project
@@ -24,22 +26,25 @@ MANIFEST = 'source = ["hgl", "app"]\n'
 MODULE = """\
 module socket_peer
 
-use std.socket::{TcpOutput, tcp_lines}
+use std.socket::{TcpOutput, tcp_connection}
 
-export feed received() -> result<str?, error>
+export feed received() -> result<bytes?, error>
 
-const fn greeting() -> TcpOutput => TcpOutput(lines: ["hello", "", "gr\u00fcezi"], shutdown: true)
+const fn greeting() -> TcpOutput => TcpOutput(
+    data: [convert<bytes>("hello"), convert<bytes>(""), convert<bytes>("gr\u00fcezi")],
+    shutdown: true,
+)
 
-export adaptor connection serves received { received = tcp_lines(greeting()) }
+export adaptor connection serves received { received = tcp_connection(greeting()) }
 
-fn word(line: result<str?, error>) -> str {
+fn word(piece: result<bytes?, error>) -> str {
     when {
-        if is_err(line) {
-            let code = line.error.code
-            return if code == null { "no code" } else { code }
+        if is_err(piece) {
+            let code = piece.error.code
+            return if code == null { "|no code" } else { "|" + code }
         }
-        let text = line.value
-        return if text == null { "END" } else { "[" + text + "]" }
+        let data = piece.value
+        return if data == null { "|END" } else { convert<str>(data, invalid: .fail) }
     }
 }
 
@@ -61,27 +66,23 @@ bind tcp_client{{host: "127.0.0.1", port: {port}}}
 run peer::words()
 """
 
-SENT = "hello\n\ngr\u00fcezi\n".encode()
-ANSWER = "one\r\n\ntw\u00f6".encode()
-PUBLISHED = ["[one]", "[]", "[tw\u00f6]", "END"]
+SENT = "hellogr\u00fcezi".encode()
+ANSWER = b"one,two"
+PUBLISHED = "one,two|END"  # joined: TCP may cut the answer anywhere
 
 # The module of spec/socket.md. Its application there has no `length`.
-PING_MODULE = """\
-module examples.ping
+ECHO_MODULE = """\
+module examples.echo
 
 use std.socket::{tcp_received, tcp_send}
 
-fn reply(line: result<str?, error>) -> str {
-    when is_ok(line) && line.value == "PING" { return "PONG" }
-}
-
-export fn answer() { tcp_send(reply(tcp_received())) }
+export fn echo() { tcp_send(not_null(ok_value(tcp_received()))) }
 """
 
-PING_APPLICATION = """\
-application examples.ping.live
+ECHO_APPLICATION = """\
+application examples.echo.live
 
-use examples.ping::{{answer}}
+use examples.echo::{{echo}}
 use std.socket::{{tcp_client, tcp_client_service}}
 
 inject run_config{{length: 10s}}
@@ -89,13 +90,12 @@ inject run_config{{length: 10s}}
 bind tcp_client_service
 bind tcp_client{{host: "127.0.0.1", port: {port}}}
 
-run answer()
+run echo()
 """
 
-PINGS = 1000
-# A line that has no answer after every tenth PING.
-ASKED = b"".join(b"PING\n" + (b"other\n" if n % 10 == 0 else b"") for n in range(PINGS))
-ANSWERED = b"PONG\n" * PINGS
+# 1 MiB, more than one read or one write takes, with every byte value in it. The same bytes
+# in every run.
+ECHOED = bytes(range(256)) + random.Random(90).randbytes((1 << 20) - 256)
 
 
 def fail(what):
@@ -133,11 +133,23 @@ def answer_at_the_end(connection, received):
     connection.sendall(ANSWER)
 
 
-def ask(connection, received):
-    """Asks all, ends its side, and reads until the end of the run closes the client."""
-    connection.sendall(ASKED)
-    connection.shutdown(socket.SHUT_WR)
-    read_to_end(connection, received)
+def send_all(connection):
+    try:
+        connection.sendall(ECHOED)
+        connection.shutdown(socket.SHUT_WR)
+    except OSError as error:
+        print(f"socket-peer: the sending failed: {error}", flush=True)
+
+
+def send_and_read(connection, received):
+    """Sends all while it reads, ends its side, and reads until the end of the run closes
+    the client."""
+    sender = threading.Thread(target=send_all, args=(connection,))
+    sender.start()
+    try:
+        read_to_end(connection, received)
+    finally:
+        sender.join()  # it ends by itself: `sendall` keeps the connection's time
 
 
 def run(module, application, talk):
@@ -190,21 +202,22 @@ def main():
     if received != SENT:
         fail(f"the peer received {received!r}, not {SENT!r}")
     # A line for each publication, `INSTANT  VALUE`, and one that counts them.
-    published = [
+    published = "".join(
         line.split("  ", 1)[1].strip().strip('"')
         for line in text.splitlines()
         if "Z  " in line
-    ]
+    )
     if published != PUBLISHED:
         fail(f"the program published {published!r}, not {PUBLISHED!r}")
 
-    received, _ = run(PING_MODULE, PING_APPLICATION, ask)
+    received, _ = run(ECHO_MODULE, ECHO_APPLICATION, send_and_read)
     if received is None:
-        fail("examples.ping ended before it connected")
-    if received != ANSWERED:
+        fail("examples.echo ended before it connected")
+    if received != ECHOED:
+        same = len(os.path.commonprefix([received, ECHOED]))
         fail(
-            f"examples.ping sent {len(received)} bytes, {received.count(ANSWERED[:5])} times PONG, "
-            f"not {PINGS} times PONG alone; it began {received[:60]!r}"
+            f"examples.echo sent back {len(received)} bytes, not the {len(ECHOED)} it was sent; "
+            f"they differ from byte {same}"
         )
     print("socket-peer: all checks passed", flush=True)
 
