@@ -6,8 +6,9 @@
 //
 // The other side is the test itself, on a port of the loopback address that the system
 // picks. The client tells a test where it is, and what it gives says the rest. Nothing here
-// sleeps, and no check depends on how long a thing takes, but for the one test that has the
-// time to connect run out: it sleeps for that time, and the client must ask within it.
+// sleeps, and no check depends on how long a thing takes, but for the two tests that have
+// the time to connect run out: they sleep for that time, and in one of them the client must
+// ask within it.
 //
 // Build and run from the repository's top, with a C++20 compiler and nothing else:
 //   g++ -std=c++20 -I native/hgraph native/hgraph/std/tcp_client.cpp
@@ -25,6 +26,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -597,32 +599,71 @@ void a_failed_send_before_the_client_looks() {
                                   "err std.socket.unsent_limit"}));
 }
 
+// A send that fails before the address is asked: no connection is made for its sake.
+void a_failed_send_before_the_address_is_asked() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    options.max_unsent = 4;
+    TcpClient* running = nullptr;
+    options.on_event = [&](TcpEvent event) {
+        if (event == TcpEvent::connecting) running->send({"abcde"}, false);
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        running = &client;
+        client.start();
+        trace.wait_for(2);
+    }
+    CHECK((trace.given() == Given{"[connecting]", "err std.socket.unsent_limit"}));
+}
+
 // A connection made in time is taken, also where the client looks after the time
-// (STDSOCKET-7).
+// (STDSOCKET-7). The other side acts in the hook, once the client has asked, so that a
+// client that does not ask fails the check and leaves nothing waiting.
 void the_time_runs_out_before_the_client_looks() {
     Peer peer;
     peer.listen();
     TcpClientOptions options = to(peer);
-    options.connect_timeout = std::chrono::seconds(2);
-    Signal go;
+    const auto time = std::chrono::seconds(2);
+    options.connect_timeout = time;
+    std::optional<Connection> other;
     options.on_event = [&](TcpEvent event) {
-        if (event == TcpEvent::asked) go.wait();
+        if (event != TcpEvent::asked) return;
+        other.emplace(peer.accept());
+        other->send("greeting");
+        other->end();
+        std::this_thread::sleep_for(time);
     };
     Trace trace;
     {
         TcpClient client(options, trace);
         client.start();
-        const auto over = std::chrono::steady_clock::now() + options.connect_timeout;
-        Connection other = peer.accept();
-        other.send("greeting");
-        other.end();
-        std::this_thread::sleep_until(over);
-        go.say();
         // A failure to connect would be the second and last thing given.
         trace.wait_for(2);
         if (!trace.has_failed()) trace.wait_for(4);
     }
     CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok greeting", "end"}));
+}
+
+// After the time no address is asked, also one that would answer at once (STDSOCKET-7).
+void the_time_runs_out_before_the_address_is_asked() {
+    Peer peer;
+    peer.listen();
+    TcpClientOptions options = to(peer);
+    const auto time = std::chrono::milliseconds(200);
+    options.connect_timeout = time;
+    options.on_event = [&, time](TcpEvent event) {
+        if (event == TcpEvent::connecting) std::this_thread::sleep_for(time);
+    };
+    Trace trace;
+    {
+        TcpClient client(options, trace);
+        client.start();
+        trace.wait_for(2);
+    }
+    CHECK((trace.given() == Given{"[connecting]", "err std.socket.connect"}));
 }
 
 void check_8_too_many_bytes_wait() {
@@ -1142,7 +1183,9 @@ int main() {
     a_reset_that_a_write_meets();
     a_reset_before_the_client_looks();
     a_failed_send_before_the_client_looks();
+    a_failed_send_before_the_address_is_asked();
     the_time_runs_out_before_the_client_looks();
+    the_time_runs_out_before_the_address_is_asked();
     check_8_too_many_bytes_wait();
     a_value_larger_than_the_limit();
     empty_bytes_do_nothing();

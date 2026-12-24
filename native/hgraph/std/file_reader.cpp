@@ -113,6 +113,7 @@ struct FileReader::Run {
     struct Opened {
         File file;
         std::optional<FileFailure> error;
+        struct stat found{};  // of `file`, as it was opened
     };
 
     Opened open_name() const {
@@ -138,7 +139,7 @@ struct FileReader::Run {
         if (!S_ISREG(found.st_mode)) {
             return {File(), failure("std.file.open", what + ": it is not a regular file")};
         }
-        return {std::move(opened), std::nullopt};
+        return {std::move(opened), std::nullopt, found};
     }
 
     // Takes a file to be read from byte zero. No text of another file is before it.
@@ -218,14 +219,16 @@ struct FileReader::Run {
     }
 
     // The other file that has the name now, or why it cannot be read. Neither while the
-    // open file has the name, or none has: the open one is kept. Each look at the open file
-    // minds its size too: by the next read, a late write may hide that the file was cut.
+    // open file has the name, or none has: the open one is kept. Each look that is at the
+    // open file, also by its name, minds its size: by the next read, a late write may hide
+    // that the file was cut.
     Opened replacement() {
         struct stat open{};
         struct stat named{};
         bool known = ::fstat(file.descriptor(), &open) == 0;
         if (known) rewind(open);
         if (known && ::stat(options.file_name.c_str(), &named) == 0 && same_file(named, open)) {
+            rewind(named);
             return {};
         }
         Opened next = open_name();
@@ -233,8 +236,8 @@ struct FileReader::Run {
         known = ::fstat(file.descriptor(), &open) == 0;
         if (known) rewind(open);
         // The name may have come back to the open file between the two looks.
-        if (known && next.file && ::fstat(next.file.descriptor(), &named) == 0 &&
-            same_file(named, open)) {
+        if (known && next.file && same_file(next.found, open)) {
+            rewind(next.found);
             return {};
         }
         return next;

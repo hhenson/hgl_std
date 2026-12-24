@@ -512,6 +512,14 @@ struct TcpClient::Run {
             return Tried::refused;
         }
         event(TcpEvent::connecting);
+        // Not asked after a failure or after the whole time: an answer that is there at once
+        // would be taken below. `connect` gives a failure that was noted.
+        if (stopped()) return Tried::done;
+        if (noted()) return Tried::refused;
+        if (Clock::now() >= deadline) {
+            why = address.text() + " could not be asked in time";
+            return Tried::refused;
+        }
         int error = ::connect(tried.get(), address.get(), address.length) == 0 ? 0 : errno;
         const bool under_way = error == EINPROGRESS || error == EINTR;
         if (under_way) event(TcpEvent::asked);
@@ -564,11 +572,6 @@ struct TcpClient::Run {
         std::string why;
         for (std::size_t at = 0; at < addresses.size(); ++at) {
             const auto now = Clock::now();
-            // Not asked: an answer that is there at once would be taken after the time.
-            if (now >= deadline) {
-                why = addresses[at].text() + " could not be asked in time";
-                break;
-            }
             const auto share = (deadline - now) / static_cast<std::int64_t>(addresses.size() - at);
             switch (try_address(addresses[at], now + share, why)) {
             case Tried::accepted:
