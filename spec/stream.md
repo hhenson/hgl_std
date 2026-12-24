@@ -87,7 +87,9 @@ operator sample<T>(trigger: signal, value: T) -> T
   `modified`, `valid` and `all_valid`.
 - **STDSTREAM-10.** Agreed (STD-34). It gives the value `value` holds, read
   whole, and writes at each tick of `trigger` at which `value` is read
-  whole. A tick of `value` alone writes nothing.
+  whole. A tick of `value` alone writes nothing. What it writes is the whole,
+  never only the delta `value` received in that cycle: where `value` changed
+  in part, or did not tick, the whole is still written.
 - **STDSTREAM-11.** Proposed. A value is read whole where it is admitted
   (TIME-1). `sample` has a candidate for each kind below and for no other:
 

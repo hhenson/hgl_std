@@ -85,12 +85,13 @@ Rules:
 */
 export operator sample<T>(trigger: signal, value: T) -> T
 
+# A returned input passes on only the delta it received in the cycle. Each body
+# therefore reads `value` into a typed `let`, which holds the whole, and returns that.
 fn sample_valid<T>(trigger: signal, value: T) -> T {
-    when modified(trigger) && valid(value) { return value }
-}
-
-fn sample_all_valid<T>(trigger: signal, value: T) -> T {
-    when modified(trigger) && all_valid(value) { return value }
+    when modified(trigger) && valid(value) {
+        let whole: T = value
+        return whole
+    }
 }
 
 /** The candidate for a scalar or an enum, read where it is `valid`. */
@@ -118,10 +119,16 @@ impl fn sample<K, V>(trigger: signal, value: dict<K, V>) -> dict<K, V> {
 
 /** The candidate for a struct, read where it is `all_valid`. */
 impl fn sample<S>(trigger: signal, value: S) -> S requires S in struct {
-    return sample_all_valid(trigger, value)
+    when modified(trigger) && all_valid(value) {
+        let whole: S = value
+        return whole
+    }
 }
 
 /** The candidate for a fixed list, read where it is `all_valid`. */
 impl fn sample<V, const N: i64>(trigger: signal, value: list<V, N>) -> list<V, N> {
-    return sample_all_valid(trigger, value)
+    when modified(trigger) && all_valid(value) {
+        let whole: list<V, N> = value
+        return whole
+    }
 }

@@ -256,6 +256,126 @@ test sample_of_an_unchanged_set_stays_silent {
 }
 
 /**
+A struct is written whole at a trigger where it did not tick, and at one where
+only a part of it did: the change made before that trigger is not lost.
+The last trigger writes the same whole again.
+
+Rules:
+    STD-34, STDSTREAM-10
+
+Status:
+    agreed
+*/
+test sample_writes_the_whole_struct_at_each_trigger {
+    assert eval sampled_quote(
+        beat: [_, true, _, true, true],
+        value: [Quote(bid: 1.0, ask: 2.0), _, delta<Quote>(bid: 3.0), delta<Quote>(ask: 4.0), _],
+    ) == [_, Quote(bid: 1.0, ask: 2.0), _, Quote(bid: 3.0, ask: 4.0), Quote(bid: 3.0, ask: 4.0)]
+}
+
+/**
+A fixed list is written whole at a trigger where it did not tick, and at one where
+only a part of it did: the change made before that trigger is not lost.
+The last trigger writes the same whole again.
+
+Rules:
+    STD-34, STDSTREAM-10
+
+Status:
+    agreed
+*/
+test sample_writes_the_whole_fixed_list_at_each_trigger {
+    assert eval sampled_pair(
+        beat: [_, true, _, true, true],
+        value: [
+            [1.0, 2.0],
+            _,
+            delta<list<f64, 2>>(updated: {0: 3.0}),
+            delta<list<f64, 2>>(updated: {1: 4.0}),
+            _,
+        ],
+    ) == [_, [1.0, 2.0], _, [3.0, 4.0], [3.0, 4.0]]
+}
+
+/**
+An unsized list is written whole at a trigger where it did not tick, and at one where
+only a part of it did: the change made before that trigger is not lost.
+The last trigger writes the same whole again.
+
+Rules:
+    STD-34, STDSTREAM-10
+
+Status:
+    agreed
+*/
+test sample_writes_the_whole_unsized_list_at_each_trigger {
+    assert eval sampled_items(
+        beat: [_, true, _, true, true],
+        value: [
+            [1, 2],
+            _,
+            delta<list<i64>>(updated: {0: 3}),
+            delta<list<i64>>(updated: {1: 4}),
+            _,
+        ],
+    ) == [_, [1, 2], _, [3, 4], [3, 4]]
+}
+
+/**
+A dictionary is written whole at a trigger where it did not tick, and at one where
+only a part of it did: the change made before that trigger is not lost.
+The last trigger writes the same whole again.
+
+Rules:
+    STD-34, STDSTREAM-10
+
+Status:
+    agreed
+*/
+test sample_writes_the_whole_dictionary_at_each_trigger {
+    assert eval sampled_prices(
+        beat: [_, true, _, true, true],
+        value: [
+            {"a": 1.0},
+            _,
+            delta<dict<str, f64>>(updated: {"b": 2.0}),
+            delta<dict<str, f64>>(updated: {"c": 3.0}),
+            _,
+        ],
+    ) == [
+        _,
+        {"a": 1.0},
+        _,
+        {"a": 1.0, "b": 2.0, "c": 3.0},
+        {"a": 1.0, "b": 2.0, "c": 3.0},
+    ]
+}
+
+/**
+A set is written whole at a trigger where it did not tick, and at one where
+only a part of it did: the change made before that trigger is not lost.
+The last trigger writes the same members, which is no tick.
+
+Rules:
+    STD-34, STDSTREAM-10, STDSTREAM-14
+
+Status:
+    proposed
+*/
+test sample_writes_the_whole_set_at_each_trigger {
+    assert eval sampled_members(
+        beat: [_, true, _, true, true],
+        value: [
+            {1, 2},
+            _,
+            delta<set<i64>>(added: {3,}),
+            delta<set<i64>>(added: {4,}),
+            _,
+        ],
+    ) == [_, {1, 2}, _, {1, 2, 3, 4}, _]
+}
+
+/**
 A null first value or sum is still the left operand of the next addition.
 The test's addition gives 77 for a null left operand and null otherwise.
 
