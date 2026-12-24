@@ -53,7 +53,9 @@ the list it holds (FN-12), so `std.collection` serves it.
 | `std.source` | `fn every(const period: duration) -> datetime` | Its evaluation time | Each `period`, the first one `period` after the start | `yield`, `clock` |
 
 A write is a `return` of that value in its cycle, and in a source a
-`yield` of it (SOURCE-1). Whether a write is a tick is the language's and
+`yield` of it (SOURCE-1). An input that is not atomic, returned as it is,
+passes on only the delta it received, so `sample` returns the whole it has
+read and not its input. Whether a write is a tick is the language's and
 core's (TIME-7, END-5), and the library adds nothing to it. A set given the
 members it holds, an empty list or dictionary given to a valid empty one,
 and a delta that names no change where the result is valid are no tick:

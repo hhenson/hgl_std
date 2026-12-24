@@ -122,6 +122,16 @@ Woken wait(const Wake& wake, int socket, short events,
     }
 }
 
+// Whether the answer to a connection that was asked for is there, without a wait.
+bool answered(int socket) {
+    pollfd looked{socket, POLLOUT, 0};
+    int count = 0;
+    do {
+        count = ::poll(&looked, 1, 0);
+    } while (count < 0 && errno == EINTR);
+    return count > 0;
+}
+
 std::string text_of(int error) { return std::generic_category().message(error); }
 
 bool would_wait(int error) { return error == EAGAIN || error == EWOULDBLOCK; }
@@ -502,6 +512,14 @@ struct TcpClient::Run {
             return Tried::refused;
         }
         event(TcpEvent::connecting);
+        // Not asked after a failure or after the whole time: an answer that is there at once
+        // would be taken below. `connect` gives a failure that was noted.
+        if (stopped()) return Tried::done;
+        if (noted()) return Tried::refused;
+        if (Clock::now() >= deadline) {
+            why = address.text() + " could not be asked in time";
+            return Tried::refused;
+        }
         int error = ::connect(tried.get(), address.get(), address.length) == 0 ? 0 : errno;
         const bool under_way = error == EINPROGRESS || error == EINTR;
         if (under_way) event(TcpEvent::asked);
@@ -509,22 +527,21 @@ struct TcpClient::Run {
         while (under_way) {
             reader_wake->clear();
             if (stopped()) return Tried::done;
-            if (const auto what = noted()) {
-                fail(*what);
-                return Tried::done;
-            }
-            const Woken woken = wait(*reader_wake, tried.get(), POLLOUT, until);
-            if (woken == Woken::late) {
+            const bool failed = noted().has_value();
+            const Woken woken =
+                failed ? Woken::late : wait(*reader_wake, tried.get(), POLLOUT, until);
+            if (woken == Woken::wake) continue;
+            // Before it is given up, it is looked at once more: a connection that was made
+            // meanwhile is taken, and its bytes come before a failure (STDSOCKET-12).
+            if (woken == Woken::late && !answered(tried.get())) {
                 why = address.text() + " did not answer in time";
                 return Tried::refused;
             }
-            if (woken == Woken::socket) {
-                error = socket_error(tried.get());
-                // A refusal is ECONNREFUSED. These two are of a connection that was made
-                // and is broken already, whose bytes may have arrived.
-                broken = error == ECONNRESET || error == EPIPE;
-                break;
-            }
+            error = socket_error(tried.get());
+            // A refusal is ECONNREFUSED. These two are of a connection that was made and is
+            // broken already, whose bytes may have arrived.
+            broken = error == ECONNRESET || error == EPIPE;
+            break;
         }
         if (error == 0 && to_itself(tried.get())) error = ECONNREFUSED;
         if (error != 0 && !broken) {
@@ -555,6 +572,10 @@ struct TcpClient::Run {
         std::string why;
         for (std::size_t at = 0; at < addresses.size(); ++at) {
             const auto now = Clock::now();
+            if (now >= deadline) {
+                why = addresses[at].text() + " could not be asked in time";
+                break;
+            }
             const auto share = (deadline - now) / static_cast<std::int64_t>(addresses.size() - at);
             switch (try_address(addresses[at], now + share, why)) {
             case Tried::accepted:
@@ -563,6 +584,8 @@ struct TcpClient::Run {
                 event(TcpEvent::connected);
                 return true;
             case Tried::refused:
+                // One that another thread noted came first, and no other address is tried.
+                if (const auto what = noted()) return fail(*what);
                 break;
             case Tried::done:
                 return false;
