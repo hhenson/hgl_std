@@ -1,6 +1,7 @@
 module std_tests.math
 
-use std.math::{clip}
+use std.math::{clip, exp, ln, normal_cdf}
+use std.math as module_math
 
 fn clipped(value: i64, const low: i64, const high: i64) -> i64 => clip(value, low, high)
 
@@ -24,6 +25,50 @@ const fn clip_mixed(value: f64, low: i64) -> f64 {
 const fn clip_text(value: str) -> str {
     # expect-error(constraint, "requires.unmet")
     return clip(value, "a", "b")
+}
+
+fn raised(value: f64) -> f64 => exp(value)
+
+fn raised_whole(value: i64) -> f64 => exp(value)
+
+fn logged(value: f64) -> f64 => ln(value)
+
+fn logged_whole(value: i64) -> f64 => ln(value)
+
+fn scored(value: f64) -> f64 => normal_cdf{mean: 100.0, standard_deviation: 15.0}(value)
+
+fn scored_against(value: f64, mean: f64, deviation: f64) -> f64 => normal_cdf((value - mean) / deviation)
+
+# The deviation comes through a setting, so the guard is checked as the program
+# runs and not where the call is compiled (FN-20).
+const fn share_below{standard_deviation: f64}(value: f64) -> f64
+    => normal_cdf{standard_deviation: standard_deviation}(value)
+
+# Rejection cases, STDMATH-19: the settings are fixed where the graph is built.
+fn scored_by_mean(value: f64, mean: f64) -> f64 {
+    # expect-error(phase, "connection.as_constant")
+    return normal_cdf{mean: mean}(value)
+}
+
+fn scored_by_deviation(value: f64, deviation: f64) -> f64 {
+    # expect-error(phase, "connection.as_constant")
+    return normal_cdf{standard_deviation: deviation}(value)
+}
+
+# Rejection cases: the natives are private to `std.math`.
+const fn exp_unchecked(value: f64) -> f64 {
+    # expect-error(module, "import.private")
+    return module_math::exp_f64(value)
+}
+
+const fn ln_unchecked(value: f64) -> f64 {
+    # expect-error(module, "import.private")
+    return module_math::ln_f64(value)
+}
+
+const fn normal_cdf_unchecked(value: f64) -> f64 {
+    # expect-error(module, "import.private")
+    return module_math::standard_normal_cdf(value)
 }
 
 /**
@@ -152,4 +197,139 @@ test clip_fails_when_a_limit_crosses {
     assert raises("std.math.clip_range") {
         eval clipped_below(value: [5, _], high: [10, -1])
     }
+}
+
+/**
+`exp` is e to a power and `ln` the natural logarithm, of an `f64` and of an
+`i64`. The last digits are the platform's, so all but exact results are
+compared with a tolerance.
+
+Rules:
+    STDMATH-8, STDMATH-20
+
+Status:
+    proposed
+*/
+test exp_and_ln_take_a_real_and_a_whole_number {
+    assert exp(0.0) == 1.0
+    assert exp(1.0) =={rel: 1e-12} 2.718281828459045
+    assert exp(-1.0) =={rel: 1e-12} 0.36787944117144233
+    assert exp(0) == 1.0
+    assert exp(2) =={rel: 1e-12} 7.38905609893065
+    assert ln(1.0) == 0.0
+    assert ln(0.5) =={rel: 1e-12} -0.6931471805599453
+    assert ln(1) == 0.0
+    assert ln(10) =={rel: 1e-12} 2.302585092994046
+    assert ln(exp(2.5)) =={rel: 1e-12} 2.5
+}
+
+/**
+No argument fails: a result out of range is an infinity or zero, and one that
+is no number is NaN, the one value not equal to itself.
+
+Rules:
+    STDMATH-9
+
+Status:
+    proposed
+*/
+test exp_and_ln_follow_ieee {
+    let infinity: f64 = 1.0 / 0.0
+    assert exp(1000.0) == infinity
+    assert exp(1000) == infinity
+    assert exp(-1000.0) == 0.0
+    assert ln(0.0) == -infinity
+    assert ln(0) == -infinity
+    assert ln(infinity) == infinity
+    let below_zero = ln(-1.0)
+    assert below_zero != below_zero
+    let whole_below_zero = ln(-1)
+    assert whole_below_zero != whole_below_zero
+    let not_a_number = exp(0.0 / 0.0)
+    assert not_a_number != not_a_number
+}
+
+/**
+`normal_cdf` gives the fraction at or below a value, of the distribution with
+mean 0 and deviation 1 unless a setting says otherwise. Each setting can be
+given alone.
+
+Rules:
+    STDMATH-16, STDMATH-20
+
+Status:
+    proposed
+*/
+test normal_cdf_gives_the_fraction_at_or_below {
+    assert normal_cdf(0.0) == 0.5
+    assert normal_cdf(1.96) =={rel: 1e-12} 0.9750021048517795
+    assert normal_cdf(-1.96) =={rel: 1e-12} 0.024997895148220435
+    assert normal_cdf{mean: 100.0, standard_deviation: 15.0}(130.0) =={rel: 1e-12} 0.9772498680518208
+    assert normal_cdf{mean: 3.0}(5.0) =={rel: 1e-12} 0.9772498680518208
+    assert normal_cdf{standard_deviation: 2.0}(4.0) =={rel: 1e-12} 0.9772498680518208
+}
+
+/**
+A deviation that is zero, negative or NaN fails.
+
+Rules:
+    STDMATH-17
+
+Status:
+    proposed
+*/
+test normal_cdf_fails_without_a_positive_deviation {
+    assert share_below{standard_deviation: 2.0}(0.0) == 0.5
+    assert raises("std.math.standard_deviation") { share_below{standard_deviation: 0.0}(1.0) }
+    assert raises("std.math.standard_deviation") { share_below{standard_deviation: -1.0}(1.0) }
+    assert raises("std.math.standard_deviation") { share_below{standard_deviation: 0.0 / 0.0}(1.0) }
+}
+
+/**
+The fraction far below the mean keeps its digits. The one far above is too near
+one to tell what is left, so that is asked for on the other side.
+
+Rules:
+    STDMATH-18, STDMATH-20
+
+Status:
+    proposed
+*/
+test normal_cdf_keeps_a_small_fraction {
+    assert normal_cdf(-9.0) =={rel: 1e-12} 1.1285884059538425e-19
+    assert 1.0 - normal_cdf(9.0) == 0.0
+}
+
+/**
+On a connection `exp` and `ln` write at each tick of their value, an equal
+result included, and are silent where it is. The results here are exact.
+
+Rules:
+    STDMATH-21
+
+Status:
+    proposed
+*/
+test exp_and_ln_lift_onto_a_connection {
+    assert eval raised(value: [0.0, _, 0.0, -1000.0]) == [1.0, _, 1.0, 0.0]
+    assert eval raised_whole(value: [0, _, 0, -1000]) == [1.0, _, 1.0, 0.0]
+    assert eval logged(value: [1.0, _, 1.0]) == [0.0, _, 0.0]
+    assert eval logged_whole(value: [1, _, 1]) == [0.0, _, 0.0]
+}
+
+/**
+On a connection `normal_cdf` writes at each tick of its value, by the settings
+fixed where the graph is built. A mean and a deviation on connections go into
+its argument, and a tick of either writes. The results here are exact.
+
+Rules:
+    STDMATH-19, STDMATH-21
+
+Status:
+    proposed
+*/
+test normal_cdf_lifts_onto_a_connection {
+    assert eval scored(value: [100.0, _, 100.0, 1000.0]) == [0.5, _, 0.5, 1.0]
+    assert eval scored_against(value: [100.0, _, _], mean: [100.0, 60.0, _], deviation: [1.0, _, -1.0]) ==
+        [0.5, 1.0, 0.0]
 }
