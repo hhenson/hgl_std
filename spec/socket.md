@@ -7,10 +7,6 @@ that reads and writes, lines of text both ways, and the client first
 and `max_line_length`
 ([hgl_std#39, comment 122440](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39#issuecomment-122440)).
 
-**Not in the library yet:** `tcp_received`, `tcp_send`, `tcp_shutdown` and
-`tcp_client_service` ([hgl_std#69](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/69)). The library
-has the channel `tcp_lines`, the struct `TcpOutput` and the native `tcp_client`.
-
 `std.socket` is the contract page of the module (STD-16): a TCP client that
 receives and sends lines.
 

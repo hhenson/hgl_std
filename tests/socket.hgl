@@ -1,0 +1,159 @@
+module std_tests.socket
+
+use std.socket::{TcpOutput, tcp_client_service, tcp_lines, tcp_received, tcp_send, tcp_shutdown}
+
+# An adaptor of HGL stands in for `tcp_client`, which runs in real time only
+# (STDSOCKET-15). It gives `lines`, 1ms apart, and shows on `sent` what the program
+# sends. What it gives arrives one smallest step later (CSVC-12).
+
+/** Each `TcpOutput` that has a line or a shutdown, as text: `[a][b]END`. */
+feed sent() -> str
+
+fn written(const lines: list<result<str?, error>>) -> result<str?, error> {
+    for line in lines { yield 1ms: line }
+}
+
+const fn text_of(output: TcpOutput) -> str {
+    var text = ""
+    for line in output.lines { text = text + "[" + line + "]" }
+    return if output.shutdown { text + "END" } else { text }
+}
+
+# An output with neither changes nothing on the connection, so it is not shown.
+fn shown(output: atomic<TcpOutput>) -> str {
+    when {
+        let text = text_of(output)
+        if text != "" { return text }
+    }
+}
+
+adaptor peer{lines: list<result<str?, error>>} serves tcp_lines, sent {
+    tcp_lines = written(lines)
+    sent = shown(tcp_lines.send)
+}
+
+fn sending(line: str) -> str {
+    tcp_send(line)
+    return sent()
+}
+
+fn sending_two(one: str, other: str) -> str {
+    tcp_send(one)
+    tcp_send(other)
+    return sent()
+}
+
+fn sending_and_ending(line: str, finished: bool) -> str {
+    tcp_send(line)
+    tcp_shutdown(finished)
+    return sent()
+}
+
+/**
+A line sent goes out, and an equal line sent again goes out again.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3
+*/
+test an_equal_line_goes_out_again {
+    bind tcp_client_service
+    bind peer{lines: []}
+    assert eval sending(line: ["a", "a", _, "a"]) == ["[a]", "[a]", _, "[a]"]
+}
+
+/**
+Two lines of one caller go out in order.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-4
+*/
+test the_lines_of_one_caller_are_in_order {
+    bind tcp_client_service
+    bind peer{lines: []}
+    assert eval sending(line: ["b", "a"]) == ["[b]", "[a]"]
+}
+
+/**
+Lines of two callers in one cycle both go out. They are equal here, because no
+order is promised between them. A caller that is silent sends nothing again.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3, STDSOCKET-4
+*/
+test two_callers_in_one_cycle_both_send {
+    bind tcp_client_service
+    bind peer{lines: []}
+    assert eval sending_two(one: ["a", "b"], other: ["a", _]) == ["[a][a]", "[b]"]
+}
+
+/**
+A line and a shutdown in one cycle are one `TcpOutput` with both.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-10
+*/
+test a_line_and_a_shutdown_go_out_together {
+    bind tcp_client_service
+    bind peer{lines: []}
+    assert eval sending_and_ending(line: ["a", "b"], finished: [_, true]) == ["[a]", "[b]END"]
+}
+
+/**
+A shutdown of `false` sends nothing that ends the connection, and a later `true`
+ends it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-10
+*/
+test a_shutdown_of_false_ends_nothing {
+    bind tcp_client_service
+    bind peer{lines: []}
+    assert eval sending_and_ending(line: [_, "a"], finished: [false, _, true]) == [_, "[a]", "END"]
+}
+
+# The module `examples.ping` of spec/socket.md. scripts/socket-peer runs it against a
+# real peer.
+fn reply(line: result<str?, error>) -> str {
+    when is_ok(line) && line.value == "PING" { return "PONG" }
+}
+
+fn answer() { tcp_send(reply(tcp_received())) }
+
+fn answers() -> str {
+    answer()
+    return sent()
+}
+
+/**
+The program answers each `PING`, an equal one again, and nothing else: no other
+line, not the end and no failure.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-1, STDSOCKET-3, STDSOCKET-9, STDSOCKET-12
+*/
+test each_ping_is_answered_and_nothing_else {
+    bind tcp_client_service
+    bind peer{lines: [
+        ok("PING"), ok("ping"), ok(""), ok("PING"), ok(null),
+        err(error(code: "std.socket.write", message: "the connection broke")),
+    ]}
+    assert eval answers() == [1.001ms: "[PONG]", 4.001ms: "[PONG]"]
+}
