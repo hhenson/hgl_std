@@ -48,38 +48,6 @@ loop passes through the channel, which is allowed (SVC-39). With the channel
 alone the reply would depend on the channel's own result, and no source text
 writes that loop in one adaptor (TIME-2).
 
-## Lines and messages
-
-A socket knows no line and no message. The module `std.framing`, proposed as
-part 3 of hgl_std#87, finds them in any stream of bytes. It is HGL and needs
-no socket, so its tests need none.
-
-```hgl
-export fn lines{max_line_length: i64 = 1_048_576}(data: result<bytes?, error>) -> result<list<str>?, error>
-```
-
-Each tick of `lines` holds the lines that one piece completed, in order. They
-come together because a cycle for each would leave the rest waiting in the
-program, with no limit, while the client reads on (CSVC-3). This client
-answers each `PING` line with `PONG`.
-
-```hgl
-module examples.ping
-
-use std.framing::{lines}
-use std.socket::{tcp_received, tcp_send}
-
-fn reply(received: result<list<str>?, error>) -> bytes {
-    when is_ok(received) && received.value != null {
-        var answer = ""
-        for line in received.value { if line == "PING" { answer = answer + "PONG\n" } }
-        if answer != "" { return convert<bytes>(answer) }
-    }
-}
-
-export fn answer() { tcp_send(reply(lines(tcp_received()))) }
-```
-
 ## Natives
 
 ```hgl
