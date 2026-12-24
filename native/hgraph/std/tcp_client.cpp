@@ -572,6 +572,10 @@ struct TcpClient::Run {
         std::string why;
         for (std::size_t at = 0; at < addresses.size(); ++at) {
             const auto now = Clock::now();
+            if (now >= deadline) {
+                why = addresses[at].text() + " could not be asked in time";
+                break;
+            }
             const auto share = (deadline - now) / static_cast<std::int64_t>(addresses.size() - at);
             switch (try_address(addresses[at], now + share, why)) {
             case Tried::accepted:

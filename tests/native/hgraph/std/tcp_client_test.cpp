@@ -273,6 +273,12 @@ public:
         return Connection(socket);
     }
 
+    // Whether a connection comes to be accepted within the time.
+    bool is_asked(std::chrono::milliseconds time) const {
+        pollfd waiting{socket_, POLLIN, 0};
+        return ::poll(&waiting, 1, static_cast<int>(time.count())) == 1;
+    }
+
     // Fills a queue of one, so that the next connection is not answered.
     int fill() {
         const int socket = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -620,8 +626,8 @@ void a_failed_send_before_the_address_is_asked() {
 }
 
 // A connection made in time is taken, also where the client looks after the time
-// (STDSOCKET-7). The other side acts in the hook, once the client has asked, so that a
-// client that does not ask fails the check and leaves nothing waiting.
+// (STDSOCKET-7). The other side acts in the hook, once the client has asked. Where it has
+// not acted, no bytes are waited for, and the check fails.
 void the_time_runs_out_before_the_client_looks() {
     Peer peer;
     peer.listen();
@@ -630,7 +636,7 @@ void the_time_runs_out_before_the_client_looks() {
     options.connect_timeout = time;
     std::optional<Connection> other;
     options.on_event = [&](TcpEvent event) {
-        if (event != TcpEvent::asked) return;
+        if (event != TcpEvent::asked || !peer.is_asked(std::chrono::seconds(10))) return;
         other.emplace(peer.accept());
         other->send("greeting");
         other->end();
@@ -640,10 +646,12 @@ void the_time_runs_out_before_the_client_looks() {
     {
         TcpClient client(options, trace);
         client.start();
-        // A failure to connect would be the second and last thing given.
+        // A failure to connect would be the second and last thing given. The hook has run
+        // by then, if it runs at all: not where the connection is made at once.
         trace.wait_for(2);
-        if (!trace.has_failed()) trace.wait_for(4);
+        if (other && !trace.has_failed()) trace.wait_for(4);
     }
+    CHECK(other.has_value());
     CHECK((trace.given() == Given{"[connecting]", "[connected]", "ok greeting", "end"}));
 }
 
