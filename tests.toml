@@ -32,7 +32,8 @@ time = "40m"
 parser = "hgl-test"
 needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 
-# The TCP client of std.socket against a real peer, a Python script, in one `hgl run`.
+# The TCP client of std.socket against a real peer, a Python script, in two `hgl run`s: over
+# the channel alone, and `examples.ping` of spec/socket.md over the services.
 [[step]]
 name = "socket-peer"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-peer"

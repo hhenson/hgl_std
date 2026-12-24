@@ -51,8 +51,9 @@ built on, and its minimum (STD-24, FND-12).
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.
 
-[`std.socket`](spec/socket.md) has a TCP client that receives and sends lines,
-as a channel and a native adaptor for a program's own adaptor.
+[`std.socket`](spec/socket.md) has a TCP client that receives and sends lines:
+the services `tcp_received`, `tcp_send` and `tcp_shutdown`, over a channel and
+a native adaptor.
 
 The C++ of `std.text`, `std.file` and `std.socket`, under `native/`, is built
 with every program that has the library in its build, whether or not the

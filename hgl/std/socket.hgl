@@ -16,6 +16,18 @@ errors {
     "std.socket.line_length",
 }
 
+/**
+Each line received, then `null` for the other side's end, or one failure
+(STDSOCKET-1, STDSOCKET-9, STDSOCKET-12).
+*/
+export feed tcp_received() -> result<str?, error>
+
+/** Sends a line at each tick, an equal one too (STDSOCKET-3). */
+export publish tcp_send(line: str)
+
+/** `true` ends the program's side, after the lines sent so far (STDSOCKET-10). */
+export publish tcp_shutdown(finished: bool)
+
 /** What the program sends in one cycle. */
 export struct TcpOutput {
     /** The lines, in order, each without its line end. */
@@ -29,3 +41,23 @@ The connection itself: each line received, then `null` for the other side's
 end, or one failure. A test binds an adaptor of its own for it.
 */
 export channel tcp_lines(send: atomic<TcpOutput>) -> result<str?, error>
+
+/** Gives the lines that `tcp_lines` receives, and sends on it what the program sends. */
+export adaptor tcp_client_service serves tcp_received, tcp_send, tcp_shutdown {
+    tcp_received = tcp_lines(outgoing(tcp_send.line, tcp_shutdown.finished))
+}
+
+/** What the program sends in one cycle. */
+fn outgoing<K>(lines: dict<K, str>, finished: dict<K, bool>) -> atomic<TcpOutput> {
+    when modified(lines, finished) && valid([]) {
+        var next: list<str> = []
+        var shutdown = false
+        if modified(lines) {
+            for id, line in delta_value(lines).updated { append(next, line) }
+        }
+        if modified(finished) {
+            for id, done in delta_value(finished).updated { if done { shutdown = true } }
+        }
+        return TcpOutput(lines: next, shutdown: shutdown)
+    }
+}
