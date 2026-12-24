@@ -261,10 +261,10 @@ only a part of it did: the change made before that trigger is not lost.
 The last trigger writes the same whole again.
 
 Rules:
-    STD-34, STDSTREAM-10
+    STD-34, STDSTREAM-10, STDSTREAM-15
 
 Status:
-    agreed
+    proposed
 */
 test sample_writes_the_whole_struct_at_each_trigger {
     assert eval sampled_quote(
@@ -279,10 +279,10 @@ only a part of it did: the change made before that trigger is not lost.
 The last trigger writes the same whole again.
 
 Rules:
-    STD-34, STDSTREAM-10
+    STD-34, STDSTREAM-10, STDSTREAM-15
 
 Status:
-    agreed
+    proposed
 */
 test sample_writes_the_whole_fixed_list_at_each_trigger {
     assert eval sampled_pair(
@@ -303,10 +303,10 @@ only a part of it did: the change made before that trigger is not lost.
 The last trigger writes the same whole again.
 
 Rules:
-    STD-34, STDSTREAM-10
+    STD-34, STDSTREAM-10, STDSTREAM-15
 
 Status:
-    agreed
+    proposed
 */
 test sample_writes_the_whole_unsized_list_at_each_trigger {
     assert eval sampled_items(
@@ -327,10 +327,10 @@ only a part of it did: the change made before that trigger is not lost.
 The last trigger writes the same whole again.
 
 Rules:
-    STD-34, STDSTREAM-10
+    STD-34, STDSTREAM-10, STDSTREAM-15
 
 Status:
-    agreed
+    proposed
 */
 test sample_writes_the_whole_dictionary_at_each_trigger {
     assert eval sampled_prices(
@@ -357,7 +357,7 @@ only a part of it did: the change made before that trigger is not lost.
 The last trigger writes the same members, which is no tick.
 
 Rules:
-    STD-34, STDSTREAM-10, STDSTREAM-14
+    STD-34, STDSTREAM-10, STDSTREAM-14, STDSTREAM-15
 
 Status:
     proposed
