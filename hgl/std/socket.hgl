@@ -1,4 +1,4 @@
-/** A TCP connection that receives and sends lines. */
+/** A TCP connection that receives and sends bytes. */
 module std.socket
 
 errors {
@@ -6,58 +6,55 @@ errors {
     "std.socket.connect",
     /** The connection broke, or the other host no longer answered, before the other side's end (STDSOCKET-12, STDSOCKET-16). */
     "std.socket.read",
-    /** A write failed, a line was sent after the shutdown (STDSOCKET-10), or, after the other side's end, the connection broke or the other host no longer answered (STDSOCKET-16). */
+    /** A write failed, bytes were sent after the shutdown (STDSOCKET-10), or, after the other side's end, the connection broke or the other host no longer answered (STDSOCKET-16). */
     "std.socket.write",
-    /** Too many lines wait to be written (STDSOCKET-5). */
+    /** Too many bytes wait to be written (STDSOCKET-5). */
     "std.socket.unsent_limit",
-    /** A received line is not UTF-8 (STDSOCKET-12). */
-    "std.socket.encoding",
-    /** A received line is too long (STDSOCKET-12). */
-    "std.socket.line_length",
 }
 
 /**
-Each line received, then `null` for the other side's end, or one failure
-(STDSOCKET-1, STDSOCKET-9, STDSOCKET-12).
+The bytes received, a piece at a time, then `null` for the other side's end, or
+one failure (STDSOCKET-1, STDSOCKET-9, STDSOCKET-12). Where a piece ends says
+nothing about the other side's writes.
 */
-export feed tcp_received() -> result<str?, error>
+export feed tcp_received() -> result<bytes?, error>
 
-/** Sends a line at each tick, an equal one too (STDSOCKET-3). */
-export publish tcp_send(line: str)
+/** Sends the bytes of each tick, equal ones too, and adds nothing (STDSOCKET-3). */
+export publish tcp_send(data: bytes)
 
-/** `true` ends the program's side, after the lines sent so far (STDSOCKET-10). */
+/** `true` ends the program's side, after the bytes sent so far (STDSOCKET-10). */
 export publish tcp_shutdown(finished: bool)
 
 /** What the program sends in one cycle. */
 export struct TcpOutput {
-    /** The lines, in order, each without its line end. */
-    lines: list<str>
-    /** Whether the program's side ends after these lines (STDSOCKET-10). */
+    /** The bytes of each caller, in order. */
+    data: list<bytes>
+    /** Whether the program's side ends after these bytes (STDSOCKET-10). */
     shutdown: bool
 }
 
 /**
-The connection itself: each line received, then `null` for the other side's
-end, or one failure. A test binds an adaptor of its own for it.
+The connection itself: the bytes received, a piece at a time, then `null` for
+the other side's end, or one failure. A test binds an adaptor of its own for it.
 */
-export channel tcp_lines(send: atomic<TcpOutput>) -> result<str?, error>
+export channel tcp_connection(send: atomic<TcpOutput>) -> result<bytes?, error>
 
-/** Gives the lines that `tcp_lines` receives, and sends on it what the program sends. */
+/** Gives what `tcp_connection` receives, and sends on it what the program sends. */
 export adaptor tcp_client_service serves tcp_received, tcp_send, tcp_shutdown {
-    tcp_received = tcp_lines(outgoing(tcp_send.line, tcp_shutdown.finished))
+    tcp_received = tcp_connection(outgoing(tcp_send.data, tcp_shutdown.finished))
 }
 
 /** What the program sends in one cycle. */
-fn outgoing<K>(lines: dict<K, str>, finished: dict<K, bool>) -> atomic<TcpOutput> {
-    when modified(lines, finished) && valid([]) {
-        var next: list<str> = []
+fn outgoing<K>(data: dict<K, bytes>, finished: dict<K, bool>) -> atomic<TcpOutput> {
+    when modified(data, finished) && valid([]) {
+        var next: list<bytes> = []
         var shutdown = false
-        if modified(lines) {
-            for id, line in delta_value(lines).updated { append(next, line) }
+        if modified(data) {
+            for id, sent in delta_value(data).updated { append(next, sent) }
         }
         if modified(finished) {
             for id, done in delta_value(finished).updated { if done { shutdown = true } }
         }
-        return TcpOutput(lines: next, shutdown: shutdown)
+        return TcpOutput(data: next, shutdown: shutdown)
     }
 }

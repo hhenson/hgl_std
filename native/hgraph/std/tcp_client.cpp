@@ -1,14 +1,11 @@
 #include "std/tcp_client.hpp"
 
-#include "std/line_reader.hpp"
-
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <optional>
-#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
@@ -37,8 +34,8 @@ constexpr int no_signal = MSG_NOSIGNAL;
 constexpr int no_signal = 0;
 #endif
 
-constexpr std::size_t read_size = 65'536;
-constexpr std::size_t write_size = 65'536;  // a longer line is written whole
+constexpr std::size_t read_size = 8'192;  // the most that one read takes (STDSOCKET-2)
+constexpr std::size_t write_size = 65'536;  // small pieces are joined up to about this
 
 // An open descriptor, closed with its object.
 class Descriptor {
@@ -250,8 +247,7 @@ struct TcpClient::Run {
     Run(TcpClientOptions given, TcpClientOutput& to)
         : options(std::move(given)),
           output(to),
-          place(options.host + " port " + std::to_string(options.port)),
-          lines(options.max_line_length) {}
+          place(options.host + " port " + std::to_string(options.port)) {}
 
     const TcpClientOptions options;
     TcpClientOutput& output;
@@ -279,16 +275,14 @@ struct TcpClient::Run {
     bool stopping = true;  // until the first `start`
     bool connected = false;
     bool shutdown_asked = false;
-    bool writer_ended = false;  // this side has ended: every line is written
-    std::size_t unsent = 0;     // the lines not wholly with the system yet
+    bool writer_ended = false;  // this side has ended: every byte is written
+    std::size_t unsent = 0;     // the bytes not with the system yet, at most `max_unsent`
     std::deque<std::string> queue;
     std::optional<TcpFailure> failure;  // the first, for the reading thread to give
 
     // The reading thread's own, but for `socket`: the writing thread uses that once
     // `connected` is set, and has ended before it is closed.
-    LineReader lines;
     std::vector<char> buffer;
-    std::uint64_t line_count = 0;
     Descriptor socket;
 
     void event(TcpEvent what) const {
@@ -319,8 +313,8 @@ struct TcpClient::Run {
     // Called under `mutex`, and said after it.
     Wakes both() const { return {reader_wake, writer_wake}; }
 
-    // Keeps the failure for the reading thread to give, unless one came before it. No
-    // line is sent from here on.
+    // Keeps the failure for the reading thread to give, unless one came before it.
+    // Nothing is sent from here on.
     void note(TcpFailure what) {
         Wakes wakes;
         {
@@ -333,20 +327,24 @@ struct TcpClient::Run {
     }
 
     void send(std::vector<std::string>&& given, bool shutdown) {
+        // First of all, so that empty bytes do nothing after a shutdown too (STDSOCKET-3).
+        std::erase_if(given, [](const std::string& piece) { return piece.empty(); });
+        std::size_t size = 0;
+        for (const auto& piece : given) size += piece.size();
         Wakes wakes;
         {
             const std::lock_guard lock(mutex);
             if (stopping || failure) return;
-            if (!given.empty() && shutdown_asked) {
+            if (size > 0 && shutdown_asked) {
                 failure = TcpFailure{"std.socket.write",
-                                     "a line was sent to " + place + " after the shutdown"};
-            } else if (given.size() > options.max_unsent - unsent) {
+                                     "bytes were sent to " + place + " after the shutdown"};
+            } else if (size > options.max_unsent - unsent) {
                 failure = TcpFailure{"std.socket.unsent_limit",
                                      "more than " + std::to_string(options.max_unsent) +
-                                         " lines wait to be written to " + place};
+                                         " bytes wait to be written to " + place};
             } else {
-                unsent += given.size();
-                for (auto& text : given) queue.push_back(std::move(text));
+                unsent += size;
+                for (auto& piece : given) queue.push_back(std::move(piece));
                 shutdown_asked = shutdown_asked || shutdown;
             }
             wakes = both();
@@ -358,10 +356,8 @@ struct TcpClient::Run {
     // ---- The writing thread ----
 
     void write() {
-        std::string batch;               // the lines being written, with their LFs
-        std::vector<std::size_t> ends;   // where each ends in `batch`
-        std::size_t sent = 0;            // how much of `batch` is with the system
-        std::size_t whole = 0;           // how many of `ends` that covers
+        std::string batch;     // the bytes being written
+        std::size_t sent = 0;  // how much of `batch` is with the system
         for (;;) {
             writer_wake->clear();
             bool shutdown = false;
@@ -371,8 +367,6 @@ struct TcpClient::Run {
                 if (connected && batch.empty()) {
                     while (!queue.empty() && batch.size() < write_size) {
                         batch += queue.front();
-                        batch += '\n';
-                        ends.push_back(batch.size());
                         queue.pop_front();
                     }
                     shutdown = batch.empty() && shutdown_asked;
@@ -403,17 +397,13 @@ struct TcpClient::Run {
                 continue;
             }
             sent += static_cast<std::size_t>(count);
-            const std::size_t before = whole;
-            while (whole < ends.size() && ends[whole] <= sent) ++whole;
             {
                 const std::lock_guard lock(mutex);
-                unsent -= whole - before;
+                unsent -= static_cast<std::size_t>(count);
             }
             if (sent == batch.size()) {
                 batch.clear();
-                ends.clear();
                 sent = 0;
-                whole = 0;
                 event(TcpEvent::written);
             }
         }
@@ -461,36 +451,14 @@ struct TcpClient::Run {
         return fail({"std.socket.connect", "cannot connect to " + place + ": " + why});
     }
 
-    void give(std::string&& text) {
-        ++line_count;
-        if (!stopped()) output.line(std::move(text));
+    // Gives the first `count` bytes of the buffer, as they were read.
+    void give(std::size_t count) {
+        if (!stopped()) output.received(std::string(buffer.data(), count));
     }
 
-    bool check(LineError error) {
-        const auto line = [this] {
-            return "line " + std::to_string(line_count + 1) + " from " + place;
-        };
-        switch (error) {
-        case LineError::none:
-            return true;
-        case LineError::encoding:
-            return fail({"std.socket.encoding", line() + " is not UTF-8"});
-        case LineError::line_length:
-            return fail({"std.socket.line_length", line() + " is longer than " +
-                                                       std::to_string(options.max_line_length) +
-                                                       " bytes"});
-        }
-        return true;
-    }
-
-    bool take(std::size_t count) {
-        return check(lines.feed(std::string_view(buffer.data(), count),
-                                [this](std::string&& text) { give(std::move(text)); }));
-    }
-
-    // A failure that another thread noted, after the complete lines that have arrived
+    // A failure that another thread noted, after the bytes that have arrived
     // (STDSOCKET-12). The count is taken once: the other side may never cease to send.
-    bool fail_after_lines(const TcpFailure& what) {
+    bool fail_after_bytes(const TcpFailure& what) {
         int arrived = 0;
         if (::ioctl(socket.get(), FIONREAD, &arrived) != 0) arrived = 0;
         while (arrived > 0 && !stopped()) {
@@ -498,7 +466,7 @@ struct TcpClient::Run {
                                       std::min(buffer.size(), static_cast<std::size_t>(arrived)), 0);
             if (count < 0 && errno == EINTR) continue;
             if (count <= 0) break;
-            if (!take(static_cast<std::size_t>(count))) return false;
+            give(static_cast<std::size_t>(count));
             arrived -= static_cast<int>(count);
         }
         return fail(what);
@@ -553,7 +521,7 @@ struct TcpClient::Run {
             if (woken == Woken::socket) {
                 error = socket_error(tried.get());
                 // A refusal is ECONNREFUSED. These two are of a connection that was made
-                // and is broken already, whose lines may have arrived.
+                // and is broken already, whose bytes may have arrived.
                 broken = error == ECONNRESET || error == EPIPE;
                 break;
             }
@@ -569,7 +537,7 @@ struct TcpClient::Run {
             connected = true;
         }
         // The system has told this error and does not tell it again: noted, it is given
-        // after the lines.
+        // after the bytes.
         if (broken) {
             note({"std.socket.read", "cannot read from " + place + ": " + text_of(error)});
         }
@@ -603,12 +571,12 @@ struct TcpClient::Run {
         return connect_failed(why);
     }
 
-    // Gives the lines until the other side ends (STDSOCKET-9).
+    // Gives the bytes until the other side ends (STDSOCKET-9).
     bool read_to_end() {
         for (;;) {
             reader_wake->clear();
             if (stopped()) return false;
-            if (const auto what = noted()) return fail_after_lines(*what);
+            if (const auto what = noted()) return fail_after_bytes(*what);
             ssize_t count = 0;
             int error = 0;
             {
@@ -617,12 +585,9 @@ struct TcpClient::Run {
                 error = count < 0 ? errno : 0;
             }
             if (count > 0) {
-                if (!take(static_cast<std::size_t>(count))) return false;
+                give(static_cast<std::size_t>(count));
             } else if (count == 0) {
                 if (noted()) continue;  // no end: the connection is broken (`io`)
-                if (!check(lines.finish([this](std::string&& text) { give(std::move(text)); }))) {
-                    return false;
-                }
                 if (stopped()) return false;
                 output.end();
                 return true;
@@ -636,7 +601,7 @@ struct TcpClient::Run {
     }
 
     // The program can still send, and a send can still fail: also once both sides have
-    // ended, where a line comes after the shutdown.
+    // ended, where bytes come after the shutdown.
     void after_end() {
         bool watching = true;
         for (;;) {
@@ -714,8 +679,6 @@ struct TcpClient::Run {
         // A time of years, so that the sum below stays in the clock's range.
         const std::chrono::microseconds longest = std::chrono::hours(24 * 3'650);
         deadline = Clock::now() + std::min(options.connect_timeout, longest);
-        lines.reset();
-        line_count = 0;
         {
             const std::lock_guard lock(mutex);
             reader_wake = std::move(to_reader);
@@ -762,8 +725,8 @@ TcpClient::~TcpClient() {
 
 void TcpClient::start() { run_->start(); }
 
-void TcpClient::send(std::vector<std::string> lines, bool shutdown) {
-    run_->send(std::move(lines), shutdown);
+void TcpClient::send(std::vector<std::string> pieces, bool shutdown) {
+    run_->send(std::move(pieces), shutdown);
 }
 
 void TcpClient::stop() { run_->stop(); }

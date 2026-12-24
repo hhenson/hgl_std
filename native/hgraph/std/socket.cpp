@@ -29,8 +29,10 @@ public:
 
     void on_input(const TcpOutput_hgl& value) override
     {
-        client_.send(::std::vector<::std::string>(value.lines_hgl.begin(), value.lines_hgl.end()),
-                     value.shutdown_hgl);
+        ::std::vector<::std::string> pieces;
+        pieces.reserve(value.data_hgl.size());
+        for (const ::hgraph::Bytes& bytes : value.data_hgl) pieces.push_back(bytes.data);
+        client_.send(::std::move(pieces), value.shutdown_hgl);
     }
 
 private:
@@ -47,19 +49,17 @@ private:
             client.keep_alive =
                 ::std::chrono::duration_cast<::std::chrono::microseconds>(*given.keep_alive_hgl);
         }
-        // Below zero is zero, for both limits.
-        client.max_line_length =
-            static_cast<::std::size_t>(::std::max<::hgraph::Int>(given.max_line_length_hgl, 0));
+        // Below zero is zero (STDSOCKET-5).
         client.max_unsent = static_cast<::std::size_t>(::std::max<::hgraph::Int>(given.max_unsent_hgl, 0));
         return client;
     }
 
-    void line(::std::string&& text) override
+    void received(::std::string&& bytes) override
     {
-        out_.send_blocking(::std::optional<::hgraph::Str>(::std::move(text)));
+        out_.send_blocking(::std::optional<::hgraph::Bytes>(::hgraph::Bytes{::std::move(bytes)}));
     }
 
-    void end() override { out_.send_blocking(::std::optional<::hgraph::Str>()); }
+    void end() override { out_.send_blocking(::std::optional<::hgraph::Bytes>()); }
 
     // The value first: from the terminal `failed` on, an offer adds nothing (CSVC-40).
     void failed(const ::hgl_std::TcpFailure& failure) override

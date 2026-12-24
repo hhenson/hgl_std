@@ -6,8 +6,7 @@ that reads and writes, the client first
 [110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489)), the name `tcp_shutdown`
 ([hgl_std#39, comment 122440](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39#issuecomment-122440)),
 and bytes both ways, in place of lines of text
-([hgl_std#87](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/87), 2026-12-24). The module
-has the form with lines until part 2 of that issue lands.
+([hgl_std#87](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/87), 2026-12-24).
 
 `std.socket` is the contract page of the module (STD-16): a TCP client that
 receives and sends bytes.
