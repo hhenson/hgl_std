@@ -1,10 +1,15 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-7, proposed. The name `clip` is agreed, and so is
-that its limits are arguments (owner, 2026-12-22,
+Status: STDMATH-1 to STDMATH-9 and STDMATH-16 to STDMATH-21, proposed. The
+name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
-NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. `clip` is
-declared in [std.math](../hgl/std/math.hgl), and its tests are in
+NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
+too are the names `ln` and `normal_cdf` (owner, 2026-12-22,
+[comment 110546](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110546)),
+and both settings of `normal_cdf` in braces
+([comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)).
+The functions are declared in [std.math](../hgl/std/math.hgl), their natives in
+[the part `native`](../hgl/std/math/native.hgl), and their tests are in
 [tests/math.hgl](../tests/math.hgl).
 
 `std.math` is the contract page of the module (STD-16). The
@@ -17,6 +22,9 @@ Mathematics beyond core's basic operations (STD-33).
 | Declaration | Gives |
 | --- | --- |
 | `const fn clip<T>(value: T, low: T, high: T) -> T` | `value`, kept between two limits |
+| `operator exp<T>(value: T) -> f64` | e to the power `value` |
+| `operator ln<T>(value: T) -> f64` | The natural logarithm of `value` |
+| `const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64` | The fraction of a normal distribution at or below `value` |
 
 ## Rules
 
@@ -63,6 +71,96 @@ assert eval in_range(reading: [12.0, _, 3.0], high: [10.0, 11.0, _]) == [10.0, 1
 In the second cycle the limit alone ticks: the reading held is 12.0, and the
 result is the new limit.
 
+### exp and ln
+
+```hgl
+impl const fn exp(value: f64) -> f64
+impl const fn exp(value: i64) -> f64
+impl const fn ln(value: f64) -> f64
+impl const fn ln(value: i64) -> f64
+```
+
+- **STDMATH-8.** Proposed. `exp(value)` is e to the power `value`, and
+  `ln(value)` is the natural logarithm. Each takes an `f64` or an `i64` and
+  gives an `f64`.
+- **STDMATH-9.** Proposed. They fail for no argument and follow IEEE, as
+  core's arithmetic does (NUM-2): `ln(0.0)` is negative infinity, `ln(-1.0)`
+  is NaN, and `exp(1000.0)` is infinity.
+
+A price from its logarithmic return, and the return back:
+
+```hgl
+use std.math::{exp, ln}
+
+const fn price_after(start: f64, log_return: f64) -> f64 => start * exp(log_return)
+
+assert ln(price_after(100.0, 0.25) / 100.0) =={rel: 1e-12} 0.25
+```
+
+### normal_cdf
+
+```hgl
+const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64
+    expect standard_deviation > 0.0 raises "std.math.standard_deviation"
+```
+
+- **STDMATH-16.** Proposed. `normal_cdf(value)` gives the fraction of a normal
+  distribution at or below `value`: about `0.975002` for `normal_cdf(1.96)`.
+  The settings `mean` and `standard_deviation` choose the distribution, and
+  default to 0 and 1: `normal_cdf{mean: 100.0, standard_deviation: 15.0}(130.0)`
+  is about `0.977250`.
+- **STDMATH-17.** Proposed. A deviation that is zero, negative or NaN fails
+  with `std.math.standard_deviation`, when FN-20 says.
+- **STDMATH-18.** Proposed. The native computes `erfc(-value / sqrt(2)) / 2`,
+  which keeps the digits of a small fraction. For the fraction above a large
+  value, call it with `-value`: `1.0 - normal_cdf(9.0)` is `0.0`.
+- **STDMATH-19.** Proposed. In a graph the two settings are fixed where the
+  graph is built (EXPR-14). For a mean or a deviation on a connection, write
+  `normal_cdf((value - mean) / deviation)`.
+
+A test score's place among all scores:
+
+```hgl
+use std.math::{normal_cdf}
+
+fn place(score: f64) -> f64 => normal_cdf{mean: 100.0, standard_deviation: 15.0}(score)
+
+assert eval place(score: [100.0, _, 100.0]) == [0.5, _, 0.5]
+```
+
+### exp, ln and normal_cdf
+
+- **STDMATH-20.** Proposed. The last digits of the natives can differ between
+  platforms, so a test compares with a tolerance, `=={rel: 1e-12}`.
+- **STDMATH-21.** Proposed. On a connection each is its lift and nothing else
+  (STD-19, FN-6), as STDMATH-6 says of `clip`.
+
+## Natives
+
+Each native is one that STD-23 admits. The behaviour is not core's: these are
+advanced mathematics (STD-2), and the library writes no approximation of what a
+platform computes (STD-8).
+
+```hgl
+native const fn exp_f64(value: f64) -> f64
+native const fn ln_f64(value: f64) -> f64
+native const fn standard_normal_cdf(value: f64) -> f64
+```
+
+All are private to `std.math`. A provider supplies:
+
+| Native | As these say |
+| --- | --- |
+| `exp_f64` | STDMATH-8, STDMATH-9 |
+| `ln_f64` | STDMATH-8, STDMATH-9 |
+| `standard_normal_cdf` | STDMATH-18, for any `f64`: `normal_cdf` has applied the settings |
+
+None keeps state or does input or output. The provider for hgraph is
+[native/hgraph/std/math.cpp](../native/hgraph/std/math.cpp), against the header
+[`hgl prepare`](../native/hgraph/std/math.hpp) writes.
+
 ## Core boundary
 
-`std.math` is HGL over core's `<`, `>` and `<=`, and needs no native (STD-2).
+`clip` is HGL over core's `<`, `>` and `<=`, and needs no native (STD-2). `exp`,
+`ln` and `normal_cdf` are HGL over the natives above, core's `convert` and its
+arithmetic.

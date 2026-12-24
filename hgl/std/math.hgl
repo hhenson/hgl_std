@@ -4,6 +4,8 @@ module std.math
 errors {
     /** The low limit is above the high one, or a limit is NaN (STDMATH-4). */
     "std.math.clip_range",
+    /** The standard deviation is zero, negative or NaN (STDMATH-17). */
+    "std.math.standard_deviation",
 }
 
 /**
@@ -49,3 +51,112 @@ export const fn clip<T>(value: T, low: T, high: T) -> T
     if value > high { return high }
     return value
 }
+
+/**
+e to the power `value`.
+
+It fails for no argument and follows IEEE: a result too great for an `f64` is
+infinity, and NaN gives NaN. The last digits can differ between platforms.
+
+On a connection `exp` is the lift of its candidates: it is evaluated at each
+tick of `value`, and writes the result, an equal one included.
+
+Type Args:
+    T: The type of the exponent. `std.math` has candidates for `f64` and
+        `i64`.
+
+Args:
+    value: The exponent.
+
+Returns:
+    The power, an `f64`.
+
+Examples:
+    ~~~hgl
+    assert exp(0.0) == 1.0
+    assert exp(1) =={rel: 1e-12} 2.718281828459045
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-8, STDMATH-9, STDMATH-20, STDMATH-21
+*/
+export operator exp<T>(value: T) -> f64
+
+/**
+The natural logarithm of `value`: the power of e that gives it.
+
+It fails for no argument and follows IEEE: zero gives negative infinity, and a
+value below zero, or NaN, gives NaN. The last digits can differ between
+platforms.
+
+On a connection `ln` is the lift of its candidates: it is evaluated at each
+tick of `value`, and writes the result, an equal one included.
+
+Type Args:
+    T: The type of the value. `std.math` has candidates for `f64` and `i64`.
+
+Args:
+    value: The value to take the logarithm of.
+
+Returns:
+    The logarithm, an `f64`.
+
+Examples:
+    ~~~hgl
+    assert ln(1.0) == 0.0
+    assert ln(10) =={rel: 1e-12} 2.302585092994046
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-8, STDMATH-9, STDMATH-20, STDMATH-21
+*/
+export operator ln<T>(value: T) -> f64
+
+/** The candidate for an `f64`. */
+impl const fn exp(value: f64) -> f64 => exp_f64(value)
+
+/** The candidate for an `i64`, taken as an `f64`. */
+impl const fn exp(value: i64) -> f64 => exp_f64(convert<f64>(value))
+
+/** The candidate for an `f64`. */
+impl const fn ln(value: f64) -> f64 => ln_f64(value)
+
+/** The candidate for an `i64`, taken as an `f64`. */
+impl const fn ln(value: i64) -> f64 => ln_f64(convert<f64>(value))
+
+/**
+The fraction of a normal distribution that is at or below `value`.
+
+For the fraction above a large value, call it with the value on the other side
+of the mean, `-value` for a mean of 0: `1.0 - normal_cdf(9.0)` is `0.0`. The
+last digits can differ between platforms.
+
+On a connection `normal_cdf` is its lift: it is evaluated at each tick of
+`value`, and writes the result, an equal one included. For a mean or a
+deviation that is a connection, write `normal_cdf((value - mean) / deviation)`.
+
+Args:
+    mean: The mean of the distribution. Fixed where a graph is built.
+    standard_deviation: Its standard deviation. Above zero, and not NaN. Fixed
+        where a graph is built.
+    value: The value up to which the distribution is counted.
+
+Returns:
+    The fraction, from 0 to 1. A NaN `value` gives NaN.
+
+Raises:
+    std.math.standard_deviation: `standard_deviation` is zero, negative or NaN.
+
+Examples:
+    ~~~hgl
+    assert normal_cdf(0.0) == 0.5
+    assert normal_cdf(1.96) =={rel: 1e-12} 0.9750021048517795
+    assert normal_cdf{mean: 100.0, standard_deviation: 15.0}(130.0) =={rel: 1e-12} 0.9772498680518208
+    ~~~
+
+Rules:
+    STD-37, STDMATH-16, STDMATH-17, STDMATH-18, STDMATH-19, STDMATH-20, STDMATH-21
+*/
+export const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64
+    expect standard_deviation > 0.0 raises "std.math.standard_deviation"
+    => standard_normal_cdf((value - mean) / standard_deviation)
