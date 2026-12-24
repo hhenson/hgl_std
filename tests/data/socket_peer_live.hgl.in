@@ -1,6 +1,6 @@
 module std_tests.socket_peer_live
 
-use std.socket::{TcpOutput, tcp_client, tcp_lines}
+use std.socket::{TcpOutput, tcp_client, tcp_client_service, tcp_connection, tcp_received, tcp_send}
 use std.stream::{cumulative_sum}
 use std.text::{split}
 
@@ -12,61 +12,86 @@ use std.text::{split}
 #
 # `length` ends each run, and decides something only where a test says so.
 
-feed received() -> result<str?, error>
+feed received() -> result<bytes?, error>
 
-# Built in functions: a source that yields a literal with a list of texts in it
-# stops GCC 15.2 (hgl-compiler#2645).
-const fn greeting() -> TcpOutput => TcpOutput(lines: ["hello"], shutdown: false)
-const fn farewell() -> TcpOutput => TcpOutput(lines: ["hello"], shutdown: true)
-const fn tick() -> TcpOutput => TcpOutput(lines: ["tick"], shutdown: false)
+const fn greeting() -> TcpOutput => TcpOutput(data: [convert<bytes>("hello")], shutdown: false)
+const fn farewell() -> TcpOutput => TcpOutput(data: [convert<bytes>("hello")], shutdown: true)
+const fn tick() -> TcpOutput => TcpOutput(data: [convert<bytes>("tick")], shutdown: false)
 
-/** 8,194 lines, about 8 MB, which is more than the system holds: "first", 8,192 of 1,024 bytes, "last". */
+/**
+8,194 values, 8,388,617 bytes, which is more than the system holds: "first", 8,192 of
+1,024 bytes, "last".
+*/
 const fn backlog() -> TcpOutput {
     var line = "x"
     for step in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] { line = line + line }
     var middle = line + ","
     for step in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] { middle = middle + middle }
-    return TcpOutput(lines: split("first," + middle + "last", ","), shutdown: true)
+    let texts = split("first," + middle + "last", ",")
+    return TcpOutput(data: [for text in texts: convert<bytes>(text)], shutdown: true)
 }
 
 fn ticks() -> atomic<TcpOutput> {
     while { yield 100ms: tick() }
 }
 
-adaptor greeter serves received { received = tcp_lines(greeting()) }
-adaptor leaver serves received { received = tcp_lines(farewell()) }
-adaptor hoarder serves received { received = tcp_lines(backlog()) }
-adaptor ticker serves received { received = tcp_lines(ticks()) }
+adaptor greeter serves received { received = tcp_connection(greeting()) }
+adaptor leaver serves received { received = tcp_connection(farewell()) }
+adaptor hoarder serves received { received = tcp_connection(backlog()) }
+adaptor ticker serves received { received = tcp_connection(ticks()) }
 
-/** One word for each publication, so that a trace is easy to compare. */
-fn word(line: result<str?, error>) -> str {
+/** The bytes as text, `|END` for the end, and `|` and its code for a failure. */
+fn word(piece: result<bytes?, error>) -> str {
     when {
-        if is_err(line) {
-            let code = line.error.code
-            return if code == null { "no code" } else { code }
+        if is_err(piece) {
+            let code = piece.error.code
+            return if code == null { "|no code" } else { "|" + code }
         }
-        let text = line.value
-        return if text == null { "END" } else { "[" + text + "]" }
+        let data = piece.value
+        return if data == null { "|END" } else { convert<str>(data, invalid: .fail) }
     }
 }
 
-const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
+/** All words as one text, because TCP may cut or join the pieces anywhere. */
+const fn joined(seen: list<tuple<datetime, str>>) -> str {
+    var text = ""
+    for cell in seen { text = text + cell[1] }
+    return text
+}
 
 fn first() -> str => word(received())
 
-const fn spaced(text: str) -> str => text + " "
-const fn beside(one: str, other: str) -> str => one + "| " + other
+const fn beside(one: str, other: str) -> str => one + " and " + other
 
-/** Every word so far of the connection at "open", and of the one at "ended". */
+/** All so far of the connection at "open", and of the one at "ended". */
 fn both() -> str => beside(
-    cumulative_sum(spaced(word(received{path: "open"}()))),
-    cumulative_sum(spaced(word(received{path: "ended"}())))
+    cumulative_sum(word(received{path: "open"}())),
+    cumulative_sum(word(received{path: "ended"}()))
 )
 
-const fn last(texts: list<str>) -> str {
+const fn last(seen: list<tuple<datetime, str>>) -> str {
     var found = ""
-    for text in texts { found = text }
+    for cell in seen { found = cell[1] }
     return found
+}
+
+/** `|END` for the end, and `|` and its code for a failure. Bytes give nothing. */
+fn closing(piece: result<bytes?, error>) -> str {
+    when {
+        if is_err(piece) {
+            let code = piece.error.code
+            return if code == null { "|no code" } else { "|" + code }
+        }
+        let data = piece.value
+        if data == null { return "|END" }
+    }
+}
+
+/** Sends back what it receives, and says how the receiving ended. */
+fn echoed() -> str {
+    let piece = tcp_received()
+    tcp_send(not_null(ok_value(piece)))
+    return closing(piece)
 }
 
 /**
@@ -81,7 +106,7 @@ Rules:
 integration_test the_run_ends_while_connected {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $the_run_ends_while_connected}
-    assert words(run{length: 5s} first()) == ["[one]"]
+    assert joined(run{length: 5s} first()) == "one"
 }
 
 /**
@@ -97,11 +122,11 @@ Rules:
 integration_test the_run_ends_while_connecting {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $the_run_ends_while_connecting, connect_timeout: 120s}
-    assert words(run{length: 3s} first()) == []
+    assert joined(run{length: 3s} first()) == ""
 }
 
 /**
-A line and the shutdown, sent while the connect is pending, wait for the
+Bytes and the shutdown, sent while the connect is pending, wait for the
 connection.
 
 Status:
@@ -113,12 +138,12 @@ Rules:
 integration_test a_shutdown_while_connecting {
     bind leaver
     bind tcp_client{host: "127.0.0.1", port: $a_shutdown_while_connecting}
-    assert words(run{length: 15s} first()) == ["[answer]", "END"]
+    assert joined(run{length: 15s} first()) == "answer|END"
 }
 
 /**
-A shutdown behind more lines than the system holds: every line is written
-before this side ends.
+A shutdown behind more bytes than the system holds: every byte is written
+before this side ends. They are more than `max_unsent` is by default.
 
 Status:
     proposed
@@ -128,39 +153,24 @@ Rules:
 */
 integration_test a_shutdown_behind_a_backlog {
     bind hoarder
-    bind tcp_client{host: "127.0.0.1", port: $a_shutdown_behind_a_backlog}
-    assert words(run{length: 15s} first()) == ["[all]", "END"]
+    bind tcp_client{host: "127.0.0.1", port: $a_shutdown_behind_a_backlog, max_unsent: 16_777_216}
+    assert joined(run{length: 15s} first()) == "all|END"
 }
 
 /**
-A line in several parts, a line end and a character divided among them, and
-two lines in one part.
+A character that two pieces divide: each piece is given as it came, and the
+program sends both back. The peer checks the bytes, and no failure comes of them.
 
 Status:
     proposed
 
 Rules:
-    STDSOCKET-1
+    STDSOCKET-1, STDSOCKET-3
 */
-integration_test lines_and_parts_differ {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $lines_and_parts_differ}
-    assert words(run{length: 5s} first()) == ["[ab]", "[twö]", "[one]", "[two]", "END"]
-}
-
-/**
-A line longer than `max_line_length` is a failure, after the line before it.
-
-Status:
-    proposed
-
-Rules:
-    STDSOCKET-12
-*/
-integration_test a_line_is_too_long {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $a_line_is_too_long, max_line_length: 4}
-    assert words(run{length: 5s} first()) == ["[abcd]", "std.socket.line_length"]
+integration_test two_pieces_divide_a_character {
+    bind tcp_client_service
+    bind tcp_client{host: "127.0.0.1", port: $two_pieces_divide_a_character}
+    assert joined(run{length: 5s} echoed()) == "|END"
 }
 
 /**
@@ -175,7 +185,7 @@ Rules:
 integration_test the_peer_closes {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $the_peer_closes}
-    assert words(run{length: 5s} first()) == ["[one]", "END"]
+    assert joined(run{length: 5s} first()) == "one|END"
 }
 
 /**
@@ -190,7 +200,7 @@ Rules:
 integration_test the_peer_resets {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $the_peer_resets}
-    assert words(run{length: 5s} first()) == ["[one]", "std.socket.read"]
+    assert joined(run{length: 5s} first()) == "one|std.socket.read"
 }
 
 /**
@@ -205,7 +215,7 @@ Rules:
 integration_test a_write_fails_after_the_end {
     bind ticker
     bind tcp_client{host: "127.0.0.1", port: $a_write_fails_after_the_end}
-    assert words(run{length: 10s} first()) == ["END", "std.socket.write"]
+    assert joined(run{length: 10s} first()) == "|END|std.socket.write"
 }
 
 /**
@@ -220,7 +230,7 @@ Rules:
 integration_test nobody_listens {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $nobody_listens}
-    assert words(run{length: 5s} first()) == ["std.socket.connect"]
+    assert joined(run{length: 5s} first()) == "|std.socket.connect"
 }
 
 /**
@@ -236,7 +246,7 @@ Rules:
 integration_test nobody_answers {
     bind greeter
     bind tcp_client{host: "127.0.0.1", port: $nobody_answers, connect_timeout: 1s}
-    assert words(run{length: 5s} first()) == ["std.socket.connect"]
+    assert joined(run{length: 5s} first()) == "|std.socket.connect"
 }
 
 /**
@@ -256,5 +266,5 @@ integration_test the_other_host_vanishes {
     bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes, keep_alive: 1s} at "open"
     bind greeter at "ended"
     bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes_after_its_end, keep_alive: 1s} at "ended"
-    assert last(words(run{length: 20s} both())) == "[one] [two] std.socket.read | [one] END std.socket.write "
+    assert last(run{length: 20s} both()) == "one|std.socket.read and one|END|std.socket.write"
 }

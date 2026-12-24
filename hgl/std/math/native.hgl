@@ -1,0 +1,10 @@
+module std.math part native
+
+/** The work of `exp` (STDMATH-8, STDMATH-9). */
+native const fn exp_f64(value: f64) -> f64
+
+/** The work of `ln` (STDMATH-8, STDMATH-9). */
+native const fn ln_f64(value: f64) -> f64
+
+/** The work of `normal_cdf`, for a mean of 0 and a deviation of 1 (STDMATH-18). */
+native const fn standard_normal_cdf(value: f64) -> f64

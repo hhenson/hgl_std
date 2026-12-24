@@ -1,8 +1,8 @@
-// Bytes to lines of text, for the providers of std.file and std.socket (hgl_std#45).
+// Bytes to lines of text, for the provider of std.file (hgl_std#45).
 // Written by hand: no module is called std.line_reader, so `hgl prepare` writes no
 // header of this name. It does no input or output and uses no header of hgraph.
 // Every definition is here and `inline`: a provider is one source file for each module,
-// so two providers in one program share this reader.
+// so another provider in the program can share this reader.
 #pragma once
 
 #include <cstddef>

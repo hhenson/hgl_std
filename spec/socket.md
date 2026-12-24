@@ -1,53 +1,46 @@
 # std.socket
 
 Status: STDSOCKET-1 to STDSOCKET-16, proposed. The owner settled a TCP socket
-that reads and writes, lines of text both ways, and the client first
+that reads and writes, the client first
 ([hgl_std#1, comments 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248) (8) and
-[110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489)), and the names `tcp_shutdown`
-and `max_line_length`
-([hgl_std#39, comment 122440](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39#issuecomment-122440)).
-
-**Not in the library yet:** `tcp_received`, `tcp_send`, `tcp_shutdown` and
-`tcp_client_service` ([hgl_std#69](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/69)). The library
-has the channel `tcp_lines`, the struct `TcpOutput` and the native `tcp_client`.
+[110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489)), the name `tcp_shutdown`
+([hgl_std#39, comment 122440](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39#issuecomment-122440)),
+and bytes both ways, in place of lines of text
+([hgl_std#87](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/87), 2026-12-24).
 
 `std.socket` is the contract page of the module (STD-16): a TCP client that
-receives and sends lines.
+receives and sends bytes.
 
-This client answers each `PING` line with `PONG`.
+This client sends back what it receives.
 
 ```hgl
-module examples.ping
+module examples.echo
 
 use std.socket::{tcp_received, tcp_send}
 
-fn reply(line: result<str?, error>) -> str {
-    when is_ok(line) && line.value == "PING" { return "PONG" }
-}
-
-export fn answer() { tcp_send(reply(tcp_received())) }
+export fn echo() { tcp_send(not_null(ok_value(tcp_received()))) }
 ```
 
 ```hgl
-application examples.ping.live
+application examples.echo.live
 
-use examples.ping::{answer}
+use examples.echo::{echo}
 use std.socket::{tcp_client, tcp_client_service}
 
 bind tcp_client_service
 bind tcp_client{host: "localhost", port: 9000}
 
-run answer()
+run echo()
 ```
 
 | Declaration | Is |
 | --- | --- |
-| `feed tcp_received() -> result<str?, error>` | Each line received, then `ok(null)` for the end, or one `err` |
-| `publish tcp_send(line: str)` | Sends a line |
+| `feed tcp_received() -> result<bytes?, error>` | The bytes received, a piece at a time, then `ok(null)` for the end, or one `err` |
+| `publish tcp_send(data: bytes)` | Sends bytes |
 | `publish tcp_shutdown(finished: bool)` | Ends the program's side |
-| `adaptor tcp_client_service` | Serves the three over `tcp_lines` |
-| `channel tcp_lines(send: atomic<TcpOutput>) -> result<str?, error>` | The connection itself. A test binds an adaptor of its own for it |
-| `struct TcpOutput`, with `lines: list<str>` and `shutdown: bool` | What the program sends in one cycle |
+| `adaptor tcp_client_service` | Serves the three over `tcp_connection` |
+| `channel tcp_connection(send: atomic<TcpOutput>) -> result<bytes?, error>` | The connection itself. A test binds an adaptor of its own for it |
+| `struct TcpOutput`, with `data: list<bytes>` and `shutdown: bool` | What the program sends in one cycle |
 
 A program answers what it receives through `tcp_received` and `tcp_send`: that
 loop passes through the channel, which is allowed (SVC-39). With the channel
@@ -60,8 +53,8 @@ writes that loop in one adaptor (TIME-2).
 export native adaptor tcp_client{
     host: str, port: i64, connect_timeout: duration = 30s,
     keep_alive: duration? = 15s,
-    max_line_length: i64 = 1_048_576, max_unsent: i64 = 10_000,
-} serves tcp_lines
+    max_unsent: i64 = 8_388_608,
+} serves tcp_connection
 ```
 
 An exception to STD-2, agreed by the owner: core has no operation that opens a
@@ -70,13 +63,13 @@ connection, and HGL over core cannot write one.
 ## Rules
 
 **Receiving**
-- **STDSOCKET-1.** `tcp_received` gives each line the other side sends, as `ok(text)`, in a cycle of its own. Line ends and blank lines are as in `std.file` (STDFILE-2).
-- **STDSOCKET-2.** With `max_pending` lines waiting, the client stops reading, and TCP slows the other side. No line is dropped.
+- **STDSOCKET-1.** `tcp_received` gives the bytes the other side sends, in the order they arrive, as `ok(data)`. Each piece comes in a cycle of its own and has at least one byte. How long it can be is the client's affair, and no program may rely on it. Where a piece ends says nothing about the other side's writes: a message can come in several pieces, one piece can hold several messages, and a piece can end inside a UTF-8 character.
+- **STDSOCKET-2.** With `max_pending` pieces waiting, the client stops reading, and TCP slows the other side. No byte is dropped. The client reads at most 8,192 bytes at once, so about 78 MiB can wait in the program by default (10,000 pieces, CSVC-10). `bind{max_pending: 100} tcp_client{…}` lowers that.
 
 **Sending**
-- **STDSOCKET-3.** Each tick of `tcp_send` writes the text and then LF. For CRLF, end the text with `\r`. A text that contains LF arrives as several lines.
-- **STDSOCKET-4.** The lines of one caller are sent in order. Between two callers in one cycle no order is promised.
-- **STDSOCKET-5.** A cycle never waits for the network, so lines not yet written wait in a queue. A line sent before the connection is up waits there too. A send that would make more than `max_unsent` lines wait, 10,000 by default, fails the connection with `std.socket.unsent_limit`. A negative limit counts as 0. No line is dropped in silence.
+- **STDSOCKET-3.** Each tick of `tcp_send` writes the bytes it is given and adds nothing. Equal bytes are written again. Empty bytes do nothing.
+- **STDSOCKET-4.** The values of one caller are written in order. Between two callers in one cycle no order is promised, but each value is written whole, with no other inside it.
+- **STDSOCKET-5.** A cycle never waits for the network, so bytes not yet written wait in a queue. Bytes sent before the connection is up wait there too. A send that would make more than `max_unsent` bytes wait, 8 MiB by default, fails the connection with `std.socket.unsent_limit`, so one value larger than that always does. A negative limit counts as 0. No byte is dropped in silence.
 - **STDSOCKET-6.** Sending gives no receipt (SVC-18). To know that everything arrived, call `tcp_shutdown(true)` and wait for the other side's `ok(null)`, where the protocol has the other side close in reply.
 
 **Connecting**
@@ -84,26 +77,24 @@ connection, and HGL over core cannot write one.
 - **STDSOCKET-8.** It does not reconnect, and neither does a socket in Python, Rust or Java. It can be added as a setting later.
 
 **Closing.** Each side ends its own direction, as TCP does.
-- **STDSOCKET-9.** When the other side ends, unfinished text is a last line, and then comes one `ok(null)`. The program can still send.
-- **STDSOCKET-10.** `tcp_shutdown(true)` ends the program's side once every waiting line is written. Lines still arrive until the other side ends. A line sent afterwards fails with `std.socket.write`.
-- **STDSOCKET-11.** The connection closes when both sides have ended, or when the run ends. The end of a run does not wait, so lines not yet written are lost.
+- **STDSOCKET-9.** When the other side ends, one `ok(null)` comes after its last bytes. The program can still send.
+- **STDSOCKET-10.** `tcp_shutdown(true)` ends the program's side once every waiting byte is written. Bytes still arrive until the other side ends. Bytes sent afterwards fail with `std.socket.write`.
+- **STDSOCKET-11.** The connection closes when both sides have ended, or when the run ends. The end of a run does not wait, so bytes not yet written are lost.
 
 **Failure**
-- **STDSOCKET-12.** A failure gives one `err(e)`, after every complete line received before it. Nothing follows, and later sends are dropped. After `ok(null)` an `err(e)` can still come: `std.socket.write` where a later write fails, the connection breaks, or the other host no longer answers (STDSOCKET-16).
+- **STDSOCKET-12.** A failure gives one `err(e)`, after the bytes received before it. Nothing follows, and later sends are dropped. After `ok(null)` an `err(e)` can still come: `std.socket.write` where a later write fails, the connection breaks, or the other host no longer answers (STDSOCKET-16).
 
   | Code | When |
   | --- | --- |
   | `std.socket.connect` | The host is not found, nothing accepts in time, or `port` is not from 1 to 65535 |
-  | `std.socket.read`, `std.socket.write` | The connection breaks, the other host no longer answers (STDSOCKET-16), or a line is sent after `tcp_shutdown` |
-  | `std.socket.unsent_limit` | More than `max_unsent` lines wait to be written |
-  | `std.socket.encoding` | A received line is not UTF-8 |
-  | `std.socket.line_length` | A received line is longer than `max_line_length` bytes, its line end not counted. A negative limit counts as 0 |
+  | `std.socket.read`, `std.socket.write` | The connection breaks, the other host no longer answers (STDSOCKET-16), or bytes are sent after `tcp_shutdown` |
+  | `std.socket.unsent_limit` | More than `max_unsent` bytes wait to be written |
 
 **Other**
 - **STDSOCKET-13.** The channel's status is `connecting`, `connected`, and `not_connected` once both sides have ended. A failure ends the client with a terminal `failed` and the same error (CSVC-40).
-- **STDSOCKET-14.** Small lines are sent at once (`TCP_NODELAY`), as asyncio does. There is no TLS.
+- **STDSOCKET-14.** Small values are sent at once (`TCP_NODELAY`), as asyncio does. There is no TLS.
 - **STDSOCKET-15.** It runs in real time only (SVC-28). A second connection has a path of its own, as a second file has (STDFILE-11).
 - **STDSOCKET-16.** The client finds out when the other host is gone, also where the program only receives. When nothing has arrived for `keep_alive`, 15 seconds by default, it asks the other host's system, and asks again after each further `keep_alive`. The system there answers by itself, so a program that is only quiet is no failure. After nine questions without an answer the connection is broken: ten times `keep_alive` after the last sign of life, 2.5 minutes by default, the program gets `std.socket.read`, or `std.socket.write` where `ok(null)` came before.
   - `keep_alive: null` asks nothing. At zero or less, the connection fails at once with `std.socket.connect`.
   - The time is rounded up to whole seconds, and is at most 32,767 of them.
-  - While text that was sent is not yet confirmed, nothing is asked, and the system's own limit holds: 13 to 30 minutes on Linux.
+  - While bytes that were sent are not yet confirmed, nothing is asked, and the system's own limit holds: 13 to 30 minutes on Linux.

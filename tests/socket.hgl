@@ -1,0 +1,163 @@
+module std_tests.socket
+
+use std.socket::{TcpOutput, tcp_client_service, tcp_connection, tcp_received, tcp_send, tcp_shutdown}
+
+# An adaptor of HGL stands in for `tcp_client`, which runs in real time only
+# (STDSOCKET-15). It gives `pieces`, 1ms apart, and shows on `sent` what the program
+# sends. What it gives arrives one smallest step later (CSVC-12). HGL writes no literal of
+# `bytes`, so the tests write text, and its UTF-8 is what is sent and received.
+
+/** Each `TcpOutput` that has bytes or a shutdown, as text: `[a][b]END`. */
+feed sent() -> str
+
+const fn in_bytes(piece: result<str?, error>) -> result<bytes?, error> {
+    if is_err(piece) { return err(piece.error) }
+    let text = piece.value
+    if text == null { return ok(null) }
+    return ok(convert<bytes>(text))
+}
+
+fn written(const pieces: list<result<str?, error>>) -> result<bytes?, error> {
+    for piece in pieces { yield 1ms: in_bytes(piece) }
+}
+
+const fn text_of(output: TcpOutput) -> str {
+    var text = ""
+    for piece in output.data { text = text + "[" + convert<str>(piece, invalid: .fail) + "]" }
+    return if output.shutdown { text + "END" } else { text }
+}
+
+# An output with neither changes nothing on the connection, so it is not shown.
+fn shown(output: atomic<TcpOutput>) -> str {
+    when {
+        let text = text_of(output)
+        if text != "" { return text }
+    }
+}
+
+adaptor peer{pieces: list<result<str?, error>>} serves tcp_connection, sent {
+    tcp_connection = written(pieces)
+    sent = shown(tcp_connection.send)
+}
+
+fn sending(text: str) -> str {
+    tcp_send(convert<bytes>(text))
+    return sent()
+}
+
+fn sending_two(one: str, other: str) -> str {
+    tcp_send(convert<bytes>(one))
+    tcp_send(convert<bytes>(other))
+    return sent()
+}
+
+fn sending_and_ending(text: str, finished: bool) -> str {
+    tcp_send(convert<bytes>(text))
+    tcp_shutdown(finished)
+    return sent()
+}
+
+/**
+Bytes sent go out, and equal bytes sent again go out again. Nothing is added to them.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3
+*/
+test equal_bytes_go_out_again {
+    bind tcp_client_service
+    bind peer{pieces: []}
+    assert eval sending(text: ["a", "a", _, "a"]) == ["[a]", "[a]", _, "[a]"]
+}
+
+/**
+The values of one caller go out in order.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-4
+*/
+test the_values_of_one_caller_are_in_order {
+    bind tcp_client_service
+    bind peer{pieces: []}
+    assert eval sending(text: ["b", "a"]) == ["[b]", "[a]"]
+}
+
+/**
+Values of two callers in one cycle both go out, each whole. They are equal here, because no
+order is promised between them. A caller that is silent sends nothing again.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3, STDSOCKET-4
+*/
+test two_callers_in_one_cycle_both_send {
+    bind tcp_client_service
+    bind peer{pieces: []}
+    assert eval sending_two(one: ["a", "b"], other: ["a", _]) == ["[a][a]", "[b]"]
+}
+
+/**
+Bytes and a shutdown in one cycle are one `TcpOutput` with both.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-10
+*/
+test bytes_and_a_shutdown_go_out_together {
+    bind tcp_client_service
+    bind peer{pieces: []}
+    assert eval sending_and_ending(text: ["a", "b"], finished: [_, true]) == ["[a]", "[b]END"]
+}
+
+/**
+A shutdown of `false` sends nothing that ends the connection, and a later `true`
+ends it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-10
+*/
+test a_shutdown_of_false_ends_nothing {
+    bind tcp_client_service
+    bind peer{pieces: []}
+    assert eval sending_and_ending(text: [_, "a"], finished: [false, _, true]) == [_, "[a]", "END"]
+}
+
+# The module `examples.echo` of spec/socket.md. scripts/socket-peer runs it against a
+# real peer.
+fn echo() { tcp_send(not_null(ok_value(tcp_received()))) }
+
+fn echoed() -> str {
+    echo()
+    return sent()
+}
+
+/**
+The program sends back each piece, an equal one again. The end and a failure send
+nothing.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-1, STDSOCKET-3, STDSOCKET-9, STDSOCKET-12
+*/
+test every_piece_is_sent_back_and_nothing_else {
+    bind tcp_client_service
+    bind peer{pieces: [
+        ok("a"), ok("a"), ok("b\n"), ok(null),
+        err(error(code: "std.socket.write", message: "the connection broke")),
+    ]}
+    assert eval echoed() == [1.001ms: "[a]", 2.001ms: "[a]", 3.001ms: "[b\n]"]
+}

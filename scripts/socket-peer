@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""One run of std.socket's `tcp_client` against a real peer: the step `socket-peer` of
+"""Two runs of std.socket's `tcp_client` against a real peer: the step `socket-peer` of
 tests.toml. Run from the top of the tree that std-pack.tar is unpacked in.
 
-The peer is this script, on a free port of the loopback address. It writes a program that
-binds the client to that port, runs it with `hgl run`, and checks both sides. The port is
-in the source, because what starts an application cannot replace an option of a `bind`
-(SVC-11).
+The peer is this script, on a free port of the loopback address. For each run it writes a
+program that binds the client to that port, runs it with `hgl run`, and checks both sides.
+The first uses the channel alone. The second is `examples.echo` of spec/socket.md, over the
+services. The port is in the source, because what starts an application cannot replace an
+option of a `bind` (SVC-11).
 """
 
 import os
+import random
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 # The program's own source and the library's are one project: a library that a project
@@ -23,22 +26,25 @@ MANIFEST = 'source = ["hgl", "app"]\n'
 MODULE = """\
 module socket_peer
 
-use std.socket::{TcpOutput, tcp_lines}
+use std.socket::{TcpOutput, tcp_connection}
 
-export feed received() -> result<str?, error>
+export feed received() -> result<bytes?, error>
 
-const fn greeting() -> TcpOutput => TcpOutput(lines: ["hello", "", "gr\u00fcezi"], shutdown: true)
+const fn greeting() -> TcpOutput => TcpOutput(
+    data: [convert<bytes>("hello"), convert<bytes>(""), convert<bytes>("gr\u00fcezi")],
+    shutdown: true,
+)
 
-export adaptor connection serves received { received = tcp_lines(greeting()) }
+export adaptor connection serves received { received = tcp_connection(greeting()) }
 
-fn word(line: result<str?, error>) -> str {
+fn word(piece: result<bytes?, error>) -> str {
     when {
-        if is_err(line) {
-            let code = line.error.code
-            return if code == null { "no code" } else { code }
+        if is_err(piece) {
+            let code = piece.error.code
+            return if code == null { "|no code" } else { "|" + code }
         }
-        let text = line.value
-        return if text == null { "END" } else { "[" + text + "]" }
+        let data = piece.value
+        return if data == null { "|END" } else { convert<str>(data, invalid: .fail) }
     }
 }
 
@@ -60,9 +66,36 @@ bind tcp_client{{host: "127.0.0.1", port: {port}}}
 run peer::words()
 """
 
-SENT = "hello\n\ngr\u00fcezi\n".encode()
-ANSWER = "one\r\n\ntw\u00f6".encode()
-PUBLISHED = ["[one]", "[]", "[tw\u00f6]", "END"]
+SENT = "hellogr\u00fcezi".encode()
+ANSWER = b"one,two"
+PUBLISHED = "one,two|END"  # joined: TCP may cut the answer anywhere
+
+# The module of spec/socket.md. Its application there has no `length`.
+ECHO_MODULE = """\
+module examples.echo
+
+use std.socket::{tcp_received, tcp_send}
+
+export fn echo() { tcp_send(not_null(ok_value(tcp_received()))) }
+"""
+
+ECHO_APPLICATION = """\
+application examples.echo.live
+
+use examples.echo::{{echo}}
+use std.socket::{{tcp_client, tcp_client_service}}
+
+inject run_config{{length: 10s}}
+
+bind tcp_client_service
+bind tcp_client{{host: "127.0.0.1", port: {port}}}
+
+run echo()
+"""
+
+# 1 MiB, more than one read or one write takes, with every byte value in it. The same bytes
+# in every run.
+ECHOED = bytes(range(256)) + random.Random(90).randbytes((1 << 20) - 256)
 
 
 def fail(what):
@@ -70,8 +103,8 @@ def fail(what):
     sys.exit(1)
 
 
-def serve(listener, program):
-    """Reads to the client's end, and answers. None where the program ends first."""
+def serve(listener, program, talk):
+    """What `talk` received of the client. None where the program ends first."""
     listener.settimeout(1)
     while True:
         try:
@@ -82,17 +115,45 @@ def serve(listener, program):
                 return None
     with connection:
         connection.settimeout(60)
-        received = b""
+        received = bytearray()
         try:
-            while part := connection.recv(65536):
-                received += part
-            connection.sendall(ANSWER)
+            talk(connection, received)
         except OSError as error:
             print(f"socket-peer: the connection failed: {error}", flush=True)
-        return received
+        return bytes(received)
 
 
-def main():
+def read_to_end(connection, received):
+    while part := connection.recv(65536):
+        received += part
+
+
+def answer_at_the_end(connection, received):
+    read_to_end(connection, received)
+    connection.sendall(ANSWER)
+
+
+def send_all(connection):
+    try:
+        connection.sendall(ECHOED)
+        connection.shutdown(socket.SHUT_WR)
+    except OSError as error:
+        print(f"socket-peer: the sending failed: {error}", flush=True)
+
+
+def send_and_read(connection, received):
+    """Sends all while it reads, ends its side, and reads until the end of the run closes
+    the client."""
+    sender = threading.Thread(target=send_all, args=(connection,))
+    sender.start()
+    try:
+        read_to_end(connection, received)
+    finally:
+        sender.join()  # it ends by itself: `sendall` keeps the connection's time
+
+
+def run(module, application, talk):
+    """What the peer received, and what the program printed."""
     top = Path.cwd()
     environment = dict(os.environ)
     environment["HGL_HGRAPH_SDK"] = str(top / "toolchain" / "sdk")
@@ -108,10 +169,9 @@ def main():
             shutil.copytree(top / tree, project / tree)
         (project / "app").mkdir()
         (project / "hgl.toml").write_text(MANIFEST, encoding="utf-8")
-        (project / "app" / "peer.hgl").write_text(MODULE, encoding="utf-8")
+        (project / "app" / "peer.hgl").write_text(module, encoding="utf-8")
         port = listener.getsockname()[1]
-        application = APPLICATION.format(port=port)
-        (project / "app" / "live.hgl").write_text(application, encoding="utf-8")
+        (project / "app" / "live.hgl").write_text(application.format(port=port), encoding="utf-8")
 
         # A file, and no pipe: nobody reads the output while the peer waits.
         program = subprocess.Popen(
@@ -122,7 +182,7 @@ def main():
             stdout=output,
         )
         try:
-            received = serve(listener, program)
+            received = serve(listener, program, talk)
             status = program.wait()
         finally:
             if program.poll() is None:
@@ -134,16 +194,31 @@ def main():
     print(text, end="", flush=True)
     if status != 0:
         fail(f"hgl run ended with {status}")
+    return received, text
+
+
+def main():
+    received, text = run(MODULE, APPLICATION, answer_at_the_end)
     if received != SENT:
         fail(f"the peer received {received!r}, not {SENT!r}")
     # A line for each publication, `INSTANT  VALUE`, and one that counts them.
-    published = [
+    published = "".join(
         line.split("  ", 1)[1].strip().strip('"')
         for line in text.splitlines()
         if "Z  " in line
-    ]
+    )
     if published != PUBLISHED:
         fail(f"the program published {published!r}, not {PUBLISHED!r}")
+
+    received, _ = run(ECHO_MODULE, ECHO_APPLICATION, send_and_read)
+    if received is None:
+        fail("examples.echo ended before it connected")
+    if received != ECHOED:
+        same = len(os.path.commonprefix([received, ECHOED]))
+        fail(
+            f"examples.echo sent back {len(received)} bytes, not the {len(ECHOED)} it was sent; "
+            f"they differ from byte {same}"
+        )
     print("socket-peer: all checks passed", flush=True)
 
 
