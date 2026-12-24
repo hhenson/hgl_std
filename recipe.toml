@@ -3,7 +3,7 @@
 # v2's recipe.hgl_std, revision 808444: a later change there comes here too.
 repo = "hgl_std"
 unit = "repository"
-env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "7d2fe3c4af76e12d18426842041f3af15e8e8060", CARGO_TERM_COLOR = "never" }
+env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "70ed3bc480cf86c2d393b659d6123aad2ab5439d", CARGO_TERM_COLOR = "never" }
 # Files no step reads.
 inert = [".gitattributes", ".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
 
@@ -16,7 +16,7 @@ sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 [[git]]
 name = "compiler"
 repo = "hgl-compiler"
-rev = "d0dfeac80be0d2556a9f74d7352367acdd987b19"
+rev = "9533902d23705bcd8de1e48e5c4105c99ccb8bb4"
 cargo = true
 
 [[git]]
