@@ -92,9 +92,11 @@ END-5), and the library adds nothing to it.
 - **STDSOURCE-5.** Agreed (owner, 2026-12-18). There is no `paced<T>` for a T
   that is a `signal` or that has no delta: the call rejects as the language
   has it. A T that is a `signal` is rejected as a result (`signal.position`,
-  TYPE-12), before its delta is looked at. A T that is no signal and has no
-  delta, as a `Type` (TYPE-19, proposed in the language), rejects with
-  `delta.unsupported_shape` (TYPE-16a).
+  TYPE-12). A T that is no signal and has no delta, as a `Type` (TYPE-19,
+  proposed in the language), rejects with `delta.unsupported_shape`
+  (TYPE-16a). Proposed, in place of the answer's "before its delta is looked
+  at": a `signal` has no delta either, so its call rejects with
+  `delta.unsupported_shape` as well (GEN-1a, TYPE-16a).
 - **STDSOURCE-6.** Proposed: `every(period)` writes the time of the cycle it
   ticks in, the first `period` after the start and each later one `period`
   after the one before. Its ticks are distinct: each time is after the last.
@@ -156,7 +158,7 @@ test a_period_is_above_zero {  # STDSOURCE-7
 ```
 
 Deliberate rejection: `paced<signal>(values: [], period: 1s)` rejects with
-`signal.position` (STDSOURCE-5).
+`signal.position` and `delta.unsupported_shape` (STDSOURCE-5).
 
 In `paced_writes_changes` the second entry changes nothing, so the set ticks
 at the first and the third entry alone.
