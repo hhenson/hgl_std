@@ -5,4 +5,4 @@
 set -eu
 export HGL_HGRAPH_SDK="$PWD/toolchain/sdk"
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-exec toolchain/bin/hgl test --target hgraph --integration-only
+exec toolchain/bin/hgl test --target hgraph --integration-only --test-path hgl --test-path tests

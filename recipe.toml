@@ -3,7 +3,7 @@
 # v2's recipe.hgl_std, revision 808444: a later change there comes here too.
 repo = "hgl_std"
 unit = "repository"
-env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "7d2fe3c4af76e12d18426842041f3af15e8e8060", CARGO_TERM_COLOR = "never" }
+env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "9dc9f21c11eb09ba5f0dfff0eaf0304b2d552ec9", CARGO_TERM_COLOR = "never" }
 # Files no step reads.
 inert = [".gitattributes", ".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
 
@@ -16,15 +16,18 @@ sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 [[git]]
 name = "compiler"
 repo = "hgl-compiler"
-# 2026.12.11. A raise lands on its own, before the change that needs it.
-rev = "d0dfeac80be0d2556a9f74d7352367acdd987b19"
+# hgl_core's own compiler pin: main after 2026.12.14. It has `::hglrt::bytes`
+# (hgl-compiler#2823), which no release has yet.
+rev = "2b742100ba74ab369ce6b9d3a37fa594a1f4971e"
 cargo = true
 
 [[git]]
 name = "core"
 repo = "hgl_core"
-# The spec/hgl_core gitlink at the compiler pin above.
-rev = "22aec60103deca6b404009b714d6202c6f8de122"
+# hgl_core main, newer than the gitlink of the compiler pin above (ef0a44df). The tests run
+# against this one: the step `compiler` packs it as a source root, and a program's own
+# `module core` takes the place of the one inside hgl.
+rev = "73995d92a7fdff05d08f8229fcbae3711dc7401f"
 
 # Builds hgl and packs what tests-cpp reads: hgl, the hgraph SDK of its HGRAPH_TAG,
 # hgl.toml, hgl/, native/ and toolchain/test, which runs the tests. The builder packs
@@ -57,15 +60,20 @@ rm -rf "$pack" "$pack.tar"
 mkdir -p "$pack/toolchain/bin" "$pack/toolchain/sdk"
 cp "${CARGO_TARGET_DIR:?}/release/hgl" "$pack/toolchain/bin/hgl"
 cp -a "$sdk/." "$pack/toolchain/sdk/"
-cp -a hgl.toml hgl "$pack/"
+cp -a hgl "$pack/"
+mkdir -p "$pack/toolchain/core"
+git_local --git-dir="$HGL_AI_GIT_CORE" archive HEAD hgl | tar -xf - -C "$pack/toolchain/core"
+sed 's|^source = \["hgl"\]$|source = ["hgl", "toolchain/core/hgl"]|' hgl.toml > "$pack/hgl.toml"
+grep -qF '"toolchain/core/hgl"' "$pack/hgl.toml" || { echo "hgl.toml: no line source = [\"hgl\"]" >&2; exit 1; }
 if [ -d native ]; then cp -a native "$pack/"; fi
 cat > "$pack/toolchain/test" <<'EOF'
 #!/bin/sh
-# Run from the unpacked root: hgl.toml names both roots, so none is passed.
+# Run from the unpacked root: hgl.toml names the roots, so none is passed. The cases of
+# core, a root too, are core's to run.
 set -eu
 export HGL_HGRAPH_SDK="$PWD/toolchain/sdk"
 export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
-exec toolchain/bin/hgl test --target hgraph
+exec toolchain/bin/hgl test --target hgraph --test-path hgl --test-path tests "$@"
 EOF
 chmod +x "$pack/toolchain/test"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
