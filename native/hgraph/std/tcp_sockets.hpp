@@ -1,0 +1,205 @@
+// Every TCP connection of a run, those the program opens and those that come in: what
+// stands behind std.socket's native adaptor `tcp_sockets` (hgl_std#102). The rules
+// STDSOCKET-1 to STDSOCKET-29 are those of the page spec/socket.md.
+// Written by hand: no module is called std.tcp_sockets, so `hgl prepare` writes no header
+// of this name. It uses no header of hgraph, so its tests need only a compiler; socket.cpp
+// joins it to the connector.
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace hgl_std {
+
+struct TcpAddress {
+    std::string host;
+    std::int64_t port = 0;
+
+    friend bool operator==(const TcpAddress&, const TcpAddress&) = default;
+};
+
+struct TcpFailure {
+    std::string code;  // one of STDSOCKET-12's
+    std::string message;
+};
+
+// ---- Bytes ----
+
+// Memory to read into. It goes back to where it is from with its object.
+class TcpBuffer {
+public:
+    virtual ~TcpBuffer() = default;
+    virtual char* data() = 0;
+    virtual std::size_t capacity() const = 0;  // at least 1
+};
+
+// The first `size` bytes of a buffer.
+struct TcpBlock {
+    std::unique_ptr<TcpBuffer> buffer;
+    std::size_t size = 0;
+};
+
+// Bytes to write, which nothing changes while `owner` is held.
+struct TcpData {
+    std::vector<std::string_view> blocks;
+    std::shared_ptr<const void> owner;
+};
+
+// ---- What the program says ----
+
+struct TcpConnect {
+    std::shared_ptr<const void> key;  // the caller's own, given back with `opened`
+    TcpAddress to;
+};
+
+struct TcpSend {
+    std::int64_t stream = 0;
+    TcpData data;
+    bool last = false;
+};
+
+// All of one cycle, done in this order. The numbers of streams that are over do nothing.
+struct TcpCommands {
+    std::vector<TcpAddress> listen;
+    std::vector<TcpAddress> unlisten;
+    std::vector<TcpConnect> connect;
+    std::vector<std::int64_t> receive;
+    std::vector<std::int64_t> leave;
+    std::vector<std::int64_t> pause;
+    std::vector<std::int64_t> resume;
+    std::vector<TcpSend> send;
+    std::vector<std::int64_t> finish;
+    std::vector<std::int64_t> close;
+};
+
+// ---- What the program is told ----
+
+struct TcpAccepted {
+    TcpAddress peer;
+    TcpAddress on;  // as `listen` named it
+};
+
+struct TcpPiece {
+    std::vector<TcpBlock> blocks;
+    bool last = false;
+};
+
+// One arrival, for one stream (STDSOCKET-29). `over` comes alone, as the last.
+struct TcpNews {
+    std::int64_t stream = 0;
+    std::optional<TcpConnect> opened;
+    std::optional<TcpAccepted> accepted;
+    std::optional<TcpAddress> not_listening;  // no stream: `failure` says why
+    std::optional<TcpPiece> piece;
+    std::optional<TcpFailure> failure;
+    std::optional<bool> pressure;
+    bool over = false;
+
+    // To be let go once the cycle that took this has ended, or once nothing will take it. On
+    // any thread, and also after `stop`, after the next `start`, or after the socket has gone.
+    std::shared_ptr<void> token;
+};
+
+// All of it is called on the socket's own thread, with no lock held.
+class TcpSocketsOutput {
+public:
+    virtual ~TcpSocketsOutput() = default;
+    // Waits until there is room, or until the output is closed. It may call `send`.
+    virtual void give(TcpNews&& news) = 0;
+    virtual void log(const std::string& line) = 0;
+};
+
+// ---- Settings ----
+
+struct TcpFound {
+    std::vector<std::string> addresses;  // each as numbers, as in "127.0.0.1" or "::1"
+    std::string error;                   // why there is none
+};
+
+// Where the socket is, for its tests. All on its own thread, which goes on when the call
+// returns.
+struct TcpPlace {
+    enum Kind {
+        listening,  // `number` is the port
+        asked,      // a connection is asked for, and its answer is waited for next
+        full,       // the system takes no more bytes of the stream for now
+        released,   // the stream's connection is closed
+        waiting,    // all that could be done is done: it waits for the network, or to be told
+    };
+    Kind kind;
+    std::int64_t number = 0;  // of the stream, where it is not said above
+};
+
+struct TcpSocketsOptions {
+    // The options of `tcp_sockets`, with its defaults.
+    std::chrono::microseconds connect_timeout = std::chrono::seconds(30);
+    std::optional<std::chrono::microseconds> keep_alive = std::chrono::seconds(15);  // none: off
+    std::int64_t max_connections = 1'000;
+    std::int64_t max_queued_bytes = 4'194'304;
+    std::int64_t pressure_high_mark = 4'194'304;
+    std::int64_t pressure_low_mark = 2'097'152;
+    std::int64_t max_unsent = 8'388'608;
+    std::function<std::unique_ptr<TcpBuffer>()> buffer;  // none: plain memory
+
+    // What the page says in numbers, or leaves to the socket.
+    std::size_t max_piece = 262'144;       // the most in one piece (STDSOCKET-2)
+    std::size_t plain_buffer = 8'192;      // the size of a buffer where `buffer` is none
+    std::size_t turn_bytes = 262'144;      // about what one stream reads or writes before the next
+    std::size_t write_blocks = 64;         // the most blocks in one write
+    std::size_t max_searches = 8;          // threads that look for addresses at a time
+    int backlog = 4'096;                   // connections that wait to be accepted: the system may allow fewer
+    int keep_alive_tries = 9;              // questions without an answer (STDSOCKET-16)
+    std::chrono::microseconds drain_time = std::chrono::seconds(5);       // STDSOCKET-27
+    std::chrono::microseconds no_progress = std::chrono::seconds(30);     // STDSOCKET-27
+    std::chrono::microseconds write_again = std::chrono::milliseconds(200);  // between two tries of it
+    std::chrono::microseconds notice_after = std::chrono::seconds(10);    // nothing moves: a line in the log
+    std::chrono::microseconds accept_again = std::chrono::seconds(1);     // after the system had no room for one
+
+    // How the addresses of a name are found, which may take long. None: the system's search.
+    std::function<TcpFound(const std::string& host)> search;
+    std::function<void(TcpPlace)> on_place;  // for tests alone
+};
+
+class TcpSockets {
+public:
+    // Opens nothing and starts no thread. `output` outlives the socket.
+    TcpSockets(TcpSocketsOptions options, TcpSocketsOutput& output);
+    // Stops, and waits for the socket's thread, which waits for no network then. The output
+    // must not hold `give` back by then.
+    ~TcpSockets();
+
+    TcpSockets(const TcpSockets&) = delete;
+    TcpSockets& operator=(const TcpSockets&) = delete;
+
+    // Why these options cannot be started with (STDSOCKET-24), and none where they can.
+    static std::optional<std::string> refusal(const TcpSocketsOptions& options);
+
+    // `start`, `send` and `stop` never wait for the network.
+
+    // Also after a `stop`. What was open before is then told as broken, and what listened
+    // as failed. Throws `std::system_error` where the system has no pipe or thread for it.
+    void start();
+    // What the program says in one cycle (STDSOCKET-5 counts from its call). On any thread,
+    // one call at a time. It does nothing before a `start` and after a `stop`.
+    void send(TcpCommands commands);
+    // Nothing more is given, but by a call already under way. Every connection is closed,
+    // and bytes not yet written are lost (STDSOCKET-11).
+    void stop();
+
+private:
+    class Run;
+    struct Carried;
+    const TcpSocketsOptions options_;
+    TcpSocketsOutput& output_;
+    std::unique_ptr<Carried> carried_;  // from one start to the next
+    std::unique_ptr<Run> run_;
+};
+
+}  // namespace hgl_std

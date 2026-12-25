@@ -13,3 +13,19 @@ Streams of one number are equal, whatever their peers.
 export native const fn tcp_stream(number: i64, peer: TcpAddress) -> TcpStream
 
 native const fn number_of(stream: TcpStream) -> i64
+
+/**
+Every connection of the run, over TCP. In real time only (STDSOCKET-15).
+The rules that name an option are STDSOCKET-2, -5, -7, -16, -21 and -28 of the page.
+`pool` is what the bytes that arrive are read into, and `null` the run's own (CAP-9).
+*/
+export native adaptor tcp_sockets{
+    connect_timeout: duration = 30s,
+    keep_alive: duration? = 15s,
+    max_connections: i64 = 1_000,
+    max_queued_bytes: i64 = 4_194_304,
+    pressure_high_mark: i64 = 4_194_304,
+    pressure_low_mark: i64 = 2_097_152,
+    max_unsent: i64 = 8_388_608,
+    pool: BufferPool? = null,
+} serves tcp_channel

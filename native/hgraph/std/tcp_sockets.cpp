@@ -1,0 +1,1446 @@
+#include "std/tcp_sockets.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <deque>
+#include <exception>
+#include <map>
+#include <mutex>
+#include <set>
+#include <system_error>
+#include <thread>
+#include <utility>
+
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+namespace hgl_std {
+// Named, because socket.cpp includes this file: a class of an unnamed namespace in a
+// member of TcpSockets::Run would then be warned of (-Wsubobject-linkage).
+namespace tcp_detail {
+
+using Clock = std::chrono::steady_clock;
+using Time = Clock::time_point;
+
+// A write to a broken connection gives an error and raises no SIGPIPE. macOS has no such
+// flag: there it is an option of the socket (`set_up`).
+#ifdef MSG_NOSIGNAL
+constexpr int no_signal = MSG_NOSIGNAL;
+#else
+constexpr int no_signal = 0;
+#endif
+
+// An open descriptor, closed with its object.
+class Descriptor {
+public:
+    Descriptor() = default;
+    explicit Descriptor(int descriptor) : descriptor_(descriptor) {}
+    Descriptor(Descriptor&& other) noexcept
+        : descriptor_(std::exchange(other.descriptor_, -1)) {}
+    Descriptor& operator=(Descriptor&& other) noexcept {
+        std::swap(descriptor_, other.descriptor_);
+        return *this;
+    }
+    ~Descriptor() {
+        if (descriptor_ >= 0) ::close(descriptor_);
+    }
+
+    explicit operator bool() const { return descriptor_ >= 0; }
+    int get() const { return descriptor_; }
+
+private:
+    int descriptor_ = -1;
+};
+
+// Closed in a program this one starts, and never waited in.
+void set_flags(int descriptor) {
+    ::fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+    ::fcntl(descriptor, F_SETFL, ::fcntl(descriptor, F_GETFL) | O_NONBLOCK);
+}
+
+std::string text_of(int error) { return std::generic_category().message(error); }
+
+bool would_wait(int error) { return error == EAGAIN || error == EWOULDBLOCK; }
+
+std::string text_of(const TcpAddress& address) {
+    return address.host + " port " + std::to_string(address.port);
+}
+
+// ---- Addresses ----
+
+struct Address {
+    sockaddr_storage address{};
+    socklen_t length = 0;
+    int family = 0;
+
+    sockaddr* get() { return reinterpret_cast<sockaddr*>(&address); }
+    const sockaddr* get() const { return reinterpret_cast<const sockaddr*>(&address); }
+};
+
+// As numbers. The port is -1 where the system does not say.
+TcpAddress numbers_of(const Address& address) {
+    char host[NI_MAXHOST];
+    char port[NI_MAXSERV];
+    if (::getnameinfo(address.get(), address.length, host, sizeof host, port, sizeof port,
+                      NI_NUMERICHOST | NI_NUMERICSERV) != 0) {
+        return {"an address", -1};
+    }
+    return {host, std::strtol(port, nullptr, 10)};
+}
+
+// The address that `host` writes as numbers. It asks no other host, so it does not wait.
+std::optional<Address> address_of(const std::string& host, std::int64_t port) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+    addrinfo* first = nullptr;
+    if (::getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &first) != 0) {
+        return std::nullopt;
+    }
+    std::optional<Address> found;
+    if (first != nullptr && first->ai_addrlen <= sizeof(sockaddr_storage)) {
+        found.emplace();
+        std::memcpy(&found->address, first->ai_addr, first->ai_addrlen);
+        found->length = static_cast<socklen_t>(first->ai_addrlen);
+        found->family = first->ai_family;
+    }
+    if (first != nullptr) ::freeaddrinfo(first);
+    return found;
+}
+
+std::vector<Address> addresses_of(const TcpFound& found, std::int64_t port) {
+    std::vector<Address> addresses;
+    for (const auto& host : found.addresses) {
+        if (auto address = address_of(host, port)) addresses.push_back(*address);
+    }
+    return addresses;
+}
+
+TcpFound system_search(const std::string& host) {
+    addrinfo hints{};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* first = nullptr;
+    const int code = ::getaddrinfo(host.c_str(), nullptr, &hints, &first);
+    TcpFound found;
+    if (code != 0) found.error = code == EAI_SYSTEM ? text_of(errno) : ::gai_strerror(code);
+    for (const addrinfo* next = first; next != nullptr; next = next->ai_next) {
+        if (next->ai_addrlen > sizeof(sockaddr_storage)) continue;
+        Address address;
+        std::memcpy(&address.address, next->ai_addr, next->ai_addrlen);
+        address.length = static_cast<socklen_t>(next->ai_addrlen);
+        found.addresses.push_back(numbers_of(address).host);
+    }
+    if (first != nullptr) ::freeaddrinfo(first);
+    return found;
+}
+
+// The searches for the addresses of names. One can be neither cancelled nor given a time,
+// so each runs on a thread that nothing waits for, and that holds this and nothing of the
+// socket. A thread ends when there is no search left.
+class Searches : public std::enable_shared_from_this<Searches> {
+public:
+    using Told = std::function<void(TcpFound&&)>;
+
+    Searches(std::function<TcpFound(const std::string&)> search, std::size_t most)
+        : search_(search ? std::move(search) : system_search), most_(most) {}
+
+    void add(std::string host, Told told) {
+        {
+            const std::lock_guard lock(mutex_);
+            wanted_.emplace_back(std::move(host), std::move(told));
+            if (running_ >= most_) return;
+            ++running_;
+        }
+        try {
+            std::thread([self = shared_from_this()] { self->run(); }).detach();
+        } catch (const std::system_error& error) {
+            // The threads there are take it, or it has failed.
+            std::deque<std::pair<std::string, Told>> left;
+            {
+                const std::lock_guard lock(mutex_);
+                if (--running_ == 0) left.swap(wanted_);
+            }
+            for (auto& [name, tell] : left) tell({{}, error.what()});
+        }
+    }
+
+private:
+    void run() {
+        for (;;) {
+            std::pair<std::string, Told> next;
+            {
+                const std::lock_guard lock(mutex_);
+                if (wanted_.empty()) {
+                    --running_;
+                    return;
+                }
+                next = std::move(wanted_.front());
+                wanted_.pop_front();
+            }
+            TcpFound found;
+            try {
+                found = search_(next.first);
+            } catch (const std::exception& error) {
+                found = {{}, error.what()};
+            }
+            if (found.addresses.empty() && found.error.empty()) {
+                found.error = "the host has no address";
+            }
+            next.second(std::move(found));
+        }
+    }
+
+    const std::function<TcpFound(const std::string&)> search_;
+    const std::size_t most_;
+    std::mutex mutex_;
+    std::deque<std::pair<std::string, Told>> wanted_;
+    std::size_t running_ = 0;
+};
+
+// ---- Sockets ----
+
+// The system asks, and the other side's system answers. It counts in whole seconds, and
+// Linux takes no more than 32,767 of them (STDSOCKET-16).
+void set_keep_alive(int socket, std::chrono::microseconds every, int tries) {
+    const int seconds = static_cast<int>(std::clamp<std::int64_t>(
+        std::chrono::ceil<std::chrono::seconds>(every).count(), 1, 32'767));
+    const int on = 1;
+#ifdef TCP_KEEPIDLE
+    constexpr int first = TCP_KEEPIDLE;
+#else
+    constexpr int first = TCP_KEEPALIVE;  // the name on macOS
+#endif
+    ::setsockopt(socket, IPPROTO_TCP, first, &seconds, sizeof seconds);
+    ::setsockopt(socket, IPPROTO_TCP, TCP_KEEPINTVL, &seconds, sizeof seconds);
+    ::setsockopt(socket, IPPROTO_TCP, TCP_KEEPCNT, &tries, sizeof tries);
+    ::setsockopt(socket, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+}
+
+int socket_error(int socket) {
+    int error = 0;
+    socklen_t length = sizeof error;
+    return ::getsockopt(socket, SOL_SOCKET, SO_ERROR, &error, &length) == 0 ? error : errno;
+}
+
+// Whether the answer to a connection that was asked for is there, without a wait.
+bool answered(int socket) {
+    pollfd looked{socket, POLLOUT, 0};
+    int count = 0;
+    do {
+        count = ::poll(&looked, 1, 0);
+    } while (count < 0 && errno == EINTR);
+    return count > 0;
+}
+
+// Where nothing listens on a local port, the system may choose that same port for this
+// side, and TCP then connects the socket to itself.
+bool to_itself(int socket) {
+    Address here;
+    Address there;
+    here.length = sizeof here.address;
+    there.length = sizeof there.address;
+    return ::getsockname(socket, here.get(), &here.length) == 0 &&
+           ::getpeername(socket, there.get(), &there.length) == 0 && here.length == there.length &&
+           std::memcmp(&here.address, &there.address, here.length) == 0;
+}
+
+// Has the other side see a broken connection, and no end, once this is closed.
+void break_when_closed(int socket) {
+    const linger none{1, 0};
+    ::setsockopt(socket, SOL_SOCKET, SO_LINGER, &none, sizeof none);
+}
+
+class PlainBuffer final : public TcpBuffer {
+public:
+    explicit PlainBuffer(std::size_t size) : size_(size), data_(new char[size]) {}
+    char* data() override { return data_.get(); }
+    std::size_t capacity() const override { return size_; }
+
+private:
+    std::size_t size_;
+    std::unique_ptr<char[]> data_;
+};
+
+// ---- What other threads leave for the socket's ----
+
+// What the program said in one cycle.
+struct Cycle {
+    Time at;
+    TcpCommands said;
+    std::vector<bool> too_many;  // of each `send`: whether it finds too much (STDSOCKET-5)
+};
+
+// A token was let go: that of a piece of `bytes`, or that of a `true`.
+struct LetGo {
+    std::int64_t stream = 0;
+    std::size_t bytes = 0;  // zero: a `true`
+};
+
+struct Answer {
+    std::int64_t number = 0;  // a stream's, or a listener's below zero
+    TcpFound found;
+};
+
+// All that has come since the last look. It is taken as one, so whoever sees that a cycle
+// has ended has all that the program said in it. One is of one start, and its tokens hold
+// it: one that is let go later changes nothing of the next start.
+class Mailbox {
+public:
+    struct Mail {
+        bool stopping = false;
+        std::vector<Cycle> cycles;
+        std::vector<LetGo> let_go;
+        std::vector<Answer> answers;
+    };
+
+    Mailbox(std::int64_t max_unsent) : max_unsent_(static_cast<std::size_t>(max_unsent)) {
+        int ends[2];
+        if (::pipe(ends) != 0) {
+            throw std::system_error(errno, std::generic_category(), "std.socket: no pipe");
+        }
+        read_ = Descriptor(ends[0]);
+        write_ = Descriptor(ends[1]);
+        set_flags(ends[0]);
+        set_flags(ends[1]);
+    }
+
+    // Readable while there is mail.
+    int descriptor() const { return read_.get(); }
+
+    Mail take() {
+        const std::lock_guard lock(mutex_);
+        if (std::exchange(said_, false)) {
+            char byte = 0;
+            while (::read(read_.get(), &byte, 1) < 0 && errno == EINTR) {
+            }
+        }
+        const bool stopping = mail_.stopping;
+        Mail taken = std::exchange(mail_, Mail{});
+        mail_.stopping = stopping;
+        return taken;
+    }
+
+    // ---- From other threads ----
+
+    void stop() {
+        const std::lock_guard lock(mutex_);
+        mail_.stopping = true;
+        say();
+    }
+
+    void send(TcpCommands&& commands) {
+        Cycle cycle{Clock::now(), std::move(commands), {}};
+        const std::lock_guard lock(mutex_);
+        if (mail_.stopping) return;
+        // What waited when the cycle began, of each stream it sends on (STDSOCKET-5).
+        std::map<std::int64_t, std::size_t> waited;
+        cycle.too_many.reserve(cycle.said.send.size());
+        for (const auto& each : cycle.said.send) {
+            const auto gauge = gauges_.find(each.stream);
+            if (gauge == gauges_.end()) {
+                cycle.too_many.push_back(false);
+                continue;
+            }
+            std::size_t size = 0;
+            for (const auto block : each.data.blocks) size += block.size();
+            const auto before = waited.emplace(each.stream, gauge->second.unsent).first->second;
+            cycle.too_many.push_back(size > 0 && before >= max_unsent_ && gauge->second.told);
+            gauge->second.unsent += size;
+        }
+        mail_.cycles.push_back(std::move(cycle));
+        say();
+    }
+
+    void let_go(LetGo what, std::uint64_t word) {
+        const std::lock_guard lock(mutex_);
+        if (word != 0) {
+            const auto gauge = gauges_.find(what.stream);
+            if (gauge != gauges_.end() && gauge->second.word == word) gauge->second.told = true;
+        }
+        if (mail_.stopping) return;
+        mail_.let_go.push_back(what);
+        say();
+    }
+
+    void answer(Answer&& what) {
+        const std::lock_guard lock(mutex_);
+        if (mail_.stopping) return;
+        mail_.answers.push_back(std::move(what));
+        say();
+    }
+
+    // ---- From the socket's thread ----
+
+    void open(std::int64_t stream) {
+        const std::lock_guard lock(mutex_);
+        gauges_.emplace(stream, Gauge{});
+    }
+    // Nothing sent on it counts from here on.
+    void close(std::int64_t stream) {
+        const std::lock_guard lock(mutex_);
+        gauges_.erase(stream);
+    }
+    void written(std::int64_t stream, std::size_t bytes) {
+        const std::lock_guard lock(mutex_);
+        const auto gauge = gauges_.find(stream);
+        if (gauge != gauges_.end()) gauge->second.unsent -= bytes;
+    }
+    // The newest word on the stream's pressure: the number of a `true`, or zero for a `false`.
+    void word(std::int64_t stream, std::uint64_t word) {
+        const std::lock_guard lock(mutex_);
+        const auto gauge = gauges_.find(stream);
+        if (gauge == gauges_.end()) return;
+        gauge->second.word = word;
+        gauge->second.told = false;
+    }
+
+private:
+    struct Gauge {
+        std::size_t unsent = 0;   // sent by the program, and not with the system yet
+        std::uint64_t word = 0;
+        bool told = false;        // `word` is a `true`, and a cycle that had it has ended
+    };
+
+    // Under `mutex_`.
+    void say() {
+        if (std::exchange(said_, true)) return;
+        const char byte = 0;
+        while (::write(write_.get(), &byte, 1) < 0 && errno == EINTR) {
+        }
+    }
+
+    const std::size_t max_unsent_;
+    Descriptor read_;
+    Descriptor write_;
+    std::mutex mutex_;
+    Mail mail_;
+    bool said_ = false;  // there is a byte in the pipe
+    std::map<std::int64_t, Gauge> gauges_;
+};
+
+// Goes with a piece, or with a `true` (its `word` is not zero).
+class Token {
+public:
+    Token(std::shared_ptr<Mailbox> to, LetGo what, std::uint64_t word)
+        : to_(std::move(to)), what_(what), word_(word) {}
+    Token(const Token&) = delete;
+    Token& operator=(const Token&) = delete;
+    ~Token() { to_->let_go(what_, word_); }
+
+private:
+    const std::shared_ptr<Mailbox> to_;
+    const LetGo what_;
+    const std::uint64_t word_;
+};
+
+// ---- What is open ----
+
+// One value to write, and how much of it is with the system.
+struct Writing {
+    TcpData data;
+    std::size_t block = 0;
+    std::size_t at = 0;
+};
+
+struct Stream {
+    enum class Phase {
+        searching,   // for the addresses of its host
+        connecting,
+        up,
+        released,    // there is no connection, or none any longer
+    };
+
+    std::int64_t number = 0;
+    std::string place;
+    Phase phase = Phase::searching;
+    Descriptor socket;
+    bool counted = false;  // against `max_connections`
+    bool over = false;     // and told so
+
+    // Before it is up.
+    TcpAddress to;
+    Time until;           // for all of it
+    Time address_until;   // for the address that is asked
+    std::vector<Address> addresses;
+    std::size_t next = 0;  // the address to ask next
+    std::string why;       // the last one did not answer
+
+    // What comes.
+    bool receiving = false;
+    bool paused = false;
+    std::deque<TcpBlock> held;  // read, and not given yet
+    std::size_t held_bytes = 0;
+    std::size_t queued = 0;     // `held_bytes`, and the piece whose token is out (STDSOCKET-2)
+    bool piece_out = false;     // the token of the last piece is out
+    bool bytes_wait = false;    // in the system, while nothing here takes them
+    bool read_over = false;     // the other side's end was read
+    bool end_given = false;
+    std::optional<TcpFailure> failure;  // to be given behind `held`
+
+    // What goes.
+    std::deque<Writing> unsent;
+    std::size_t unsent_bytes = 0;
+    bool blocked = false;    // the system took no more
+    bool end_asked = false;  // the program has sent its end
+    bool finishing = false;  // the program has no more to do with it
+    bool shut = false;       // this side has ended
+    bool pressed = false;    // the last word on its pressure is `true`
+    Time moved;              // when bytes last went, or began to wait
+    Time try_at;             // to write, though the system has not said that it can
+    bool noticed = false;    // the log says that nothing moves
+    Time drain_until;
+
+    bool quiet = false;  // the system goes on telling of an end that is known
+};
+
+struct Listener {
+    std::int64_t number = 0;  // below zero
+    TcpAddress on;
+    std::vector<Descriptor> sockets;
+};
+
+// A time that is not known to matter.
+constexpr Time never = Time::max();
+
+}  // namespace tcp_detail
+
+using namespace tcp_detail;
+
+// What the next start has to know. The socket's thread writes it, which has ended by then.
+struct TcpSockets::Carried {
+    std::int64_t last_number = 0;  // no stream of a run has the number of another (STDSOCKET-17)
+    std::vector<std::int64_t> open;
+    std::vector<TcpAddress> listening;
+};
+
+class TcpSockets::Run {
+public:
+    Run(const TcpSocketsOptions& options, TcpSocketsOutput& output, Carried& carried)
+        : options_(options),
+          output_(output),
+          carried_(carried),
+          mailbox_(std::make_shared<Mailbox>(options.max_unsent)),
+          searches_(std::make_shared<Searches>(options.search, options.max_searches)),
+          dropped_(options.plain_buffer),
+          thread_([this] { run(); }) {}
+    ~Run() {
+        stop();
+        thread_.join();
+    }
+
+    void send(TcpCommands&& commands) { mailbox_->send(std::move(commands)); }
+    void stop() { mailbox_->stop(); }
+
+private:
+    // ---- The socket's thread ----
+
+    void run() {
+        tell_of_the_start_before();
+        for (;;) {
+            Mailbox::Mail mail = mailbox_->take();
+            if (mail.stopping) break;
+            for (const auto& each : mail.let_go) let_go(each);
+            for (auto& each : mail.cycles) do_cycle(std::move(each));
+            for (auto& each : mail.answers) answer(std::move(each));
+            work();
+            give_all();
+            // What the output has said meanwhile is read before the network is waited for.
+            wait();
+        }
+        for (const auto& [number, stream] : streams_) {
+            if (!stream.over) carried_.open.push_back(number);
+        }
+        for (const auto& listener : listeners_) carried_.listening.push_back(listener.on);
+    }
+
+    void place(TcpPlace::Kind kind, std::int64_t number = 0) const {
+        if (options_.on_place) options_.on_place({kind, number});
+    }
+
+    void tell_of_the_start_before() {
+        const std::string why = "the socket was started again";
+        for (const auto number : std::exchange(carried_.open, {})) {
+            TcpNews news = news_of(number);
+            news.failure = TcpFailure{"std.socket.read", why};
+            news.pressure = false;
+            news_.push_back(std::move(news));
+            news_of_the_end(number);
+        }
+        for (auto& on : std::exchange(carried_.listening, {})) not_listening(on, why);
+    }
+
+    // ---- News ----
+
+    static TcpNews news_of(std::int64_t number) {
+        TcpNews news;
+        news.stream = number;
+        return news;
+    }
+
+    void news_of_the_end(std::int64_t number) {
+        TcpNews news = news_of(number);
+        news.over = true;
+        news_.push_back(std::move(news));
+    }
+
+    void not_listening(const TcpAddress& on, const std::string& why) {
+        TcpNews news = news_of(++carried_.last_number);
+        news.not_listening = on;
+        news.failure = TcpFailure{"std.socket.listen", "cannot listen at " + text_of(on) + ": " + why};
+        news_.push_back(std::move(news));
+        news_of_the_end(carried_.last_number);
+    }
+
+    // With no lock held, and nothing of the socket under way: `give` may wait for a cycle,
+    // and that cycle for `send`.
+    void give_all() {
+        for (auto& news : std::exchange(news_, {})) output_.give(std::move(news));
+    }
+
+    // ---- What was said ----
+
+    Stream* find(std::int64_t number) {
+        const auto found = streams_.find(number);
+        return found == streams_.end() || found->second.over ? nullptr : &found->second;
+    }
+
+    void let_go(const LetGo& what) {
+        if (what.bytes == 0) {
+            --telling_;
+            return;
+        }
+        const auto found = streams_.find(what.stream);
+        if (found == streams_.end()) return;
+        found->second.queued -= what.bytes;
+        found->second.piece_out = false;
+    }
+
+    void do_cycle(Cycle&& cycle) {
+        TcpCommands& said = cycle.said;
+        // The answers go before anything else of the cycle (STDSOCKET-29), and the first
+        // connection is asked for once all of it is done.
+        for (auto& each : said.connect) connect(std::move(each), cycle.at);
+        for (const auto& on : said.listen) listen(on);
+        for (const auto& on : said.unlisten) {
+            std::erase_if(listeners_, [&](const Listener& each) { return each.on == on; });
+        }
+        const auto each_of = [this](const std::vector<std::int64_t>& numbers, auto&& change) {
+            for (const auto number : numbers) {
+                if (Stream* stream = find(number)) change(*stream);
+            }
+        };
+        each_of(said.receive, [](Stream& stream) { stream.receiving = true; stream.bytes_wait = false; });
+        each_of(said.leave, [](Stream& stream) { stream.receiving = false; });
+        each_of(said.pause, [](Stream& stream) { stream.paused = true; });
+        each_of(said.resume, [](Stream& stream) { stream.paused = false; stream.bytes_wait = false; });
+        for (std::size_t at = 0; at < said.send.size(); ++at) {
+            if (Stream* stream = find(said.send[at].stream)) {
+                send(*stream, std::move(said.send[at]), cycle.too_many[at]);
+            }
+        }
+        each_of(said.finish, [this](Stream& stream) { finish(stream); });
+        each_of(said.close, [this](Stream& stream) {
+            release(stream, true);
+            end(stream);
+        });
+    }
+
+    void send(Stream& stream, TcpSend&& what, bool too_many) {
+        if (stream.failure) return;
+        std::size_t size = 0;
+        for (const auto block : what.data.blocks) size += block.size();
+        if (size > 0 && stream.end_asked) {
+            fail(stream, {"std.socket.write", "bytes were sent to " + stream.place + " after the end"});
+            return;
+        }
+        if (too_many) {
+            fail(stream, {"std.socket.unsent_limit",
+                          std::to_string(options_.max_unsent) + " bytes or more wait to be written to " +
+                              stream.place});
+            return;
+        }
+        if (size > 0) {
+            if (stream.unsent.empty()) begin_to_wait(stream);
+            stream.unsent.push_back({std::move(what.data)});
+            stream.unsent_bytes += size;
+        }
+        if (what.last && !stream.end_asked) {
+            stream.end_asked = true;
+            if (stream.end_given) begin_to_wait(stream);
+        }
+    }
+
+    // STDSOCKET-25: nobody receives it, and nobody sends on it any longer.
+    void finish(Stream& stream) {
+        if (stream.finishing) return;
+        stream.finishing = true;
+        begin_to_wait(stream);
+        stream.queued -= stream.held_bytes;
+        stream.held.clear();
+        stream.held_bytes = 0;
+        // A failure that waited behind those bytes is given now, and ends it.
+        if (stream.phase != Stream::Phase::up && stream.unsent.empty() && !stream.failure) {
+            release(stream, true);
+            end(stream);
+        }
+    }
+
+    void begin_to_wait(Stream& stream) {
+        stream.moved = Clock::now();
+        stream.noticed = false;
+    }
+
+    // ---- Connections that the program opens ----
+
+    Stream& add(std::string place) {
+        const std::int64_t number = ++carried_.last_number;
+        Stream& stream = streams_[number];
+        stream.number = number;
+        stream.place = std::move(place);
+        mailbox_->open(number);
+        return stream;
+    }
+
+    bool is_full() const { return counted_ >= options_.max_connections; }
+
+    void count(Stream& stream) {
+        stream.counted = true;
+        ++counted_;
+    }
+
+    void connect(TcpConnect&& asked, Time at) {
+        Stream& stream = add(text_of(asked.to));
+        stream.to = asked.to;
+        TcpNews news = news_of(stream.number);
+        news.opened = std::move(asked);
+        news.pressure = false;
+        news_.push_back(std::move(news));
+
+        const auto refused = [&](const std::string& why) { connect_failed(stream, why); };
+        if (stream.to.port < 1 || stream.to.port > 65'535) return refused("a port is from 1 to 65535");
+        if (!is_name(stream.to.host)) return refused("no host has this name");
+        if (options_.connect_timeout <= std::chrono::microseconds::zero()) {
+            return refused("connect_timeout is not above zero");
+        }
+        if (!keep_alive_is_right()) return refused("keep_alive is not above zero");
+        if (is_full()) return refused(std::to_string(options_.max_connections) + " connections are open");
+
+        count(stream);
+        // A time of years, so that the sum stays in the clock's range.
+        const std::chrono::microseconds longest = std::chrono::hours(24 * 3'650);
+        stream.until = at + std::min(options_.connect_timeout, longest);
+        if (const auto address = address_of(stream.to.host, stream.to.port)) {
+            stream.addresses.push_back(*address);
+            stream.phase = Stream::Phase::connecting;
+        } else {
+            search(stream.number, stream.to.host);
+        }
+    }
+
+    // The system reads a name up to its first NUL, which would be another host's.
+    static bool is_name(const std::string& host) {
+        return !host.empty() && host.find('\0') == std::string::npos;
+    }
+
+    bool keep_alive_is_right() const {
+        return !options_.keep_alive || *options_.keep_alive > std::chrono::microseconds::zero();
+    }
+
+    void search(std::int64_t number, const std::string& host) {
+        searches_->add(host, [to = mailbox_, number](TcpFound&& found) {
+            to->answer({number, std::move(found)});
+        });
+    }
+
+    void answer(Answer&& what) {
+        if (what.number < 0) {
+            const auto listener = std::find_if(listeners_.begin(), listeners_.end(), [&](const auto& each) {
+                return each.number == what.number;
+            });
+            if (listener == listeners_.end()) return;
+            open(*listener, what.found);
+            return;
+        }
+        Stream* stream = find(what.number);
+        if (stream == nullptr || stream->phase != Stream::Phase::searching) return;
+        stream->addresses = addresses_of(what.found, stream->to.port);
+        if (stream->addresses.empty()) return connect_failed(*stream, what.found.error);
+        stream->phase = Stream::Phase::connecting;
+    }
+
+    void connect_failed(Stream& stream, const std::string& why) {
+        fail(stream, {"std.socket.connect", "cannot connect to " + stream.place + ": " + why});
+    }
+
+    // Asks the next address, and those after it, until one is to be waited for. Each has an
+    // equal share of the time that is left, so that those after one that never answers are
+    // tried too (STDSOCKET-7).
+    void ask_next(Stream& stream) {
+        while (stream.next < stream.addresses.size()) {
+            const Address& address = stream.addresses[stream.next];
+            const auto now = Clock::now();
+            if (now >= stream.until) {
+                stream.why = numbers_of(address).host + " could not be asked in time";
+                break;
+            }
+            const auto left = static_cast<std::int64_t>(stream.addresses.size() - stream.next);
+            stream.address_until = now + (stream.until - now) / left;
+            ++stream.next;
+            stream.socket = Descriptor(::socket(address.family, SOCK_STREAM, 0));
+            if (!stream.socket) {
+                stream.why = numbers_of(address).host + ": " + text_of(errno);
+                continue;
+            }
+            set_up(stream.socket.get());
+            const int error =
+                ::connect(stream.socket.get(), address.get(), address.length) == 0 ? 0 : errno;
+            if (error == EINPROGRESS || error == EINTR) {
+                place(TcpPlace::asked, stream.number);
+                return;
+            }
+            if (take_answer(stream, error)) return;
+        }
+        connect_failed(stream, stream.why);
+    }
+
+    // Whether the address that was asked has made the connection.
+    bool take_answer(Stream& stream, int error) {
+        if (error == 0 && to_itself(stream.socket.get())) error = ECONNREFUSED;
+        // A refusal is ECONNREFUSED. These two are of a connection that was made and is broken
+        // already, whose bytes may have arrived. The system tells the error once.
+        const bool broken = error == ECONNRESET || error == EPIPE;
+        if (error != 0 && !broken) {
+            stream.why = numbers_of(stream.addresses[stream.next - 1]).host + ": " + text_of(error);
+            stream.socket = Descriptor();
+            return false;
+        }
+        stream.phase = Stream::Phase::up;
+        begin_to_wait(stream);
+        if (broken) lost(stream, error, false);
+        return true;
+    }
+
+    void set_up(int socket) const {
+        set_flags(socket);
+        const int on = 1;
+        ::setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);  // STDSOCKET-14
+        if (options_.keep_alive) set_keep_alive(socket, *options_.keep_alive, options_.keep_alive_tries);
+#ifdef SO_NOSIGPIPE
+        ::setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
+#endif
+    }
+
+    // ---- Connections that come in ----
+
+    void listen(const TcpAddress& on) {
+        for (const auto& each : listeners_) {
+            if (each.on == on) return;
+        }
+        if (on.port < 0 || on.port > 65'535) return not_listening(on, "a port is from 1 to 65535");
+        if (!is_name(on.host)) return not_listening(on, "no host has this name");
+        Listener& listener = listeners_.emplace_back();
+        listener.number = --last_listener_;
+        listener.on = on;
+        if (address_of(on.host, on.port)) {
+            open(listener, {{on.host}, {}});
+        } else {
+            search(listener.number, on.host);
+        }
+    }
+
+    // At every address of its host. One that this system does not have is left out, while
+    // there is another.
+    void open(Listener& listener, const TcpFound& found) {
+        std::string why = found.error;
+        std::vector<std::int64_t> ports;
+        for (const auto& address : addresses_of(found, listener.on.port)) {
+            Descriptor socket(::socket(address.family, SOCK_STREAM, 0));
+            int error = socket ? 0 : errno;
+            if (socket) {
+                set_flags(socket.get());
+                const int on = 1;
+                // A server that starts again finds connections of the one before, which are
+                // no listener.
+                ::setsockopt(socket.get(), SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+                // "::" is no address of IPv4, whose own listener may be beside it.
+                if (address.family == AF_INET6) {
+                    ::setsockopt(socket.get(), IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+                }
+                if (::bind(socket.get(), address.get(), address.length) != 0 ||
+                    ::listen(socket.get(), options_.backlog) != 0) {
+                    error = errno;
+                }
+            }
+            if (error == 0) {
+                Address here;
+                here.length = sizeof here.address;
+                if (::getsockname(socket.get(), here.get(), &here.length) == 0) {
+                    ports.push_back(numbers_of(here).port);
+                }
+                listener.sockets.push_back(std::move(socket));
+                continue;
+            }
+            why = numbers_of(address).host + ": " + text_of(error);
+            if (error == EADDRNOTAVAIL || error == EAFNOSUPPORT) continue;
+            listener.sockets.clear();
+            ports.clear();
+            break;
+        }
+        for (const auto port : ports) place(TcpPlace::listening, port);
+        if (!listener.sockets.empty()) return;
+        const TcpAddress on = listener.on;
+        std::erase_if(listeners_, [&](const Listener& each) { return each.on == on; });
+        not_listening(on, why);
+    }
+
+    void accept(const Listener& listener, int socket) {
+        while (!is_full()) {
+            Address from;
+            from.length = sizeof from.address;
+            Descriptor accepted(::accept(socket, from.get(), &from.length));
+            if (!accepted) {
+                if (errno == EINTR || errno == ECONNABORTED) continue;
+                // The system has no room for another: it is asked again later.
+                if (!would_wait(errno)) accept_at_ = Clock::now() + options_.accept_again;
+                return;
+            }
+            TcpAddress peer = numbers_of(from);
+            Stream& stream = add(text_of(peer));
+            TcpNews news = news_of(stream.number);
+            news.accepted = TcpAccepted{std::move(peer), listener.on};
+            news.pressure = false;
+            news_.push_back(std::move(news));
+            if (!keep_alive_is_right()) {
+                connect_failed(stream, "keep_alive is not above zero");
+                continue;
+            }
+            count(stream);
+            set_up(accepted.get());
+            stream.socket = std::move(accepted);
+            stream.phase = Stream::Phase::up;
+        }
+    }
+
+    // ---- The end of a stream ----
+
+    // Closes the connection. `broken`: the other side sees no end, as bytes may be lost.
+    void release(Stream& stream, bool broken) {
+        if (stream.phase == Stream::Phase::released) return;
+        if (stream.socket && broken) break_when_closed(stream.socket.get());
+        stream.socket = Descriptor();
+        stream.phase = Stream::Phase::released;
+        if (std::exchange(stream.counted, false)) --counted_;
+        place(TcpPlace::released, stream.number);
+    }
+
+    // The stream is over, and its key goes behind its last event.
+    void end(Stream& stream) {
+        if (stream.over) return;
+        if (std::exchange(stream.pressed, false)) {
+            TcpNews news = news_of(stream.number);
+            news.pressure = false;
+            news_.push_back(std::move(news));
+        }
+        stream.over = true;
+        stream.held.clear();
+        stream.unsent.clear();
+        stream.unsent_bytes = 0;
+        mailbox_->close(stream.number);
+        news_of_the_end(stream.number);
+    }
+
+    // The bytes that have arrived come before the failure (STDSOCKET-12), so they are read
+    // now, and the connection is closed. The count is taken once: the other side may never
+    // cease to send.
+    void fail(Stream& stream, TcpFailure&& what) {
+        if (stream.over) return release(stream, true);
+        if (stream.failure) return;
+        if (stream.phase == Stream::Phase::up && !stream.read_over && !stream.finishing) {
+            int arrived = 0;
+            if (::ioctl(stream.socket.get(), FIONREAD, &arrived) != 0) arrived = 0;
+            while (arrived > 0) {
+                const auto count = read_some(stream, static_cast<std::size_t>(arrived));
+                if (count < 0 && errno == EINTR) continue;
+                if (count <= 0) break;
+                arrived -= static_cast<int>(count);
+            }
+        }
+        stream.failure = std::move(what);
+        stream.unsent.clear();
+        stream.unsent_bytes = 0;
+        mailbox_->close(stream.number);
+        release(stream, true);
+    }
+
+    // The connection is broken. After the other side's end it is a failure to write
+    // (STDSOCKET-12).
+    void lost(Stream& stream, int error, bool writing) {
+        const bool write = writing || stream.read_over;
+        fail(stream, {write ? "std.socket.write" : "std.socket.read",
+                      (write ? "cannot write to " : "cannot read from ") + stream.place + ": " +
+                          text_of(error)});
+    }
+
+    // ---- What comes ----
+
+    // Whether the system is asked for bytes that the program will take.
+    bool reads(const Stream& stream) const {
+        return stream.phase == Stream::Phase::up && !stream.read_over && !stream.finishing &&
+               stream.receiving && !stream.paused &&
+               stream.queued < static_cast<std::size_t>(options_.max_queued_bytes);
+    }
+
+    // Whether an end or an error could come at once, with no bytes before it (STDSOCKET-22).
+    bool looks(const Stream& stream) const {
+        return stream.phase == Stream::Phase::up && !stream.read_over && !stream.finishing &&
+               (stream.paused || !stream.receiving) && !stream.bytes_wait && stream.held.empty();
+    }
+
+    TcpBlock take_buffer() {
+        if (spare_.buffer) return std::exchange(spare_, TcpBlock{});
+        return {options_.buffer ? options_.buffer() : std::make_unique<PlainBuffer>(options_.plain_buffer), 0};
+    }
+
+    // One read of at most `most` bytes, behind those that are held. What `recv` gives.
+    ssize_t read_some(Stream& stream, std::size_t most) {
+        const auto size_of = [this](const TcpBlock& block) {
+            return std::min(block.buffer->capacity(), options_.max_piece);
+        };
+        const bool more = stream.held.empty() || stream.held.back().size == size_of(stream.held.back());
+        if (more) stream.held.push_back(take_buffer());
+        TcpBlock& to = stream.held.back();
+        const auto count = ::recv(stream.socket.get(), to.buffer->data() + to.size,
+                                  std::min(most, size_of(to) - to.size), 0);
+        if (count > 0) {
+            to.size += static_cast<std::size_t>(count);
+            stream.held_bytes += static_cast<std::size_t>(count);
+            stream.queued += static_cast<std::size_t>(count);
+        } else if (more) {
+            const int error = errno;
+            spare_ = std::move(stream.held.back());
+            stream.held.pop_back();
+            errno = error;
+        }
+        return count;
+    }
+
+    void read(Stream& stream) {
+        std::size_t turn = 0;
+        while (turn < options_.turn_bytes && reads(stream)) {
+            const auto count = read_some(stream, options_.turn_bytes);
+            if (count > 0) {
+                turn += static_cast<std::size_t>(count);
+            } else if (count == 0) {
+                stream.read_over = true;
+            } else if (would_wait(errno)) {
+                return;
+            } else if (errno != EINTR) {
+                lost(stream, errno, false);
+            }
+        }
+    }
+
+    // Bytes stay in the system, so that TCP slows the other side.
+    void look(Stream& stream) {
+        char byte = 0;
+        const auto count = ::recv(stream.socket.get(), &byte, 1, MSG_PEEK);
+        if (count > 0) {
+            stream.bytes_wait = true;
+        } else if (count == 0) {
+            stream.read_over = true;
+        } else if (!would_wait(errno) && errno != EINTR) {
+            lost(stream, errno, false);
+        }
+    }
+
+    // Nobody receives it any longer. What comes is dropped, or the system would break the
+    // connection when it is closed, and what was sent would be lost (STDSOCKET-27).
+    void drop(Stream& stream) {
+        std::size_t turn = 0;
+        while (turn < options_.turn_bytes && !stream.read_over && stream.phase == Stream::Phase::up) {
+            const auto count = ::recv(stream.socket.get(), dropped_.data(), dropped_.size(), 0);
+            if (count > 0) {
+                turn += static_cast<std::size_t>(count);
+            } else if (count == 0) {
+                stream.read_over = true;
+            } else if (would_wait(errno)) {
+                return;
+            } else if (errno != EINTR) {
+                lost(stream, errno, false);
+            }
+        }
+    }
+
+    // ---- What goes ----
+
+    void write(Stream& stream) {
+        std::size_t wrote = 0;
+        while (!stream.unsent.empty() && !stream.blocked && wrote < options_.turn_bytes) {
+            blocks_.clear();
+            for (const auto& each : stream.unsent) {
+                std::size_t at = each.at;
+                for (std::size_t block = each.block; block < each.data.blocks.size(); ++block) {
+                    if (blocks_.size() == options_.write_blocks) break;
+                    const auto bytes = each.data.blocks[block].substr(std::exchange(at, 0));
+                    // `sendmsg` only reads them.
+                    if (!bytes.empty()) blocks_.push_back({const_cast<char*>(bytes.data()), bytes.size()});
+                }
+                if (blocks_.size() == options_.write_blocks) break;
+            }
+            msghdr message{};
+            message.msg_iov = blocks_.data();
+            message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(blocks_.size());
+            const auto count = ::sendmsg(stream.socket.get(), &message, no_signal);
+            if (count < 0) {
+                if (errno == EINTR) continue;
+                if (would_wait(errno)) {
+                    stream.blocked = true;
+                    stream.try_at = Clock::now() + options_.write_again;
+                    place(TcpPlace::full, stream.number);
+                    break;
+                }
+                return lost(stream, errno, true);
+            }
+            wrote += static_cast<std::size_t>(count);
+            advance(stream, static_cast<std::size_t>(count));
+        }
+        if (wrote > 0) {
+            stream.unsent_bytes -= wrote;
+            mailbox_->written(stream.number, wrote);
+            begin_to_wait(stream);
+        }
+        if (stream.unsent.empty() && !stream.shut && (stream.end_asked || stream.finishing)) {
+            if (::shutdown(stream.socket.get(), SHUT_WR) != 0) return lost(stream, errno, true);
+            stream.shut = true;
+            stream.drain_until = Clock::now() + options_.drain_time;
+        }
+    }
+
+    // `count` bytes are with the system. Empty blocks go with those before them.
+    static void advance(Stream& stream, std::size_t count) {
+        while (!stream.unsent.empty()) {
+            Writing& first = stream.unsent.front();
+            while (first.block < first.data.blocks.size()) {
+                const auto left = first.data.blocks[first.block].size() - first.at;
+                if (count < left) {
+                    first.at += count;
+                    return;
+                }
+                count -= left;
+                ++first.block;
+                first.at = 0;
+            }
+            stream.unsent.pop_front();
+        }
+    }
+
+    // Whether it closes once what waits is written.
+    static bool closes(const Stream& stream) {
+        return stream.finishing || (stream.end_asked && stream.end_given);
+    }
+
+    // ---- One turn ----
+
+    // What the time, the program and the system's last word allow of each stream.
+    void work() {
+        const auto now = Clock::now();
+        for (auto& [number, stream] : streams_) advance_to(stream, now);
+        // A `true` goes ahead of the bytes of every stream (STDSOCKET-21).
+        for (auto& [number, stream] : streams_) press(stream);
+        for (auto& [number, stream] : streams_) deliver(stream);
+        std::erase_if(streams_, [](const auto& each) {
+            return each.second.over && each.second.phase == Stream::Phase::released;
+        });
+    }
+
+    void advance_to(Stream& stream, Time now) {
+        switch (stream.phase) {
+        case Stream::Phase::released:
+            return;
+        case Stream::Phase::searching:
+            if (now >= stream.until) connect_failed(stream, "its address was not found in time");
+            return;
+        case Stream::Phase::connecting:
+            if (stream.socket) {
+                if (now < stream.address_until) return;
+                // Looked at once more: a connection that was made meanwhile is taken.
+                if (answered(stream.socket.get())) {
+                    if (take_answer(stream, socket_error(stream.socket.get()))) break;
+                } else {
+                    stream.why = numbers_of(stream.addresses[stream.next - 1]).host + " did not answer in time";
+                    stream.socket = Descriptor();
+                }
+            }
+            ask_next(stream);
+            break;
+        case Stream::Phase::up:
+            break;
+        }
+        if (stream.phase != Stream::Phase::up) return;
+
+        if (!stream.unsent.empty()) {
+            // At a side that reads slowly the system may say for half a minute that it can
+            // take nothing, and a try succeeds (STDSOCKET-27).
+            if (closes(stream) && now >= stream.try_at) stream.blocked = false;
+            if (closes(stream) && now >= stream.moved + options_.no_progress) {
+                write(stream);
+                if (stream.phase == Stream::Phase::up && now >= stream.moved + options_.no_progress) {
+                    output_.log("std.socket: " + stream.place + " takes nothing, and " +
+                                std::to_string(stream.unsent_bytes) + " bytes for it are dropped");
+                    release(stream, true);
+                    end(stream);
+                    return;
+                }
+            } else if (!stream.noticed && now >= stream.moved + options_.notice_after) {
+                stream.noticed = true;
+                output_.log("std.socket: " + stream.place + " has taken nothing for " +
+                            std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
+                                               options_.notice_after).count()) +
+                            " seconds, and " + std::to_string(stream.unsent_bytes) + " bytes wait for it");
+            }
+        }
+        if (stream.phase == Stream::Phase::up && !stream.shut) write(stream);
+        if (stream.phase == Stream::Phase::up && stream.shut && stream.finishing) {
+            end(stream);
+            if (stream.read_over || now >= stream.drain_until) release(stream, false);
+        }
+    }
+
+    void press(Stream& stream) {
+        if (stream.over || (stream.failure && gives_the_failure(stream))) return;
+        const bool pressed = stream.unsent_bytes > static_cast<std::size_t>(options_.pressure_low_mark) &&
+                             (stream.pressed ||
+                              stream.unsent_bytes >= static_cast<std::size_t>(options_.pressure_high_mark));
+        if (pressed == stream.pressed) return;
+        stream.pressed = pressed;
+        const std::uint64_t word = pressed ? ++last_word_ : 0;
+        mailbox_->word(stream.number, word);
+        TcpNews news = news_of(stream.number);
+        news.pressure = pressed;
+        if (pressed) {
+            ++telling_;
+            news.token = std::make_shared<Token>(mailbox_, LetGo{stream.number, 0}, word);
+        }
+        news_.push_back(std::move(news));
+    }
+
+    static bool gives_the_failure(const Stream& stream) {
+        return !stream.piece_out && stream.held.empty();
+    }
+
+    void deliver(Stream& stream) {
+        if (stream.over || stream.piece_out || (stream.finishing && !stream.failure)) return;
+        if (stream.held.empty()) {
+            if (stream.failure) {
+                TcpNews news = news_of(stream.number);
+                news.failure = *stream.failure;
+                if (std::exchange(stream.pressed, false)) news.pressure = false;
+                news_.push_back(std::move(news));
+                end(stream);
+            } else if (stream.read_over && !stream.end_given) {
+                give_piece(stream, {{}, true});
+            }
+        } else if (stream.receiving && !stream.paused && telling_ == 0) {
+            TcpPiece piece;
+            std::size_t size = 0;
+            while (!stream.held.empty() && size + stream.held.front().size <= options_.max_piece) {
+                size += stream.held.front().size;
+                piece.blocks.push_back(std::move(stream.held.front()));
+                stream.held.pop_front();
+            }
+            stream.held_bytes -= size;
+            stream.piece_out = true;
+            piece.last = stream.held.empty() && stream.read_over && !stream.failure;
+            give_piece(stream, std::move(piece), size);
+        }
+        // Both sides have ended (STDSOCKET-11).
+        if (stream.end_given && stream.shut && !stream.failure) {
+            release(stream, false);
+            end(stream);
+        }
+    }
+
+    void give_piece(Stream& stream, TcpPiece&& piece, std::size_t size = 0) {
+        TcpNews news = news_of(stream.number);
+        if (piece.last) {
+            stream.end_given = true;
+            if (stream.end_asked) begin_to_wait(stream);
+        }
+        news.piece = std::move(piece);
+        if (size > 0) news.token = std::make_shared<Token>(mailbox_, LetGo{stream.number, size}, 0);
+        news_.push_back(std::move(news));
+    }
+
+    // ---- The wait ----
+
+    // One call of `poll` for all: macOS has it as Linux does. What is looked at is written
+    // anew each time, which is little beside a cycle for `max_connections` streams.
+    void wait() {
+        looked_.clear();
+        looked_.push_back({mailbox_->descriptor(), POLLIN, 0});
+        const auto now = Clock::now();
+        Time until = never;
+        for (auto& [number, stream] : streams_) {
+            const Looking looking = looking_of(stream, until);
+            if (looking == Looking::no) continue;
+            looked_.push_back({stream.socket.get(), static_cast<short>(looking), 0});
+            streams_looked_.push_back(&stream);
+        }
+        if (!is_full()) {
+            if (now >= accept_at_) {
+                for (const auto& listener : listeners_) {
+                    for (const auto& socket : listener.sockets) {
+                        looked_.push_back({socket.get(), POLLIN, 0});
+                        listeners_looked_.push_back(&listener);
+                    }
+                }
+            } else if (!listeners_.empty()) {
+                until = std::min(until, accept_at_);
+            }
+        }
+
+        int timeout = -1;
+        if (until != never) {
+            const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - now).count();
+            timeout = static_cast<int>(std::clamp<long long>(left, 0, 3'600'000));
+        }
+        place(TcpPlace::waiting);
+        const int count = ::poll(looked_.data(), static_cast<nfds_t>(looked_.size()), timeout);
+        // After a signal nothing is known of any.
+        if (count > 0) {
+            for (std::size_t at = 0; at < streams_looked_.size(); ++at) {
+                if (const short seen = looked_[at + 1].revents; seen != 0) see(*streams_looked_[at], seen);
+            }
+            for (std::size_t at = 0; at < listeners_looked_.size(); ++at) {
+                const pollfd& looked = looked_[at + 1 + streams_looked_.size()];
+                if (looked.revents != 0) accept(*listeners_looked_[at], looked.fd);
+            }
+        }
+        streams_looked_.clear();
+        listeners_looked_.clear();
+    }
+
+    // The events of `poll` that a stream waits for. `errors`: none, but the system tells of
+    // a broken connection.
+    enum class Looking : int { no = -1, errors = 0 };
+
+    static void sooner(Time& until, Time than) { until = std::min(until, than); }
+
+    Looking looking_of(const Stream& stream, Time& until) const {
+        switch (stream.phase) {
+        case Stream::Phase::released:
+            return Looking::no;
+        case Stream::Phase::searching:
+            sooner(until, stream.until);
+            return Looking::no;
+        case Stream::Phase::connecting:
+            sooner(until, stream.address_until);
+            return static_cast<Looking>(POLLOUT);
+        case Stream::Phase::up:
+            break;
+        }
+        int events = 0;
+        if (reads(stream) || looks(stream) || (stream.finishing && !stream.read_over)) events |= POLLIN;
+        if (!stream.unsent.empty()) {
+            events |= POLLOUT;
+            if (closes(stream)) {
+                sooner(until, std::min(stream.try_at, stream.moved + options_.no_progress));
+            } else if (!stream.noticed) {
+                sooner(until, stream.moved + options_.notice_after);
+            }
+        }
+        if (stream.over) sooner(until, stream.drain_until);
+        return events == 0 && stream.quiet ? Looking::no : static_cast<Looking>(events);
+    }
+
+    // What the system told of one stream.
+    void see(Stream& stream, short seen) {
+        if (stream.phase == Stream::Phase::connecting) {
+            // Else the next address is asked in the next turn.
+            take_answer(stream, socket_error(stream.socket.get()));
+            return;
+        }
+        if ((seen & POLLOUT) != 0) stream.blocked = false;
+        const bool comes = (seen & POLLIN) != 0;
+        const bool broken = (seen & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+        if (stream.finishing) {
+            if (comes || broken) drop(stream);
+        } else if (reads(stream)) {
+            if (comes || broken) read(stream);
+        } else if (comes && looks(stream)) {
+            look(stream);
+        } else if (broken) {
+            if (const int error = socket_error(stream.socket.get()); error != 0) {
+                lost(stream, error, false);
+            } else {
+                stream.quiet = true;
+            }
+        }
+    }
+
+    const TcpSocketsOptions& options_;
+    TcpSocketsOutput& output_;
+    Carried& carried_;
+    const std::shared_ptr<Mailbox> mailbox_;
+    const std::shared_ptr<Searches> searches_;
+
+    std::map<std::int64_t, Stream> streams_;
+    std::vector<Listener> listeners_;
+    std::int64_t last_listener_ = 0;
+    std::int64_t counted_ = 0;     // the streams that count against `max_connections`
+    std::uint64_t last_word_ = 0;  // of a `true`
+    std::size_t telling_ = 0;      // each `true` whose token is out (STDSOCKET-21)
+    Time accept_at_ = Time::min();
+    std::vector<TcpNews> news_;    // for the end of the turn
+
+    // Kept only for their memory.
+    TcpBlock spare_;
+    std::vector<char> dropped_;
+    std::vector<iovec> blocks_;
+    std::vector<pollfd> looked_;
+    std::vector<Stream*> streams_looked_;
+    std::vector<const Listener*> listeners_looked_;
+
+    std::thread thread_;  // last: it uses all of the above
+};
+
+TcpSockets::TcpSockets(TcpSocketsOptions options, TcpSocketsOutput& output)
+    : options_(std::move(options)), output_(output), carried_(std::make_unique<Carried>()) {}
+
+TcpSockets::~TcpSockets() = default;
+
+std::optional<std::string> TcpSockets::refusal(const TcpSocketsOptions& options) {
+    if (options.pressure_low_mark < 0) return "pressure_low_mark is below zero";
+    if (options.pressure_low_mark >= options.pressure_high_mark) {
+        return "pressure_low_mark is not below pressure_high_mark";
+    }
+    if (options.pressure_high_mark > options.max_unsent) return "pressure_high_mark is above max_unsent";
+    if (options.max_queued_bytes < 1) return "max_queued_bytes is below 1";
+    if (options.max_connections < 1) return "max_connections is below 1";
+    return std::nullopt;
+}
+
+void TcpSockets::start() {
+    run_.reset();
+    run_ = std::make_unique<Run>(options_, output_, *carried_);
+}
+
+void TcpSockets::send(TcpCommands commands) {
+    if (run_) run_->send(std::move(commands));
+}
+
+void TcpSockets::stop() {
+    if (run_) run_->stop();
+}
+
+}  // namespace hgl_std
