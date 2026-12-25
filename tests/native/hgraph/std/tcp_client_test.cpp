@@ -1098,6 +1098,20 @@ std::set<std::pair<dev_t, ino_t>> open_pipes() {
     return pipes;
 }
 
+// How many files `open_pipes` counts for one pipe: the two ends are one file on Linux and
+// two on macOS.
+std::size_t files_of_a_pipe() {
+    int ends[2];
+    CHECK(::pipe(ends) == 0);
+    struct stat read {};
+    struct stat write {};
+    CHECK(::fstat(ends[0], &read) == 0);
+    CHECK(::fstat(ends[1], &write) == 0);
+    ::close(ends[0]);
+    ::close(ends[1]);
+    return read.st_dev == write.st_dev && read.st_ino == write.st_ino ? 1 : 2;
+}
+
 // A send of another thread has let go of the lock and has yet to wake the client, which
 // starts again meanwhile (hgl_std#78). A wake is a pipe, closed when the wake is freed: so
 // long as the send is under way, both pipes of the run it was made in stay open.
@@ -1122,7 +1136,7 @@ void a_start_during_a_send() {
         trace.wait_for(2);
         auto wakes = open_pipes();
         for (const auto& other : others) wakes.erase(other);
-        CHECK(wakes.size() == 2);
+        CHECK(wakes.size() == 2 * files_of_a_pipe());
         std::thread sender([&] { client.send({"old"}, false); });
         sending.wait();
         client.stop();

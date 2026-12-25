@@ -20,10 +20,8 @@ import threading
 from pathlib import Path
 
 # The program's own source and the library's are one project: a library that a project
-# names needs a lock. The core that the step `compiler` packs takes the place of the one
-# inside hgl, as in the hgl.toml of the pack.
-CORE = Path("toolchain", "core", "hgl")
-MANIFEST = f'source = ["hgl", "app", "{CORE}"]\n'
+# names needs a lock.
+MANIFEST = 'source = ["hgl", "app"]\n'
 
 MODULE = """\
 module socket_peer
@@ -167,7 +165,7 @@ def run(module, application, talk):
         tempfile.TemporaryFile() as output,
     ):
         project = Path(directory)
-        for tree in ("hgl", "native", CORE):
+        for tree in ("hgl", "native"):
             shutil.copytree(top / tree, project / tree)
         (project / "app").mkdir()
         (project / "hgl.toml").write_text(MANIFEST, encoding="utf-8")
