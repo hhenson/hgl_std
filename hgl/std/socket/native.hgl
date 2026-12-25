@@ -1,12 +1,15 @@
 module std.socket part native
 
+/** One connection, whichever side opened it (STDSOCKET-17). */
+export native type TcpStream {
+    /** The other side. */
+    peer: TcpAddress
+}
+
 /**
-Connects to `port` of `host` once, and receives and sends bytes. With nothing
-received for `keep_alive`, it asks whether the other host is still there
-(STDSOCKET-16).
+The stream of a number, for an adaptor of this module's services and for tests.
+Streams of one number are equal, whatever their peers.
 */
-export native adaptor tcp_client{
-    host: str, port: i64, connect_timeout: duration = 30s,
-    keep_alive: duration? = 15s,
-    max_unsent: i64 = 8_388_608,
-} serves tcp_connection
+export native const fn tcp_stream(number: i64, peer: TcpAddress) -> TcpStream
+
+native const fn number_of(stream: TcpStream) -> i64

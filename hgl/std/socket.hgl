@@ -1,60 +1,131 @@
-/** A TCP connection that receives and sends bytes. */
+/** TCP connections that a program opens, and those that others open to it. */
 module std.socket
 
 errors {
-    /** No connection was made (STDSOCKET-7). */
+    /** No connection was made (STDSOCKET-7, STDSOCKET-28). */
     "std.socket.connect",
+    /** The address cannot be listened at (STDSOCKET-18). */
+    "std.socket.listen",
     /** The connection broke, or the other host no longer answered, before the other side's end (STDSOCKET-12, STDSOCKET-16). */
     "std.socket.read",
-    /** A write failed, bytes were sent after the shutdown (STDSOCKET-10), or, after the other side's end, the connection broke or the other host no longer answered (STDSOCKET-16). */
+    /** A write failed, bytes were sent after the end (STDSOCKET-10), or, after the other side's end, the connection broke or the other host no longer answered (STDSOCKET-16). */
     "std.socket.write",
     /** Too many bytes wait to be written (STDSOCKET-5). */
     "std.socket.unsent_limit",
+    /** The stream was over before anything received it (STDSOCKET-20). */
+    "std.socket.closed",
 }
 
-/**
-The bytes received, a piece at a time, then `null` for the other side's end, or
-one failure (STDSOCKET-1, STDSOCKET-9, STDSOCKET-12). Where a piece ends says
-nothing about the other side's writes.
-*/
-export feed tcp_received() -> result<bytes?, error>
+/** Another host, or this one, and a port of it. */
+export struct TcpAddress {
+    host: str
+    port: i64
+}
 
-/** Sends the bytes of each tick, equal ones too, and adds nothing (STDSOCKET-3). */
-export publish tcp_send(data: bytes)
+/** The connections that come in at an address (STDSOCKET-18). */
+export struct TcpListener {
+    /** Those that are not over. A key is a number that says nothing. */
+    streams: dict<i64, TcpStream>
+    /** Why the address cannot be listened at. */
+    failure: error
+}
 
-/** `true` ends the program's side, after the bytes sent so far (STDSOCKET-10). */
-export publish tcp_shutdown(finished: bool)
+/** One piece of what comes on a stream (STDSOCKET-1). */
+export struct TcpPiece {
+    data: bytes = convert<bytes>("")
+    /** `true` is the other side's end: no bytes follow (STDSOCKET-9). */
+    last: bool = false
+}
 
-/** What the program sends in one cycle. */
+/** One piece to send on a stream (STDSOCKET-3). */
 export struct TcpOutput {
-    /** The bytes of each caller, in order. */
-    data: list<bytes>
-    /** Whether the program's side ends after these bytes (STDSOCKET-10). */
-    shutdown: bool
+    stream: TcpStream
+    data: bytes = convert<bytes>("")
+    /** `true` ends the program's side, after these bytes (STDSOCKET-10). */
+    last: bool = false
+}
+
+/** Whether the program wants no more of a stream for now (STDSOCKET-22). */
+export struct TcpPause {
+    stream: TcpStream
+    paused: bool
+}
+
+/** Opens a connection at each tick of `to`, and answers at once with its stream (STDSOCKET-7). */
+export request tcp_connect{timeout: duration = 30s}(to: atomic<TcpAddress>) -> response<atomic<TcpAddress>, TcpStream>
+
+/** The connections that come in at `on`, for as long as something calls it (STDSOCKET-18). */
+export subscribe tcp_listen(on: atomic<TcpAddress>) -> TcpListener
+
+/** What the other side sends, a piece at a time, or one failure (STDSOCKET-1, STDSOCKET-12). */
+export subscribe tcp_received(stream: TcpStream) -> result<TcpPiece, error>
+
+/** Whether the other side is behind (STDSOCKET-21). */
+export subscribe tcp_pressure(stream: TcpStream) -> bool
+
+/** Sends each tick of `data` once, and ends the program's side with `last: true` (STDSOCKET-3, STDSOCKET-10). */
+export publish tcp_send(output: TcpOutput)
+
+/** Holds a stream back while any caller says so (STDSOCKET-22). */
+export publish tcp_pause(pause: TcpPause)
+
+/** Closes both ways at once. Bytes not yet written are lost (STDSOCKET-26). */
+export publish tcp_close(stream: TcpStream)
+
+/** A connection to open, with the key of its request. */
+export struct TcpConnect {
+    key: tuple<requestor_id, request_id>
+    to: TcpAddress
+}
+
+/** A connection that came in: its other side, and the address it came in on. */
+export struct TcpAccepted {
+    peer: TcpAddress
+    on: TcpAddress
+}
+
+/** A `TcpOutput`, with a number for its stream. */
+export struct TcpSend {
+    stream: i64
+    data: bytes
+    last: bool
 }
 
 /**
-The connection itself: the bytes received, a piece at a time, then `null` for
-the other side's end, or one failure. A test binds an adaptor of its own for it.
+What the program sends in one cycle. The socket does it in the order of the
+fields. An `i64` is a stream's number. The socket ignores the number of a stream
+that is over.
 */
-export channel tcp_connection(send: atomic<TcpOutput>) -> result<bytes?, error>
-
-/** Gives what `tcp_connection` receives, and sends on it what the program sends. */
-export adaptor tcp_client_service serves tcp_received, tcp_send, tcp_shutdown {
-    tcp_received = tcp_connection(outgoing(tcp_send.data, tcp_shutdown.finished))
+export struct TcpCommands {
+    listen: list<TcpAddress>
+    unlisten: list<TcpAddress>
+    connect: list<TcpConnect>
+    /** Something receives them from now on. */
+    receive: set<i64>
+    /** Nothing does any longer. */
+    leave: set<i64>
+    /** Not read, until `resume` names them. */
+    pause: set<i64>
+    resume: set<i64>
+    send: list<TcpSend>
+    /** Closes, once what was sent is written. */
+    finish: set<i64>
+    /** Closes at once. */
+    close: set<i64>
 }
 
-/** What the program sends in one cycle. */
-fn outgoing<K>(data: dict<K, bytes>, finished: dict<K, bool>) -> atomic<TcpOutput> {
-    when modified(data, finished) && valid([]) {
-        var next: list<bytes> = []
-        var shutdown = false
-        if modified(data) {
-            for id, sent in delta_value(data).updated { append(next, sent) }
-        }
-        if modified(finished) {
-            for id, done in delta_value(finished).updated { if done { shutdown = true } }
-        }
-        return TcpOutput(data: next, shutdown: shutdown)
-    }
+/** What comes back, for one stream (STDSOCKET-29). */
+export struct TcpEvent {
+    /** Answers a `connect`, with its address and key. */
+    opened: atomic<TcpConnect>
+    /** Came in. */
+    accepted: atomic<TcpAccepted>
+    /** No stream: this address failed, and the error is in `received`. */
+    not_listening: atomic<TcpAddress>
+    received: result<TcpPiece, error>
+    /** `true` at the high mark, `false` at the low one. */
+    pressure: bool
 }
+
+/** Every connection of the run. A test binds an adaptor of its own for it. */
+export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
