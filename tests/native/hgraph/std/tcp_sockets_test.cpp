@@ -1,0 +1,2474 @@
+// Tests of hgl_std::TcpSockets (hgl_std#102): the rules STDSOCKET-1 to STDSOCKET-29 of the
+// page spec/socket.md, as far as the socket keeps them.
+//
+// The other sides are the test itself, on ports of the loopback address that the system
+// picks. `Program` stands for the run: a thread of its own takes what the socket gives, a
+// cycle at a time, and it checks the order of all of it in every test.
+//
+// Nothing polls, and nothing sleeps for a thing to be done: the socket says where it is
+// (`TcpPlace`). Where a rule is about a time, the test lets that time pass, and says so.
+//
+// Build and run from the repository's top, with a C++20 compiler and nothing else:
+//   g++ -std=c++20 -I native/hgraph native/hgraph/std/tcp_sockets.cpp
+//       tests/native/hgraph/std/tcp_sockets_test.cpp -o tcp_sockets_test && ./tcp_sockets_test
+#include "std/tcp_sockets.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <functional>
+#include <limits>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+using namespace hgl_std;
+using namespace std::chrono_literals;
+using namespace std::string_literals;
+
+namespace {
+
+constexpr std::size_t KiB = 1'024;
+constexpr std::size_t MiB = 1'024 * KiB;
+
+std::atomic<int> failures{0};
+const char* now_running = "";
+
+#define CHECK(condition)                                                          \
+    do {                                                                          \
+        if (!(condition)) {                                                       \
+            std::fprintf(stderr, "%s:%d: %s: failed: %s\n", __FILE__, __LINE__,   \
+                         now_running, #condition);                                \
+            ++failures;                                                           \
+        }                                                                         \
+    } while (false)
+
+// A call of the system that the test cannot go on without.
+void need(bool done, const char* what) {
+    if (done) return;
+    std::perror(what);
+    std::exit(1);
+}
+
+// Something one thread waits for and another says.
+class Signal {
+public:
+    void say() {
+        const std::lock_guard lock(mutex_);
+        said_ = true;
+        changed_.notify_all();
+    }
+    void wait() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return said_; });
+    }
+    // For a rule about a time: whether it was said before the time had passed.
+    bool wait_for(std::chrono::microseconds time) {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, time, [this] { return said_; });
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool said_ = false;
+};
+
+// ---- Bytes ----
+
+constexpr std::size_t period = 65'536;
+
+// Every value is among them. A part that is lost, or moved by less than `period`, shows.
+const std::string& two_periods() {
+    static const std::string bytes = [] {
+        std::string made(2 * period, '\0');
+        for (std::size_t at = 0; at < made.size(); ++at) {
+            made[at] = static_cast<char>(static_cast<unsigned char>((at + at / 256) % 256));
+        }
+        return made;
+    }();
+    return bytes;
+}
+
+std::string some_bytes(std::size_t size) {
+    std::string bytes;
+    while (bytes.size() < size) bytes += two_periods().substr(0, size - bytes.size());
+    return bytes;
+}
+
+TcpData data_of(std::vector<std::string> blocks) {
+    auto held = std::make_shared<const std::vector<std::string>>(std::move(blocks));
+    TcpData data;
+    for (const auto& block : *held) data.blocks.push_back(block);
+    data.owner = std::move(held);
+    return data;
+}
+TcpData data_of(std::string bytes) { return data_of(std::vector{std::move(bytes)}); }
+
+// ---- The other side ----
+
+#ifdef MSG_NOSIGNAL
+constexpr int no_signal = MSG_NOSIGNAL;
+#else
+constexpr int no_signal = 0;
+#endif
+
+// The other side of one connection. It reads and writes on the test's thread, or, with
+// `sends` and `reads`, on threads of its own.
+class Far {
+public:
+    explicit Far(int socket) : socket_(socket) {
+        const int on = 1;
+        need(::setsockopt(socket_, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on) == 0, "TCP_NODELAY");
+#ifdef SO_NOSIGPIPE
+        need(::setsockopt(socket_, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on) == 0, "SO_NOSIGPIPE");
+#endif
+    }
+    ~Far() {
+        if (socket_ >= 0) ::shutdown(socket_, SHUT_RDWR);
+        let_read(true);
+        join();
+        if (socket_ >= 0) ::close(socket_);
+    }
+    Far(const Far&) = delete;
+    Far& operator=(const Far&) = delete;
+
+    // Whether all of it went.
+    bool send(std::string_view bytes) {
+        while (!bytes.empty()) {
+            const auto count = ::send(socket_, bytes.data(), bytes.size(), no_signal);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) return false;
+            bytes.remove_prefix(static_cast<std::size_t>(count));
+        }
+        return true;
+    }
+    void end() { ::shutdown(socket_, SHUT_WR); }
+
+    // The next `size` bytes, or fewer where the connection ends or breaks.
+    std::string read(std::size_t size) {
+        std::string bytes(size, '\0');
+        std::size_t at = 0;
+        while (at < size) {
+            const auto count = ::recv(socket_, bytes.data() + at, size - at, 0);
+            if (count < 0 && errno == EINTR) continue;
+            broken_ = count < 0;
+            if (count <= 0) break;
+            at += static_cast<std::size_t>(count);
+        }
+        bytes.resize(at);
+        return bytes;
+    }
+    std::string read_to_end() {
+        std::string bytes;
+        for (;;) {
+            const std::string next = read(period);
+            bytes += next;
+            if (next.size() < period) return bytes;
+        }
+    }
+    bool broken() const { return broken_; }
+
+    // Breaks the connection: the socket is sent a reset, and no end. Bytes it has not read
+    // are lost to it on some systems, but not on Linux.
+    void reset() {
+        let_read(true);
+        if (writer_.joinable() || reader_.joinable()) {
+            ::shutdown(socket_, SHUT_RDWR);
+            join();
+        }
+        const linger none{1, 0};
+        need(::setsockopt(socket_, SOL_SOCKET, SO_LINGER, &none, sizeof none) == 0, "SO_LINGER");
+        ::close(std::exchange(socket_, -1));
+    }
+
+    // ---- On its own threads ----
+
+    // `some_bytes(size)`, and then the end. `then` runs behind it.
+    void sends(std::size_t size, std::function<void()> then = {}) {
+        writer_ = std::thread([this, size, then = std::move(then)] {
+            std::size_t sent = 0;
+            while (sent < size) {
+                const auto most = std::min(period, size - sent);
+                if (!send(std::string_view(two_periods()).substr(sent % period, most))) break;
+                sent += most;
+            }
+            end();
+            if (then) then();
+        });
+    }
+    // All that comes, while it may. `repeats`: it is `some_bytes`.
+    void reads(bool repeats = true) {
+        reader_ = std::thread([this, repeats] {
+            std::vector<char> bytes(period);
+            for (;;) {
+                {
+                    std::unique_lock lock(mutex_);
+                    changed_.wait(lock, [this] { return may_read_; });
+                }
+                const auto count = ::recv(socket_, bytes.data(), bytes.size(), 0);
+                if (count < 0 && errno == EINTR) continue;
+                const std::lock_guard lock(mutex_);
+                if (count <= 0) {
+                    over_ = true;
+                    whole_end_ = count == 0;
+                    changed_.notify_all();
+                    return;
+                }
+                const auto size = static_cast<std::size_t>(count);
+                if (repeats && std::memcmp(bytes.data(), two_periods().data() + got_ % period, size) != 0) {
+                    right_ = false;
+                }
+                got_ += size;
+                changed_.notify_all();
+            }
+        });
+    }
+    void let_read(bool may) {
+        const std::lock_guard lock(mutex_);
+        may_read_ = may;
+        changed_.notify_all();
+    }
+    void wait_for_the_end() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return over_; });
+    }
+    // Whether these bytes came, and then the end. It waits for them.
+    bool has_all(std::size_t size) {
+        wait_for_the_end();
+        const std::lock_guard lock(mutex_);
+        if (got_ != size) std::fprintf(stderr, "  %zu of %zu bytes came\n", got_, size);
+        return got_ == size && right_ && whole_end_;
+    }
+
+private:
+    void join() {
+        if (writer_.joinable()) writer_.join();
+        if (reader_.joinable()) reader_.join();
+    }
+
+    int socket_;
+    std::atomic<bool> broken_{false};
+    std::thread writer_;
+    std::thread reader_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool may_read_ = true;
+    std::size_t got_ = 0;
+    bool right_ = true;
+    bool over_ = false;
+    bool whole_end_ = false;
+};
+
+struct Name {
+    sockaddr_storage address{};
+    socklen_t length = 0;
+
+    Name(int family, int port) {
+        if (family == AF_INET) {
+            auto& four = reinterpret_cast<sockaddr_in&>(address);
+            four.sin_family = AF_INET;
+            four.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            four.sin_port = htons(static_cast<std::uint16_t>(port));
+            length = sizeof four;
+        } else {
+            auto& six = reinterpret_cast<sockaddr_in6&>(address);
+            six.sin6_family = AF_INET6;
+            six.sin6_addr = in6addr_loopback;
+            six.sin6_port = htons(static_cast<std::uint16_t>(port));
+            length = sizeof six;
+        }
+    }
+    sockaddr* get() { return reinterpret_cast<sockaddr*>(&address); }
+};
+
+// A small one, so that what the system holds is little beside what the tests send.
+void set_buffer(int socket) {
+    const int size = 128 * KiB;
+    need(::setsockopt(socket, SOL_SOCKET, SO_RCVBUF, &size, sizeof size) == 0, "SO_RCVBUF");
+}
+
+int new_socket(int family = AF_INET) {
+    const int socket = ::socket(family, SOCK_STREAM, 0);
+    need(socket >= 0, "tcp_sockets: socket");
+    set_buffer(socket);
+    return socket;
+}
+
+// Whether something listens there.
+bool listens(int port) {
+    Name to(AF_INET, port);
+    const int socket = new_socket();
+    const bool answered = ::connect(socket, to.get(), to.length) == 0;
+    ::close(socket);
+    return answered;
+}
+
+// A connection to the socket, which has it by the time this returns, or keeps it waiting.
+std::unique_ptr<Far> far_to(std::int64_t port, int family = AF_INET) {
+    Name to(family, static_cast<int>(port));
+    const int socket = new_socket(family);
+    need(::connect(socket, to.get(), to.length) == 0, "tcp_sockets: connect");
+    return std::make_unique<Far>(socket);
+}
+
+// A port of the loopback address. While it does not listen, a connection is refused, and
+// no other program can take the port.
+class Peer {
+public:
+    explicit Peer(int port = 0) : socket_(new_socket()), name_(AF_INET, port) {
+        need(::bind(socket_, name_.get(), name_.length) == 0, "tcp_sockets: bind");
+        need(::getsockname(socket_, name_.get(), &name_.length) == 0, "tcp_sockets: getsockname");
+    }
+    ~Peer() {
+        for (const int each : filling_) ::close(each);
+        ::close(socket_);
+    }
+    Peer(const Peer&) = delete;
+    Peer& operator=(const Peer&) = delete;
+
+    void listen(int waiting = 64) { need(::listen(socket_, waiting) == 0, "tcp_sockets: listen"); }
+    int port() const { return ntohs(reinterpret_cast<const sockaddr_in&>(name_.address).sin_port); }
+    TcpAddress address() const { return {"127.0.0.1", port()}; }
+
+    std::unique_ptr<Far> accept() {
+        const int socket = ::accept(socket_, nullptr, nullptr);
+        need(socket >= 0, "tcp_sockets: accept");
+        return std::make_unique<Far>(socket);
+    }
+
+    // Listens with a queue of one and fills it, so that the next connection is not answered.
+    void never_answers() {
+        listen(0);
+        const int socket = new_socket();
+        need(::connect(socket, name_.get(), name_.length) == 0, "tcp_sockets: connect");
+        filling_.push_back(socket);
+        pollfd waiting{socket_, POLLIN, 0};
+        need(::poll(&waiting, 1, -1) == 1, "tcp_sockets: poll");
+    }
+
+private:
+    int socket_;
+    Name name_;
+    std::vector<int> filling_;
+};
+
+// ---- The run ----
+
+using Said = std::vector<std::string>;
+
+// What a stream has told the program, in order: `opened`, `accepted`, `not listening`, `ok`
+// with bytes (those that follow each other join), `end`, `err CODE`, `true`, `false`, `over`.
+struct Told {
+    Said said;
+    std::string data;       // the first MiB of it
+    std::size_t bytes = 0;
+    std::string message;    // of the failure
+    TcpAddress address;     // of `opened` or `accepted`
+    TcpAddress on;          // of `accepted`
+    std::shared_ptr<const void> key;
+    bool pressed = false;
+    int presses = 0;        // how often `true`
+    bool ended = false;
+    bool failed = false;
+    bool over = false;
+
+    std::size_t wrote_ok = 0;  // of `data`, in the last `ok`
+};
+
+class Program final : public TcpSocketsOutput {
+public:
+    // Called for each arrival of a cycle. What it adds is what the cycle sends.
+    using Does = std::function<void(TcpNews&, TcpCommands&)>;
+
+    explicit Program(TcpSocketsOptions options = {}, Does does = {}) : does_(std::move(does)) {
+        max_piece_ = options.max_piece;
+        const auto on_place = std::move(options.on_place);
+        options.on_place = [this, on_place](TcpPlace place) {
+            if (on_place) on_place(place);
+            const std::lock_guard lock(mutex_);
+            ++places_[{place.kind, place.kind == TcpPlace::listening ? 0 : place.number}];
+            if (place.kind == TcpPlace::listening) ports_.push_back(place.number);
+            changed_.notify_all();
+        };
+        sockets_.emplace(std::move(options), *this);
+        graph_ = std::thread([this] { run(); });
+    }
+    ~Program() {
+        {
+            const std::lock_guard lock(mutex_);
+            closed_ = true;
+            changed_.notify_all();
+        }
+        graph_.join();
+        sockets_.reset();
+    }
+
+    // Set before the start.
+    bool receives = true;           // it receives each stream from the first
+    int lag = 0;                    // cycles by which what it sends comes later
+    std::size_t max_pending = 10'000;
+
+    // As the connector does: a start, a stop and a send are never at the same time. A test
+    // starts again only while the socket has nothing to give.
+    void start() {
+        const std::lock_guard call(calls_);
+        {
+            const std::lock_guard lock(mutex_);
+            ++generation_;
+            telling_ = 0;
+            held_back_.clear();
+        }
+        sockets_->start();
+    }
+    void stop() {
+        const std::lock_guard call(calls_);
+        sockets_->stop();
+    }
+
+    // What the program sends in a cycle of its own.
+    void ask(TcpCommands commands) { ask_all({std::move(commands)}); }
+    // Cycles that follow each other, with no arrival between them.
+    void ask_all(std::vector<TcpCommands> cycles) {
+        const std::lock_guard lock(mutex_);
+        for (auto& each : cycles) asked_.push_back(std::move(each));
+        changed_.notify_all();
+    }
+    void listen(TcpAddress on = {"127.0.0.1", 0}) {
+        TcpCommands said;
+        said.listen.push_back(std::move(on));
+        ask(std::move(said));
+    }
+    void connect(TcpAddress to, std::shared_ptr<const void> key = {}) {
+        TcpCommands said;
+        said.connect.push_back({std::move(key), std::move(to)});
+        ask(std::move(said));
+    }
+    void send(std::int64_t stream, std::string bytes, bool last = false) {
+        TcpCommands said;
+        said.send.push_back({stream, data_of(std::move(bytes)), last});
+        ask(std::move(said));
+    }
+    void say(std::vector<std::int64_t> TcpCommands::*what, std::int64_t stream) {
+        TcpCommands said;
+        (said.*what).push_back(stream);
+        ask(std::move(said));
+    }
+
+    // While held, no arrival is taken. Cycles that were asked for go on.
+    void hold(bool held) {
+        const std::lock_guard lock(mutex_);
+        held_ = held;
+        changed_.notify_all();
+    }
+    // While it keeps them, the tokens of arrivals are not let go: as in a cycle that lasts.
+    void keep_tokens() {
+        const std::lock_guard lock(mutex_);
+        keeps_ = true;
+    }
+    void let_tokens_go() {
+        const std::lock_guard lock(mutex_);
+        keeps_ = false;
+        for (auto& each : std::exchange(kept_, {})) let_go(each);
+    }
+
+    // ---- What a test waits for ----
+
+    // Every other thing here is under the lock, and a test looks at none but in this.
+    template <class Condition>
+    void until(Condition condition) {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, condition);
+    }
+    Told& of(std::int64_t stream) { return told_[stream]; }  // within `until` alone
+    void wait_over(std::int64_t stream) {
+        until([&] { return of(stream).over; });
+    }
+    void wait_failed(std::int64_t stream) {
+        until([&] { return of(stream).failed; });
+    }
+    void wait_bytes(std::int64_t stream, std::size_t bytes) {
+        until([&] { return of(stream).bytes >= bytes; });
+    }
+    void wait_pressed(std::int64_t stream) {
+        until([&] { return of(stream).presses > 0; });
+    }
+    void wait_there(std::int64_t stream) {
+        until([&] { return !of(stream).said.empty(); });
+    }
+    void wait_place(TcpPlace::Kind kind, std::int64_t number = 0) {
+        until([&] { return places_[{kind, number}] > 0; });
+    }
+    void wait_line(const std::string& part) {
+        until([&] { return lines_with(part) > 0; });
+    }
+    std::int64_t port(std::size_t at = 0) {
+        std::int64_t found = 0;
+        until([&] {
+            if (ports_.size() <= at) return false;
+            found = ports_[at];
+            return true;
+        });
+        return found;
+    }
+    // Until the socket has done all that it was asked, and has looked at the network since.
+    void settle() {
+        for (int turn = 0; turn < 3; ++turn) {
+            int before = 0;
+            until([&] {
+                before = places_[{TcpPlace::waiting, 0}];
+                return true;
+            });
+            ask({});
+            until([&] { return places_[{TcpPlace::waiting, 0}] > before; });
+        }
+    }
+
+    Told told(std::int64_t stream) {
+        const std::lock_guard lock(mutex_);
+        return told_[stream];
+    }
+    Said said(std::int64_t stream) { return told(stream).said; }
+    int lines(const std::string& part) {
+        const std::lock_guard lock(mutex_);
+        return lines_with(part);
+    }
+    int lines_now(const std::string& part) const { return lines_with(part); }  // within `until`
+    bool was_at(TcpPlace::Kind kind, std::int64_t number) {
+        const std::lock_guard lock(mutex_);
+        return places_[{kind, number}] > 0;
+    }
+
+    // ---- From the socket ----
+
+    void give(TcpNews&& news) override {
+        std::unique_lock lock(mutex_);
+        check(news);
+        changed_.wait(lock, [this] { return closed_ || pending_.size() < max_pending; });
+        if (closed_) {
+            lock.unlock();
+            news.token.reset();
+            return;
+        }
+        // CSVC-20: it joins the last that waits, where that has nothing of the stream.
+        if (pending_.empty() || pending_.back().count(news.stream) > 0) pending_.emplace_back();
+        const auto stream = news.stream;
+        pending_.back().emplace(stream, Arrival{std::move(news), generation_});
+        changed_.notify_all();
+    }
+    void log(const std::string& line) override {
+        const std::lock_guard lock(mutex_);
+        lines_.push_back(line);
+        changed_.notify_all();
+    }
+
+private:
+    struct Arrival {
+        TcpNews news;
+        int generation = 0;
+    };
+    // What the socket has given of one stream.
+    struct Given {
+        bool pressed = false;
+        bool ended = false;
+        bool failed = false;
+        bool over = false;
+    };
+
+    // Under the lock, as all of these.
+    void let_go(Arrival& arrival) {
+        if (arrival.news.pressure == true && arrival.generation == generation_) --telling_;
+        arrival.news.token.reset();
+    }
+
+    int lines_with(const std::string& part) const {
+        return static_cast<int>(std::count_if(lines_.begin(), lines_.end(), [&](const auto& line) {
+            return line.find(part) != std::string::npos;
+        }));
+    }
+
+    // The rules on what is given, whatever the test (STDSOCKET-1, -2, -9, -12, -21, -29).
+    void check(const TcpNews& news) {
+        const bool first = given_.count(news.stream) == 0;
+        Given& given = given_[news.stream];
+        CHECK(!given.over);
+        // Told of the start before: it has no first event here.
+        const bool of_before = first && !news.opened && !news.accepted && !news.not_listening;
+        if (of_before) {
+            CHECK(news.failure.has_value());
+            CHECK(news.stream <= last_);
+        } else if (first) {
+            CHECK(news.stream > last_);
+            CHECK(news.not_listening.has_value() || news.pressure == false);
+            CHECK(news.not_listening.has_value() == news.failure.has_value());
+        } else {
+            CHECK(!news.opened && !news.accepted && !news.not_listening);
+        }
+        last_ = std::max(last_, news.stream);
+        if (news.piece) {
+            CHECK(!given.ended && !given.failed && !news.failure);
+            std::size_t size = 0;
+            for (const auto& block : news.piece->blocks) {
+                CHECK(block.size > 0 && block.size <= block.buffer->capacity());
+                size += block.size;
+            }
+            CHECK(size <= max_piece_);
+            CHECK(size > 0 || news.piece->last);
+            CHECK((size > 0) == (news.token != nullptr));
+            if (size > 0) {
+                CHECK(telling_ == 0);
+                CHECK(held_back_.count(news.stream) == 0);
+            }
+            given.ended = news.piece->last;
+        }
+        if (news.failure) {
+            CHECK(!given.failed);
+            given.failed = true;
+            CHECK(!given.pressed || news.pressure == false);
+        }
+        if (news.pressure) {
+            if (!first && !news.failure) CHECK(given.pressed != *news.pressure);
+            CHECK(!*news.pressure || news.token != nullptr);
+            given.pressed = *news.pressure;
+            if (given.pressed) ++telling_;
+        }
+        if (news.over) {
+            CHECK(!news.piece && !news.failure && !news.pressure && !given.pressed);
+            given.over = true;
+        }
+    }
+
+    // As text, for `told`.
+    void write_down(const TcpNews& news) {
+        Told& to = told_[news.stream];
+        if (news.opened) {
+            to.said.push_back("opened");
+            to.address = news.opened->to;
+            to.key = news.opened->key;
+        }
+        if (news.accepted) {
+            to.said.push_back("accepted");
+            to.address = news.accepted->peer;
+            to.on = news.accepted->on;
+        }
+        if (news.not_listening) {
+            to.said.push_back("not listening");
+            to.address = *news.not_listening;
+        }
+        if (news.piece) {
+            for (const auto& block : news.piece->blocks) {
+                if (to.said.empty() || !to.said.back().starts_with("ok ")) to.said.push_back("ok ");
+                to.bytes += block.size;
+                const std::string_view bytes(block.buffer->data(), block.size);
+                if (to.data.size() < MiB) to.data += bytes;
+                if (to.said.back().size() < 100) to.said.back() += bytes.substr(0, 100);
+            }
+            if (news.piece->last) {
+                to.said.push_back("end");
+                to.ended = true;
+            }
+        }
+        if (news.failure) {
+            to.said.push_back("err " + news.failure->code);
+            to.message = news.failure->message;
+            to.failed = true;
+        }
+        if (news.pressure && !news.opened && !news.accepted) {
+            // The word that comes with a failure is no word where there was no `true`.
+            if (*news.pressure || to.pressed) to.said.push_back(*news.pressure ? "true" : "false");
+            if (*news.pressure) ++to.presses;
+            to.pressed = *news.pressure;
+        }
+        if (news.over) {
+            to.said.push_back("over");
+            to.over = true;
+        }
+    }
+
+    void run() {
+        for (;;) {
+            std::optional<TcpCommands> asked;
+            std::map<std::int64_t, Arrival> taken;
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, [this] {
+                    return closed_ || !asked_.empty() || (!held_ && !pending_.empty()) || !late_.empty();
+                });
+                if (closed_) break;
+                if (!asked_.empty()) {
+                    asked = std::move(asked_.front());
+                    asked_.pop_front();
+                } else if (!held_ && !pending_.empty()) {
+                    taken = std::move(pending_.front());
+                    pending_.pop_front();
+                }
+                changed_.notify_all();
+                for (const auto& [stream, arrival] : taken) write_down(arrival.news);
+            }
+            cycle(std::move(asked), std::move(taken));
+            const std::lock_guard lock(mutex_);
+            changed_.notify_all();
+        }
+        const std::lock_guard lock(mutex_);
+        pending_.clear();
+        kept_.clear();
+    }
+
+    void cycle(std::optional<TcpCommands> asked, std::map<std::int64_t, Arrival> taken) {
+        TcpCommands said = asked ? std::move(*asked) : TcpCommands{};
+        bool told_true = false;
+        for (auto& [stream, arrival] : taken) {
+            TcpNews& news = arrival.news;
+            told_true = told_true || news.pressure == true;
+            if (receives && (news.opened || news.accepted)) said.receive.push_back(stream);
+            if (does_) does_(news, said);
+        }
+        if (lag > 0) {
+            late_.push_back(std::move(said));
+            said = {};
+            if (static_cast<int>(late_.size()) > lag || taken.empty()) {
+                said = std::move(late_.front());
+                late_.pop_front();
+            }
+        } else {
+            // What is paused in the cycle that says `true` gives nothing until it may
+            // (STDSOCKET-23).
+            const std::lock_guard lock(mutex_);
+            for (const auto stream : said.resume) held_back_.erase(stream);
+            if (told_true) held_back_.insert(said.pause.begin(), said.pause.end());
+        }
+        {
+            const std::lock_guard call(calls_);
+            sockets_->send(std::move(said));
+        }
+        // The cycle has ended.
+        const std::lock_guard lock(mutex_);
+        for (auto& [stream, arrival] : taken) {
+            if (keeps_ && arrival.news.token) {
+                kept_.push_back(std::move(arrival));
+            } else {
+                let_go(arrival);
+            }
+        }
+    }
+
+    const Does does_;
+    std::size_t max_piece_ = 0;
+    std::mutex calls_;
+    std::optional<TcpSockets> sockets_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool closed_ = false;
+    bool held_ = false;
+    bool keeps_ = false;
+    std::vector<Arrival> kept_;
+    std::deque<TcpCommands> asked_;
+    std::deque<std::map<std::int64_t, Arrival>> pending_;
+    std::deque<TcpCommands> late_;
+    std::map<std::int64_t, Told> told_;
+    std::map<std::pair<TcpPlace::Kind, std::int64_t>, int> places_;
+    std::vector<std::int64_t> ports_;
+    Said lines_;
+    // Of `check`.
+    int generation_ = 0;
+    int telling_ = 0;
+    std::int64_t last_ = 0;
+    std::map<std::int64_t, Given> given_;
+    std::set<std::int64_t> held_back_;
+    std::thread graph_;
+};
+
+// ---- What programs do ----
+
+// The bytes of a piece, to be sent on, `times` over.
+TcpSend sent_on(TcpNews& news, std::int64_t to, int times = 1) {
+    TcpSend send;
+    send.stream = to;
+    if (news.piece) {
+        auto held = std::make_shared<TcpPiece>(std::move(*news.piece));
+        for (int time = 0; time < times; ++time) {
+            for (const auto& block : held->blocks) send.data.blocks.emplace_back(block.buffer->data(), block.size);
+        }
+        send.last = held->last;
+        send.data.owner = std::move(held);
+    }
+    // One that breaks ends what it is passed on to.
+    if (news.failure) send.last = true;
+    return send;
+}
+
+// Passes `from` on to `to`, and pauses the one while the other is behind.
+void pass_on(std::int64_t from, std::int64_t to, TcpNews& news, TcpCommands& said, bool heeds = true,
+             int times = 1) {
+    if (heeds && news.stream == to && news.pressure && !news.opened && !news.accepted) {
+        (*news.pressure ? said.pause : said.resume).push_back(from);
+    }
+    if (news.stream == from && (news.piece || news.failure)) said.send.push_back(sent_on(news, to, times));
+}
+
+void echo(TcpNews& news, TcpCommands& said) { pass_on(news.stream, news.stream, news, said); }
+
+// Marks as small as these are soon reached, and what the system holds is above them.
+TcpSocketsOptions small() {
+    TcpSocketsOptions options;
+    options.max_queued_bytes = 256 * KiB;
+    options.pressure_high_mark = 256 * KiB;
+    options.pressure_low_mark = 128 * KiB;
+    options.max_unsent = 512 * KiB;
+    options.max_piece = 16 * KiB;
+    return options;
+}
+
+// Connections to a program that listens, in the order of their numbers, from 1.
+std::vector<std::unique_ptr<Far>> come_in(Program& program, int count) {
+    std::vector<std::unique_ptr<Far>> fars;
+    for (int at = 0; at < count; ++at) fars.push_back(far_to(program.port()));
+    program.wait_there(count);
+    return fars;
+}
+
+// ---- One stream ----
+
+void a_stream_that_the_program_opens() {
+    Peer peer;
+    peer.listen();
+    Program program;
+    program.start();
+    const auto key = std::make_shared<const int>(7);
+    program.connect(peer.address(), key);
+    const auto far = peer.accept();
+    program.send(1, "question");
+    CHECK(far->read(8) == "question");
+    CHECK(far->send("answer"));
+    program.wait_bytes(1, 6);
+    CHECK(far->send(", more"));
+    far->end();
+    program.until([&] { return program.of(1).ended; });
+    // It can still send (STDSOCKET-9).
+    program.send(1, "thanks", true);
+    CHECK(far->read_to_end() == "thanks");
+    CHECK(!far->broken());
+    program.wait_over(1);
+    const Told told = program.told(1);
+    CHECK((told.said == Said{"opened", "ok answer, more", "end", "over"}));
+    CHECK(told.key == key);
+    CHECK(told.address == peer.address());
+    program.wait_place(TcpPlace::released, 1);
+}
+
+void a_stream_that_comes_in() {
+    Program program;
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    program.send(1, "hello", true);
+    CHECK(far->read_to_end() == "hello");
+    CHECK(far->send("bye"));
+    far->end();
+    program.wait_over(1);
+    const Told told = program.told(1);
+    CHECK((told.said == Said{"accepted", "ok bye", "end", "over"}));
+    CHECK(told.address.host == "127.0.0.1" && told.address.port > 0);
+    CHECK((told.on == TcpAddress{"127.0.0.1", 0}));
+}
+
+// Bytes sent before there is a connection wait for it (STDSOCKET-5), also in the cycle that
+// is told of the stream, and the end behind them.
+void bytes_sent_before_the_connection() {
+    Peer peer;
+    peer.listen();
+    Program program({}, [](TcpNews& news, TcpCommands& said) {
+        if (!news.opened) return;
+        said.send.push_back({news.stream, data_of("a"), false});
+        said.send.push_back({news.stream, data_of("b"), false});
+    });
+    program.start();
+    program.connect(peer.address());
+    program.wait_there(1);
+    program.send(1, "c", true);
+    const auto far = peer.accept();
+    CHECK(far->read_to_end() == "abc");
+}
+
+void every_byte_both_ways() {
+    Program program({}, echo);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    fars[0]->reads();
+    fars[0]->sends(3 * MiB + 17);
+    CHECK(fars[0]->has_all(3 * MiB + 17));
+    program.wait_over(1);
+    CHECK(!program.told(1).failed);
+}
+
+// Empty bytes are nothing, and a second end neither (STDSOCKET-3, STDSOCKET-10).
+void empty_bytes_and_two_ends() {
+    Program program;
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    program.send(1, "");
+    TcpCommands said;
+    said.send.push_back({1, data_of(std::vector<std::string>{"", "a", "", "b", ""}), false});
+    said.send.push_back({1, {}, false});
+    program.ask(std::move(said));
+    program.send(1, "", true);
+    program.send(1, "", true);
+    program.send(1, "", false);
+    CHECK(far->read_to_end() == "ab");
+    far->end();
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "end", "over"}));
+}
+
+void bytes_after_the_end() {
+    Program program;
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    program.send(1, "a", true);
+    CHECK(far->read_to_end() == "a");
+    program.send(1, "b");
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "err std.socket.write", "over"}));
+    // Later sends are dropped, and so is all that names it.
+    program.send(1, "c");
+    program.say(&TcpCommands::close, 1);
+    program.say(&TcpCommands::finish, 1);
+    program.say(&TcpCommands::pause, 1);
+    program.settle();
+    CHECK(program.said(1).size() == 3);
+}
+
+// Each value is written whole, and in order (STDSOCKET-4), however many blocks it is of.
+void many_blocks_and_two_callers() {
+    TcpSocketsOptions options;
+    options.write_blocks = 7;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    std::string expected;
+    TcpCommands said;
+    for (int caller = 0; caller < 2; ++caller) {
+        std::vector<std::string> blocks;
+        for (int block = 0; block < 2'000; ++block) {
+            blocks.push_back(std::string(static_cast<std::size_t>(block % 300), static_cast<char>('a' + caller)));
+            expected += blocks.back();
+        }
+        said.send.push_back({1, data_of(std::move(blocks)), caller == 1});
+    }
+    program.ask(std::move(said));
+    CHECK(far->read_to_end() == expected);
+}
+
+// Nothing is read before the program receives it (STDSOCKET-19), and its bytes are there.
+void nothing_comes_before_it_is_received() {
+    Program program;
+    program.receives = false;
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    CHECK(far->send("first"));
+    program.wait_there(1);
+    program.settle();
+    CHECK((program.said(1) == Said{"accepted"}));
+    program.say(&TcpCommands::receive, 1);
+    program.wait_bytes(1, 5);
+    // Nor once it receives no longer.
+    program.say(&TcpCommands::leave, 1);
+    program.settle();
+    CHECK(far->send("second"));
+    far->end();
+    program.settle();
+    CHECK((program.said(1) == Said{"accepted", "ok first"}));
+    program.say(&TcpCommands::receive, 1);
+    program.until([&] { return program.of(1).ended; });
+    CHECK((program.said(1) == Said{"accepted", "ok firstsecond", "end"}));
+}
+
+// ---- Connections that are not made ----
+
+// The failure of a connection to `to`, and that nothing else is said of it.
+std::string failure_of(TcpSocketsOptions options, TcpAddress to) {
+    Program program(std::move(options));
+    program.start();
+    program.connect(std::move(to));
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
+    return program.told(1).message;
+}
+
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+void connections_that_are_refused() {
+    Peer peer;  // it does not listen
+    CHECK(has(failure_of({}, peer.address()), "cannot connect to 127.0.0.1 port "));
+    for (const std::int64_t port : {std::int64_t{0}, std::int64_t{-1}, std::int64_t{65'536},
+                                    std::numeric_limits<std::int64_t>::max()}) {
+        CHECK(has(failure_of({}, {"127.0.0.1", port}), "a port is from 1 to 65535"));
+    }
+    CHECK(has(failure_of({}, {"", 80}), "no host has this name"));
+    CHECK(has(failure_of({}, {"127.0.0.1\0x"s, 80}), "no host has this name"));
+
+    peer.listen();
+    TcpSocketsOptions options;
+    options.connect_timeout = 0s;
+    CHECK(has(failure_of(options, peer.address()), "connect_timeout"));
+    options.connect_timeout = -1s;
+    CHECK(has(failure_of(options, peer.address()), "connect_timeout"));
+    options = {};
+    options.keep_alive = 0s;
+    CHECK(has(failure_of(options, peer.address()), "keep_alive"));
+    options = {};
+    options.search = [](const std::string& host) { return TcpFound{{}, host + " is nowhere"}; };
+    CHECK(has(failure_of(options, {"a.name", 80}), "a.name is nowhere"));
+    options.search = [](const std::string&) { return TcpFound{}; };
+    CHECK(has(failure_of(options, {"a.name", 80}), "the host has no address"));
+    options.search = [](const std::string&) -> TcpFound { throw std::runtime_error("it broke"); };
+    CHECK(has(failure_of(options, {"a.name", 80}), "it broke"));
+}
+
+// The longest times do no harm, and no keep-alive neither.
+void options_at_their_ends() {
+    for (const bool longest : {true, false}) {
+        Peer peer;
+        peer.listen();
+        TcpSocketsOptions options;
+        if (longest) {
+            options.connect_timeout = std::chrono::microseconds::max();
+            options.keep_alive = std::chrono::microseconds::max();
+        } else {
+            options.keep_alive = std::nullopt;
+        }
+        Program program(options);
+        program.start();
+        program.connect(peer.address());
+        CHECK(peer.accept()->send("a"));
+        program.wait_bytes(1, 1);
+    }
+}
+
+// The search has no end of its own, so it is not waited for: not by the time to connect,
+// and not by the socket's end. A search that is slow holds no other one up.
+void a_search_that_takes_too_long() {
+    Peer peer;
+    peer.listen();
+    const auto go = std::make_shared<Signal>();
+    TcpSocketsOptions options;
+    options.connect_timeout = 300ms;
+    options.search = [go](const std::string& host) {
+        if (host == "slow") go->wait();
+        return TcpFound{{"127.0.0.1"}, {}};
+    };
+    {
+        Program program(options);
+        program.start();
+        program.connect({"slow", peer.port()});
+        program.wait_there(1);
+        program.connect({"quick", peer.port()});
+        const auto far = peer.accept();
+        CHECK(far->send("a"));
+        program.wait_bytes(2, 1);
+        program.wait_over(1);
+        CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
+        CHECK(has(program.told(1).message, "its address was not found in time"));
+        program.connect({"slow", peer.port()});
+        program.wait_there(3);
+    }
+    go->say();
+}
+
+// With as many searches as may run, the others wait for one of them.
+void more_searches_than_threads() {
+    Peer peer;
+    peer.listen();
+    std::atomic<int> running{0};
+    std::atomic<int> most{0};
+    TcpSocketsOptions options;
+    options.max_searches = 2;
+    options.search = [&](const std::string&) {
+        const int now = ++running;
+        for (int seen = most; now > seen && !most.compare_exchange_weak(seen, now);) {
+        }
+        --running;
+        return TcpFound{{"127.0.0.1"}, {}};
+    };
+    Program program(options);
+    program.start();
+    TcpCommands said;
+    for (int at = 0; at < 20; ++at) said.connect.push_back({{}, {"a.name", peer.port()}});
+    program.ask(std::move(said));
+    std::vector<std::unique_ptr<Far>> fars;
+    for (int at = 0; at < 20; ++at) fars.push_back(peer.accept());
+    CHECK(most >= 1 && most <= 2);
+}
+
+// An address that never answers leaves time for the one behind it (STDSOCKET-7).
+void an_address_that_never_answers() {
+    Peer silent;
+    silent.never_answers();
+    TcpSocketsOptions options;
+    options.connect_timeout = 300ms;
+    CHECK(has(failure_of(options, silent.address()), "did not answer in time"));
+
+    // The one behind it has the same port, at the other family's address.
+    const int socket = ::socket(AF_INET6, SOCK_STREAM, 0);
+    if (socket < 0) return;  // no IPv6 here
+    const int on = 1;
+    ::setsockopt(socket, IPPROTO_IPV6, IPV6_V6ONLY, &on, sizeof on);
+    Name name(AF_INET6, silent.port());
+    if (::bind(socket, name.get(), name.length) == 0 && ::listen(socket, 8) == 0) {
+        options.connect_timeout = 2s;
+        options.search = [](const std::string&) { return TcpFound{{"127.0.0.1", "::1"}, {}}; };
+        Program program(options);
+        program.start();
+        program.connect({"a.name", silent.port()});
+        Far far(::accept(socket, nullptr, nullptr));
+        CHECK(far.send("a"));
+        program.wait_bytes(1, 1);
+        CHECK((program.said(1) == Said{"opened", "ok a"}));
+    }
+    ::close(socket);
+}
+
+// A refusal has the next address tried at once, and what is no address is left out.
+void an_address_that_refuses() {
+    Peer peer;
+    peer.listen();
+    TcpSocketsOptions options;
+    options.search = [](const std::string&) { return TcpFound{{"nothing", "::1", "127.0.0.1"}, {}}; };
+    Program program(options);
+    program.start();
+    program.connect({"a.name", peer.port()});
+    const auto far = peer.accept();
+    CHECK(far->send("a"));
+    program.wait_bytes(1, 1);
+    CHECK((program.said(1) == Said{"opened", "ok a"}));
+}
+
+// A connection made in time is taken, also where the socket looks after the time. The hook
+// lets the time to connect pass, once the other side has the connection.
+void the_time_runs_out_before_the_socket_looks() {
+    Peer peer;
+    peer.listen();
+    TcpSocketsOptions options;
+    options.connect_timeout = 500ms;
+    std::unique_ptr<Far> far;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind != TcpPlace::asked) return;
+        far = peer.accept();
+        far->send("greeting");
+        CHECK(!Signal().wait_for(500ms));
+    };
+    Program program(options);
+    program.start();
+    program.connect(peer.address());
+    program.wait_bytes(1, 8);
+    CHECK((program.said(1) == Said{"opened", "ok greeting"}));
+}
+
+// ---- Listening ----
+
+void addresses_that_cannot_be_listened_at() {
+    Peer taken;
+    taken.listen();
+    Program program;
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    std::int64_t number = 1;
+    for (const TcpAddress& on : {taken.address(), TcpAddress{"127.0.0.1", -1}, TcpAddress{"127.0.0.1", 65'536},
+                                 TcpAddress{"", 80}, TcpAddress{"192.0.2.1", 0}}) {
+        program.listen(on);
+        program.wait_over(++number);
+        CHECK((program.said(number) == Said{"not listening", "err std.socket.listen", "over"}));
+        CHECK(program.told(number).address == on);
+        CHECK(has(program.told(number).message, "cannot listen at " + on.host + " port "));
+    }
+    // No other listener and no stream is harmed.
+    CHECK(far->send("a"));
+    program.wait_bytes(1, 1);
+    far_to(program.port());
+    program.wait_there(++number);
+    CHECK(program.said(number).front() == "accepted");
+}
+
+// It may be tried again, once the port is free (STDSOCKET-18).
+void a_port_that_becomes_free() {
+    auto taken = std::make_unique<Peer>();
+    taken->listen();
+    const TcpAddress on = taken->address();
+    Program program;
+    program.start();
+    program.listen(on);
+    program.wait_over(1);
+    taken.reset();
+    program.listen(on);
+    CHECK(program.port() == on.port);
+    far_to(on.port);
+    program.wait_there(2);
+    CHECK(program.told(2).on == on);
+}
+
+void an_address_that_is_listened_at_no_longer() {
+    Program program;
+    program.start();
+    program.listen();
+    program.listen();  // it does already
+    const auto port = program.port();
+    auto far = far_to(port);
+    program.wait_there(1);
+    TcpCommands said;
+    said.unlisten.push_back({"127.0.0.1", 0});
+    program.ask(std::move(said));
+    program.settle();
+    CHECK(!listens(static_cast<int>(port)));
+    // Its streams stay.
+    CHECK(far->send("a"));
+    program.wait_bytes(1, 1);
+    program.listen();
+    const auto second = far_to(program.port(1));
+    program.wait_there(2);
+    CHECK((program.said(2) == Said{"accepted"}));
+}
+
+// A name is listened at with all of its addresses that this system has.
+void a_name_that_is_listened_at() {
+    TcpSocketsOptions options;
+    options.search = [](const std::string&) { return TcpFound{{"192.0.2.1", "127.0.0.1", "127.0.0.1"}, {}}; };
+    Program program(options);
+    program.start();
+    program.listen({"a.name", 0});
+    const auto first = far_to(program.port(0));
+    const auto second = far_to(program.port(1));
+    program.wait_there(2);
+    CHECK((program.told(2).on == TcpAddress{"a.name", 0}));
+    options.search = [](const std::string&) { return TcpFound{{}, "nowhere"}; };
+    Program other(options);
+    other.start();
+    other.listen({"a.name", 0});
+    other.wait_over(1);
+    CHECK(has(other.told(1).message, "nowhere"));
+}
+
+// One that goes while its name is looked for is not opened after all.
+void a_listener_that_goes_during_the_search() {
+    const auto go = std::make_shared<Signal>();
+    TcpSocketsOptions options;
+    options.search = [go](const std::string&) {
+        go->wait();
+        return TcpFound{{"127.0.0.1"}, {}};
+    };
+    Program program(options);
+    program.start();
+    program.listen({"a.name", 0});
+    TcpCommands said;
+    said.unlisten.push_back({"a.name", 0});
+    program.ask(std::move(said));
+    program.settle();
+    go->say();
+    program.listen();
+    program.port();
+    program.settle();
+    CHECK(program.port() > 0);
+    program.until([&] { return program.of(1).said.empty(); });
+}
+
+// Above `max_connections` one that comes in waits, and one that is opened fails
+// (STDSOCKET-28).
+void as_many_connections_as_may_be() {
+    Peer peer;
+    peer.listen();
+    TcpSocketsOptions options;
+    options.max_connections = 2;
+    Program program(options);
+    program.start();
+    program.connect(peer.address());
+    const auto out = peer.accept();
+    program.listen();
+    auto fars = std::vector<std::unique_ptr<Far>>();
+    fars.push_back(far_to(program.port()));
+    program.wait_there(2);
+    fars.push_back(far_to(program.port()));
+    CHECK(fars[1]->send("waits"));
+    program.settle();
+    CHECK(program.said(3).empty());
+    program.connect(peer.address());
+    program.wait_over(3);
+    CHECK((program.said(3) == Said{"opened", "err std.socket.connect", "over"}));
+    CHECK(has(program.told(3).message, "2 connections are open"));
+    program.say(&TcpCommands::close, 2);
+    program.wait_bytes(4, 5);
+    CHECK((program.said(4) == Said{"accepted", "ok waits"}));
+    // The end of one makes room too, once it is closed.
+    out->end();
+    program.send(1, "", true);
+    program.wait_place(TcpPlace::released, 1);
+    program.connect(peer.address());
+    const auto again = peer.accept();
+    CHECK(again->send("a"));
+    program.wait_bytes(5, 1);
+}
+
+// With no keep-alive that fits, one that comes in fails as one that is opened does
+// (STDSOCKET-16).
+void no_keep_alive_for_one_that_comes_in() {
+    TcpSocketsOptions options;
+    options.keep_alive = 0s;
+    Program program(options);
+    program.start();
+    program.listen();
+    const auto far = far_to(program.port());
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "err std.socket.connect", "over"}));
+    CHECK(far->read_to_end().empty());
+}
+
+// ---- Relays ----
+
+enum class Reads {
+    at_once,
+    behind,   // once it has sent all
+    pressed,  // once the program was told that it is behind
+    never,
+};
+
+struct Relay {
+    TcpSocketsOptions options{};
+    bool heeds = true;
+    std::size_t there = 0;
+    std::size_t back = 0;
+    Reads near = Reads::at_once;
+    Reads far = Reads::at_once;
+    int times = 1;
+    int lag = 0;
+    enum { whole, waits, fails } comes = whole;
+};
+
+// Stream 1 is passed on to stream 2 and back, beside ten that are sent back what they send
+// and are whole in every case.
+void relay(Relay what) {
+    constexpr int all = 12;
+    constexpr std::size_t beside = 2 * MiB;
+    Signal pressed[2];
+    Program program(what.options, [&](TcpNews& news, TcpCommands& said) {
+        if (news.stream > 2) return echo(news, said);
+        if (news.pressure == true) pressed[news.stream - 1].say();
+        pass_on(1, 2, news, said, what.heeds, what.times);
+        pass_on(2, 1, news, said, what.heeds, what.times);
+    });
+    program.lag = what.lag;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, all);
+    std::thread late[2];
+    const auto plays = [&](std::size_t at, Reads reads, std::size_t size) {
+        Far& far = *fars[at];
+        far.let_read(reads == Reads::at_once);
+        far.sends(size, [&far, reads] {
+            if (reads == Reads::behind) far.let_read(true);
+        });
+        if (reads == Reads::never) return;
+        far.reads(what.times == 1);
+        if (reads == Reads::pressed) {
+            late[at] = std::thread([&, at] {
+                pressed[at].wait();
+                fars[at]->let_read(true);
+            });
+        }
+    };
+    for (std::size_t at = 2; at < all; ++at) plays(at, Reads::at_once, beside);
+    plays(0, what.near, what.there);
+    plays(1, what.far, what.back);
+
+    const auto times = static_cast<std::size_t>(what.times);
+    if (what.comes == Relay::whole) {
+        CHECK(fars[0]->has_all(what.back * times));
+        CHECK(fars[1]->has_all(what.there * times));
+        for (int stream = 1; stream <= 2; ++stream) {
+            program.wait_over(stream);
+            CHECK(!program.told(stream).failed);
+        }
+    } else if (what.comes == Relay::fails) {
+        program.wait_failed(2);
+        program.until([&] {
+            const Said& said = program.of(2).said;
+            return std::find(said.begin(), said.end(), "err std.socket.unsent_limit") != said.end();
+        });
+    } else {
+        // Nothing moves, and the log names who takes nothing.
+        program.wait_line(program.told(2).address.host + " port " + std::to_string(program.told(2).address.port) +
+                          " has taken nothing");
+        CHECK(!program.told(2).failed && !program.told(1).failed);
+    }
+    for (std::size_t at = 2; at < all; ++at) {
+        CHECK(fars[at]->has_all(beside));
+        program.wait_over(static_cast<std::int64_t>(at) + 1);
+        CHECK(!program.told(static_cast<std::int64_t>(at) + 1).failed);
+    }
+    for (auto& each : late) {
+        if (each.joinable()) each.join();
+    }
+}
+
+void a_relay_whose_far_side_reads_late() {
+    relay({.there = 48 * MiB, .near = Reads::at_once, .far = Reads::pressed});
+    relay({.options = small(), .there = 16 * MiB, .far = Reads::pressed});
+}
+void a_relay_whose_sides_both_read_late() {
+    relay({.there = 32 * MiB, .back = 32 * MiB, .near = Reads::pressed, .far = Reads::pressed});
+    relay({.options = small(), .there = 16 * MiB, .back = 16 * MiB, .near = Reads::pressed, .far = Reads::pressed});
+}
+void a_relay_both_ways_and_one_side_sends_first() {
+    relay({.there = 32 * MiB, .back = 32 * MiB, .far = Reads::behind});
+}
+void a_relay_both_ways() {
+    relay({.there = 64 * MiB, .back = 64 * MiB});
+    relay({.options = small(), .there = 16 * MiB, .back = 16 * MiB});
+}
+// As with every push-back: more than fits waits for ever.
+void a_relay_whose_sides_both_send_first() {
+    Relay what{.there = 32 * MiB, .back = 32 * MiB, .near = Reads::behind, .far = Reads::behind, .comes = Relay::waits};
+    what.options.notice_after = 100ms;
+    relay(what);
+}
+void a_relay_that_heeds_no_pressure() {
+    relay({.heeds = false, .there = 48 * MiB, .back = 48 * MiB, .far = Reads::behind, .comes = Relay::fails});
+}
+void a_relay_whose_far_side_never_reads() {
+    Relay what{.there = 32 * MiB, .far = Reads::never, .comes = Relay::waits};
+    what.options.notice_after = 100ms;
+    relay(what);
+}
+void a_relay_that_makes_ten_times_as_much() {
+    relay({.there = 8 * MiB, .far = Reads::pressed, .times = 10});
+}
+void a_relay_that_answers_a_cycle_later() {
+    relay({.there = 32 * MiB, .far = Reads::pressed, .lag = 1});
+    // STDSOCKET-23 promises nothing here: a piece more is on its way, of 2.5 MiB.
+    Relay ten{.there = 8 * MiB, .far = Reads::pressed, .times = 10, .lag = 1};
+    ten.options.max_unsent = 32 * MiB;
+    relay(ten);
+}
+
+// ---- Many into one, and one to many ----
+
+// `count` streams passed on into one, whose other side reads once it is known to be behind.
+void crowd(int count, bool heeds, TcpSocketsOptions options = {}) {
+    const std::int64_t into = count + 1;
+    const std::size_t each = 32 * MiB / static_cast<std::size_t>(count);
+    Program program(options, [&](TcpNews& news, TcpCommands& said) {
+        if (news.stream == into) {
+            if (!heeds || news.accepted || !news.pressure) return;
+            for (std::int64_t from = 1; from < into; ++from) (*news.pressure ? said.pause : said.resume).push_back(from);
+        } else if (news.piece) {
+            auto send = sent_on(news, into);
+            send.last = false;
+            said.send.push_back(std::move(send));
+        }
+    });
+    program.start();
+    program.listen();
+    auto fars = come_in(program, count + 1);
+    for (int at = 0; at < count; ++at) fars[static_cast<std::size_t>(at)]->sends(each);
+    if (!heeds) {
+        program.wait_over(into);
+        CHECK((program.said(into) == Said{"accepted", "true", "err std.socket.unsent_limit", "false", "over"}));
+        return;
+    }
+    program.wait_pressed(into);
+    Far& last = *fars.back();
+    last.reads(false);
+    for (std::int64_t from = 1; from < into; ++from) program.until([&] { return program.of(from).ended; });
+    program.send(into, "", true);
+    CHECK(last.has_all(each * static_cast<std::size_t>(count)));
+    CHECK(!program.told(into).failed);
+}
+
+void three_streams_into_one() { crowd(3, true); }
+void a_crowd_of_40_into_one() { crowd(40, true); }
+void a_crowd_of_200_into_one() {
+    crowd(200, true);
+    crowd(200, true, small());
+}
+void three_streams_into_one_and_none_is_paused() { crowd(3, false); }
+
+// One stream passed on to 40, one of which reads late. It is paused while any is behind, or
+// while any but that one is: then that one alone fails.
+void one_stream_to_40(bool heeds_all) {
+    constexpr int count = 40;
+    constexpr std::size_t size = 16 * MiB;
+    std::set<std::int64_t> behind;
+    Program program({}, [&](TcpNews& news, TcpCommands& said) {
+        if (news.stream > 1) {
+            if (news.accepted || !news.pressure || (news.stream == 2 && !heeds_all)) return;
+            if (*news.pressure) {
+                behind.insert(news.stream);
+            } else {
+                behind.erase(news.stream);
+            }
+            (behind.empty() ? said.resume : said.pause).push_back(1);
+        } else if (news.piece) {
+            const auto send = sent_on(news, 2);
+            for (std::int64_t to = 2; to < 2 + count; ++to) said.send.push_back({to, send.data, send.last});
+        }
+    });
+    program.start();
+    program.listen();
+    auto fars = come_in(program, count + 1);
+    for (std::size_t at = 2; at <= count; ++at) fars[at]->reads();
+    fars[0]->sends(size);
+    if (heeds_all) {
+        program.wait_pressed(2);
+        fars[1]->reads();
+        CHECK(fars[1]->has_all(size));
+    } else {
+        program.wait_failed(2);
+        const auto said = program.said(2);
+        CHECK(std::find(said.begin(), said.end(), "err std.socket.unsent_limit") != said.end());
+    }
+    for (std::size_t at = 2; at <= count; ++at) CHECK(fars[at]->has_all(size));
+}
+void one_stream_to_40_paused_for_all() { one_stream_to_40(true); }
+void one_stream_to_40_and_one_is_not_heeded() { one_stream_to_40(false); }
+
+// 30 that are sent back what they send, beside one whose other side never reads.
+void echoes_beside_one_that_never_reads() {
+    constexpr std::size_t size = 2 * MiB;
+    Program program({}, echo);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 31);
+    fars[0]->sends(64 * MiB);
+    program.wait_pressed(1);
+    for (std::size_t at = 1; at < fars.size(); ++at) {
+        fars[at]->reads();
+        fars[at]->sends(size);
+    }
+    for (std::size_t at = 1; at < fars.size(); ++at) CHECK(fars[at]->has_all(size));
+    CHECK((program.said(1).back() == "true"));
+}
+
+// An echo that makes ten times as much, to a side that reads late.
+void answers_that_are_longer(bool heeds) {
+    constexpr std::size_t size = 8 * MiB;
+    Program program({}, [&](TcpNews& news, TcpCommands& said) {
+        pass_on(news.stream, news.stream, news, said, heeds, 10);
+    });
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    fars[0]->sends(size);
+    program.wait_pressed(1);
+    if (heeds) {
+        fars[0]->reads(false);
+        CHECK(fars[0]->has_all(10 * size));
+        CHECK(!program.told(1).failed);
+    } else {
+        program.wait_failed(1);
+    }
+}
+void answers_that_pause_what_asks() { answers_that_are_longer(true); }
+void answers_that_pause_nothing() { answers_that_are_longer(false); }
+
+// A relay whose far side reads only while it is behind, so that the pressure comes and goes,
+// and small echoes beside it.
+void an_echo_beside_pressure_that_comes_and_goes() {
+    std::mutex mutex;
+    Far* reads = nullptr;
+    Program program({}, [&](TcpNews& news, TcpCommands& said) {
+        if (news.stream == 3) return echo(news, said);
+        if (news.stream == 2 && news.pressure) {
+            const std::lock_guard lock(mutex);
+            if (reads != nullptr) reads->let_read(*news.pressure);
+        }
+        pass_on(1, 2, news, said);
+    });
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 3);
+    {
+        const std::lock_guard lock(mutex);
+        reads = fars[1].get();
+        reads->let_read(false);
+    }
+    fars[1]->reads();
+    fars[0]->sends(std::size_t{1} << 40);  // more than it will ever send
+    for (int turn = 1; turn <= 5; ++turn) {
+        for (int each = 0; each < 20; ++each) {
+            CHECK(fars[2]->send("ping"));
+            CHECK(fars[2]->read(4) == "ping");
+        }
+        program.until([&] { return program.of(2).presses >= turn; });
+    }
+    CHECK(!program.told(2).failed);
+    const std::lock_guard lock(mutex);
+    reads = nullptr;
+}
+
+// Something that makes a value in every cycle. It fails its stream where it does not look at
+// the pressure, and leaves values out where it does.
+void a_publisher(bool heeds) {
+    bool behind = false;
+    std::mutex mutex;
+    Far* reads = nullptr;
+    Program program({}, [&](TcpNews& news, TcpCommands& said) {
+        if (news.stream == 2 && news.pressure) {
+            behind = *news.pressure;
+            const std::lock_guard lock(mutex);
+            if (reads != nullptr) reads->let_read(behind);
+        }
+        if (news.stream == 1 && news.piece && !(heeds && behind)) {
+            said.send.push_back({2, data_of(std::string(64 * KiB, 'y')), false});
+        }
+    });
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 2);
+    fars[0]->sends(std::size_t{1} << 40);
+    if (heeds) {
+        {
+            const std::lock_guard lock(mutex);
+            reads = fars[1].get();
+            reads->let_read(behind);
+        }
+        fars[1]->reads(false);
+        program.until([&] { return program.of(2).presses >= 4; });
+        CHECK(!program.told(2).failed);
+        const std::lock_guard lock(mutex);
+        reads = nullptr;
+    } else {
+        program.wait_over(2);
+        CHECK((program.said(2) == Said{"accepted", "true", "err std.socket.unsent_limit", "false", "over"}));
+    }
+}
+void a_publisher_that_leaves_values_out() { a_publisher(true); }
+void a_publisher_that_ignores_the_pressure() { a_publisher(false); }
+
+// ---- What waits to be written ----
+
+// What a cycle sends itself does not count (STDSOCKET-5), and an end never fails this way.
+void values_longer_than_the_limit() {
+    const std::size_t size = 20 * MiB;
+    for (int kind = 0; kind < 4; ++kind) {
+        Program program;
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        TcpCommands first;
+        first.send.push_back({1, data_of(some_bytes(size)), kind == 0});
+        TcpCommands second;
+        std::size_t more = 0;
+        if (kind == 1) {  // a short one beside it, in the same cycle
+            first.send.push_back({1, data_of(two_periods().substr(size % period, 1'000)), true});
+            more = 1'000;
+        }
+        if (kind == 2) {  // one in the next cycle, before the program can have been told
+            second.send.push_back({1, data_of(two_periods().substr(size % period, 1'000)), true});
+            more = 1'000;
+        }
+        program.ask_all({std::move(first), std::move(second)});
+        program.wait_pressed(1);
+        if (kind == 3) program.send(1, "", true);  // the end alone, in a later cycle
+        fars[0]->reads();
+        CHECK(fars[0]->has_all(size + more));
+        program.until([&] { return !program.of(1).pressed; });
+        CHECK((program.said(1) == Said{"accepted", "true", "false"}));
+        fars[0]->end();
+        program.wait_over(1);
+        CHECK(!program.told(1).failed);
+    }
+}
+
+// Once it was told, a short one fails the stream too, and what was sent is lost.
+void a_value_behind_one_longer_than_the_limit() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, some_bytes(20 * MiB));
+    program.wait_pressed(1);
+    program.settle();
+    program.send(1, "a");
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "true", "err std.socket.unsent_limit", "false", "over"}));
+    CHECK(has(program.told(1).message, "8388608 bytes or more wait to be written to 127.0.0.1 port "));
+    fars[0]->reads();
+    fars[0]->wait_for_the_end();
+}
+
+// The marks, to the byte, before there is a connection to write to (STDSOCKET-21).
+void the_marks() {
+    Peer peer;
+    peer.never_answers();
+    TcpSocketsOptions options;
+    options.pressure_high_mark = 10;
+    options.pressure_low_mark = 4;
+    options.max_unsent = 12;
+    Program program(options);
+    program.start();
+    program.connect(peer.address());
+    program.wait_there(1);
+    program.send(1, "123456789");
+    program.settle();
+    CHECK((program.said(1) == Said{"opened"}));
+    program.send(1, "0");
+    program.wait_pressed(1);
+    program.settle();
+    program.send(1, "ab");  // 10 waited, below the limit
+    program.settle();
+    CHECK((program.said(1) == Said{"opened", "true"}));
+    program.send(1, "c");  // and now 12, which is the limit
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"opened", "true", "err std.socket.unsent_limit", "false", "over"}));
+}
+
+// ---- What waits to be received ----
+
+// Counts the buffers that are held.
+struct Buffers {
+    std::atomic<int> held{0};
+    std::atomic<int> most{0};
+    std::atomic<int> made{0};
+};
+class CountedBuffer final : public TcpBuffer {
+public:
+    CountedBuffer(std::shared_ptr<Buffers> buffers, std::size_t size)
+        : buffers_(std::move(buffers)), bytes_(size, '\0') {
+        const int now = ++buffers_->held;
+        ++buffers_->made;
+        for (int seen = buffers_->most; now > seen && !buffers_->most.compare_exchange_weak(seen, now);) {
+        }
+    }
+    ~CountedBuffer() override { --buffers_->held; }
+    char* data() override { return bytes_.data(); }
+    std::size_t capacity() const override { return bytes_.size(); }
+
+private:
+    std::shared_ptr<Buffers> buffers_;
+    std::string bytes_;
+};
+
+// While the program has not let a piece go there is no other, and no more than
+// `max_queued_bytes` are read (STDSOCKET-2). No other stream waits for it.
+void a_program_that_takes_long() {
+    const auto buffers = std::make_shared<Buffers>();
+    TcpSocketsOptions options;
+    options.max_queued_bytes = MiB;
+    options.buffer = [buffers] { return std::make_unique<CountedBuffer>(buffers, 8 * KiB); };
+    {
+        Program program(options, [](TcpNews& news, TcpCommands& said) {
+            if (news.stream == 2) echo(news, said);
+        });
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 2);
+        program.keep_tokens();
+        fars[0]->sends(16 * MiB);
+        program.wait_bytes(1, 1);
+        program.settle();
+        const auto taken = program.told(1).bytes;
+        CHECK(taken <= 256 * KiB);
+        CHECK(fars[1]->send("ping"));
+        CHECK(fars[1]->read(4) == "ping");
+        program.settle();
+        CHECK(program.told(1).bytes == taken);
+        CHECK(buffers->most <= static_cast<int>(MiB / (8 * KiB)) + 4);
+        program.let_tokens_go();
+        program.until([&] { return program.of(1).ended; });
+        CHECK(program.told(1).bytes == 16 * MiB);
+        CHECK(program.told(1).data.substr(0, MiB) == some_bytes(MiB));
+    }
+    CHECK(buffers->held == 0 && buffers->made > 0);
+}
+
+// A buffer may be as small as a byte, or larger than a piece.
+void buffers_of_other_sizes() {
+    for (const std::size_t size : {std::size_t{1}, std::size_t{3}, 100 * KiB}) {
+        TcpSocketsOptions options;
+        options.max_piece = 40;
+        options.buffer = [size, buffers = std::make_shared<Buffers>()] {
+            return std::make_unique<CountedBuffer>(buffers, size);
+        };
+        Program program(options, echo);
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        fars[0]->reads();
+        fars[0]->sends(5'000);
+        CHECK(fars[0]->has_all(5'000));
+    }
+}
+
+// A `true` goes ahead of the bytes of every stream, and none follow until the cycle that
+// took it has ended (STDSOCKET-21).
+void no_piece_while_a_true_is_on_its_way() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 2);
+    program.keep_tokens();
+    program.send(1, some_bytes(20 * MiB));
+    program.wait_pressed(1);
+    CHECK(fars[1]->send("a"));
+    program.settle();
+    CHECK((program.said(2) == Said{"accepted"}));
+    // An end with nothing before it is no piece of bytes, and waits for nothing.
+    fars[0]->end();
+    program.until([&] { return program.of(1).ended; });
+    program.let_tokens_go();
+    program.wait_bytes(2, 1);
+}
+
+// While paused nothing comes, also not to a program that begins to receive. An end with no
+// bytes before it comes at once (STDSOCKET-22).
+void a_paused_stream() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 2);
+    for (const std::int64_t stream : {1, 2}) program.say(&TcpCommands::pause, stream);
+    program.settle();
+    CHECK(fars[0]->send("abc"));
+    fars[0]->end();
+    fars[1]->end();
+    program.until([&] { return program.of(2).ended; });
+    program.settle();
+    CHECK((program.said(1) == Said{"accepted"}));
+    CHECK((program.said(2) == Said{"accepted", "end"}));
+    program.say(&TcpCommands::resume, 1);
+    program.until([&] { return program.of(1).ended; });
+    CHECK((program.said(1) == Said{"accepted", "ok abc", "end"}));
+}
+
+// As the socket stands in a run whose cycles are slower than the network: `give` waits for
+// room, and what the program sends meanwhile gets through all the same.
+void a_program_with_little_room() {
+    Program program({}, echo);
+    program.max_pending = 1;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 8);
+    program.hold(true);
+    for (auto& far : fars) far->sends(MiB);
+    for (auto& far : fars) far->reads();
+    program.send(1, "");
+    program.hold(false);
+    for (auto& far : fars) CHECK(far->has_all(MiB));
+}
+
+// ---- Streams that break ----
+
+// The far side of a relay breaks while it is behind. The `false` comes with that, so the
+// near side goes on.
+void a_far_side_that_breaks_while_it_is_behind() {
+    constexpr std::size_t size = 48 * MiB;
+    Program program({}, [](TcpNews& news, TcpCommands& said) { pass_on(1, 2, news, said); });
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 2);
+    fars[0]->sends(size);
+    program.wait_pressed(2);
+    program.settle();
+    CHECK(program.told(1).bytes < 24 * MiB);
+    fars[1]->reset();
+    program.wait_over(2);
+    const auto told = program.told(2);
+    CHECK((told.said == Said{"accepted", "true", "err std.socket.read", "false", "over"} ||
+           told.said == Said{"accepted", "true", "err std.socket.write", "false", "over"}));
+    program.until([&] { return program.of(1).ended; });
+    CHECK(program.told(1).bytes == size);
+}
+
+// The near side breaks while it is paused: with nothing before it this is told at once, and
+// else behind the bytes.
+void a_near_side_that_breaks_while_it_is_paused() {
+    for (const bool bytes : {false, true}) {
+        Program program;
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        CHECK(fars[0]->send("a"));
+        program.wait_bytes(1, 1);
+        program.say(&TcpCommands::pause, 1);
+        program.settle();
+        if (bytes) CHECK(fars[0]->send("bcd"));
+        program.settle();
+        fars[0]->reset();
+        if (bytes) {
+            program.wait_place(TcpPlace::released, 1);
+            program.settle();
+            CHECK((program.said(1) == Said{"accepted", "ok a"}));
+            program.say(&TcpCommands::resume, 1);
+        }
+        program.wait_over(1);
+        // Other systems drop the bytes that a reset finds unread.
+        const Said said = program.said(1);
+        CHECK((said == Said{"accepted", bytes ? "ok abcd" : "ok a", "err std.socket.read", "over"}));
+    }
+}
+
+// After the other side's end it is a failure to write (STDSOCKET-12).
+void a_write_after_the_other_side_has_gone() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    fars[0]->end();
+    program.until([&] { return program.of(1).ended; });
+    fars[0]->reset();
+    program.send(1, some_bytes(MiB));
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "end", "err std.socket.write", "over"}));
+}
+
+// A failure comes behind the bytes that arrived before it, though nobody had read them.
+void bytes_before_a_failure() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, "", true);
+    CHECK(fars[0]->read_to_end().empty());
+    TcpCommands said;
+    said.pause.push_back(1);
+    program.ask(std::move(said));
+    program.settle();
+    CHECK(fars[0]->send(some_bytes(50'000)));
+    program.settle();
+    program.send(1, "too late");
+    program.wait_place(TcpPlace::released, 1);
+    program.settle();
+    CHECK((program.said(1) == Said{"accepted"}));
+    program.say(&TcpCommands::resume, 1);
+    program.wait_over(1);
+    CHECK(program.told(1).data == some_bytes(50'000));
+    CHECK(program.said(1)[2] == "err std.socket.write");
+}
+
+// ---- Streams that are closed ----
+
+void a_stream_that_is_closed() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, some_bytes(20 * MiB));
+    program.wait_pressed(1);
+    program.say(&TcpCommands::close, 1);
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "true", "false", "over"}));
+    CHECK(program.was_at(TcpPlace::released, 1));
+    fars[0]->read_to_end();
+    CHECK(fars[0]->broken());
+
+    // Also before it is up: nothing more is asked for.
+    Peer peer;
+    peer.never_answers();
+    program.connect(peer.address());
+    program.wait_there(2);
+    program.say(&TcpCommands::close, 2);
+    program.wait_over(2);
+    CHECK((program.said(2) == Said{"opened", "over"}));
+}
+
+// STDSOCKET-27: all of what was sent arrives, though the other side still sends, and nobody
+// receives it. The stream is over once it is written, and closed once the other side ends.
+void a_stream_that_finishes() {
+    constexpr std::size_t size = 20 * MiB;
+    TcpSocketsOptions options;
+    options.drain_time = 1h;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    // It sends more than the system holds, so somebody has to read it.
+    program.send(1, some_bytes(size));
+    program.say(&TcpCommands::finish, 1);
+    fars[0]->sends(16 * MiB);
+    fars[0]->reads();
+    CHECK(fars[0]->has_all(size));
+    program.wait_over(1);
+    program.wait_place(TcpPlace::released, 1);
+    CHECK(!program.told(1).failed);
+}
+
+// It waits `drain_time` for the other side's end, and no longer.
+void a_side_that_does_not_end() {
+    TcpSocketsOptions options;
+    options.drain_time = 200ms;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, "bye");
+    program.settle();
+    const auto before = std::chrono::steady_clock::now();
+    program.say(&TcpCommands::finish, 1);
+    program.wait_over(1);
+    CHECK(fars[0]->read_to_end() == "bye");
+    CHECK(!fars[0]->broken());
+    program.wait_place(TcpPlace::released, 1);
+    CHECK(std::chrono::steady_clock::now() - before >= 200ms);
+}
+
+// One that was never up, with nothing to send, is over at once. With bytes, it goes on.
+void a_stream_that_finishes_before_it_is_up() {
+    const auto go = std::make_shared<Signal>();
+    Peer peer;
+    peer.listen();
+    TcpSocketsOptions options;
+    options.search = [go](const std::string&) {
+        go->wait();
+        return TcpFound{{"127.0.0.1"}, {}};
+    };
+    Program program(options);
+    program.start();
+    program.connect({"a.name", peer.port()});
+    program.connect({"a.name", peer.port()});
+    program.wait_there(2);
+    program.send(2, "all");
+    for (const std::int64_t stream : {1, 2}) program.say(&TcpCommands::finish, stream);
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"opened", "over"}));
+    go->say();
+    const auto far = peer.accept();
+    CHECK(far->read_to_end() == "all");
+    program.wait_over(2);
+    CHECK((program.said(2) == Said{"opened", "over"}));
+}
+
+// The other side takes nothing for `no_progress`: what is left is dropped, and the log says
+// so. That holds for a stream that both sides end, too.
+void a_side_that_takes_nothing() {
+    for (const bool both_end : {false, true}) {
+        TcpSocketsOptions options;
+        options.no_progress = 300ms;
+        Program program(options);
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        program.send(1, some_bytes(20 * MiB), both_end);
+        if (both_end) {
+            fars[0]->end();
+        } else {
+            program.say(&TcpCommands::finish, 1);
+        }
+        program.wait_over(1);
+        program.wait_line("bytes for it are dropped");
+        CHECK(program.was_at(TcpPlace::released, 1));
+        CHECK(!program.told(1).failed);
+    }
+}
+
+// One that takes something now and then loses nothing, however long all of it takes: each
+// byte starts the time again. The test lets half of it pass between two reads, three times.
+void a_side_that_takes_little_at_a_time() {
+    constexpr std::size_t size = 12 * MiB;
+    TcpSocketsOptions options;
+    options.no_progress = 2s;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, some_bytes(size));
+    program.say(&TcpCommands::finish, 1);
+    std::string got;
+    for (int part = 0; part < 3; ++part) {
+        CHECK(!Signal().wait_for(1s));
+        got += fars[0]->read(2 * MiB);
+    }
+    got += fars[0]->read_to_end();
+    CHECK(got == some_bytes(size));
+    CHECK(program.lines("dropped") == 0);
+}
+
+// A line in the log, once each time that nothing moves.
+void nothing_moves() {
+    TcpSocketsOptions options;
+    options.notice_after = 100ms;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, some_bytes(20 * MiB));
+    program.wait_line("has taken nothing for");
+    CHECK(!Signal().wait_for(300ms));
+    CHECK(program.lines("has taken nothing for") == 1);
+    fars[0]->read(8 * MiB);
+    program.until([&] { return program.lines_now("has taken nothing for") == 2; });
+    CHECK(!program.told(1).failed);
+}
+
+// ---- Starts and stops ----
+
+// What was open is told as broken, no number comes again, and a token of before changes
+// nothing: with one that counts for the new start, a piece would come beside its `true`.
+void a_token_let_go_after_the_next_start() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 2);
+    program.keep_tokens();
+    CHECK(fars[0]->send("a"));
+    program.wait_bytes(1, 1);
+    program.send(2, some_bytes(20 * MiB));
+    program.wait_pressed(2);
+    program.settle();
+    program.stop();
+    program.start();
+    program.wait_over(1);
+    program.wait_over(2);
+    program.wait_over(3);
+    CHECK((program.said(1) == Said{"accepted", "ok a", "err std.socket.read", "over"}));
+    CHECK((program.said(2) == Said{"accepted", "true", "err std.socket.read", "false", "over"}));
+    CHECK((program.said(3) == Said{"not listening", "err std.socket.listen", "over"}));
+    CHECK(has(program.told(1).message, "the socket was started again"));
+    fars[0]->read_to_end();
+
+    program.listen();
+    std::vector<std::unique_ptr<Far>> later;
+    for (int each = 0; each < 2; ++each) later.push_back(far_to(program.port(1)));
+    program.wait_there(5);
+    // Its own `true` is on its way while the tokens of before go.
+    program.hold(true);
+    program.send(4, some_bytes(20 * MiB));
+    program.wait_place(TcpPlace::full, 4);
+    program.settle();
+    program.let_tokens_go();
+    CHECK(later[1]->send("b"));
+    program.settle();
+    program.hold(false);
+    program.wait_pressed(4);
+    program.wait_bytes(5, 1);
+    CHECK((program.said(5) == Said{"accepted", "ok b"}));
+    // The count of its own bytes is right too: nothing of it was given back twice.
+    later[0]->reads();
+    program.send(4, "", true);
+    CHECK(later[0]->has_all(20 * MiB));
+}
+
+// Tokens that outlive the socket.
+class Keeps final : public TcpSocketsOutput {
+public:
+    void give(TcpNews&& news) override {
+        const std::lock_guard lock(mutex_);
+        if (news.piece) got_ = true;
+        kept_.push_back(std::move(news));
+        changed_.notify_all();
+    }
+    void log(const std::string&) override {}
+    void wait_for_a_piece() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return got_; });
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool got_ = false;
+    std::vector<TcpNews> kept_;
+};
+void a_token_that_outlives_the_socket() {
+    Peer peer;
+    peer.listen();
+    Keeps output;
+    TcpSockets sockets({}, output);
+    sockets.start();
+    TcpCommands said;
+    said.connect.push_back({{}, peer.address()});
+    said.receive.push_back(1);  // the first number: a cycle connects before it receives
+    sockets.send(std::move(said));
+    CHECK(peer.accept()->send("a"));
+    output.wait_for_a_piece();
+}
+
+// An output that answers from inside `give`, on the socket's own thread, as is allowed.
+class Answers final : public TcpSocketsOutput {
+public:
+    void give(TcpNews&& news) override {
+        TcpCommands said;
+        if (news.accepted) said.receive.push_back(news.stream);
+        echo(news, said);
+        sockets->send(std::move(said));
+    }
+    void log(const std::string&) override {}
+    TcpSockets* sockets = nullptr;
+};
+void an_answer_from_inside_give() {
+    Signal listening;
+    std::int64_t port = 0;
+    TcpSocketsOptions options;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind != TcpPlace::listening) return;
+        port = place.number;
+        listening.say();
+    };
+    Answers output;
+    TcpSockets sockets(options, output);
+    output.sockets = &sockets;
+    sockets.start();
+    TcpCommands said;
+    said.listen.push_back({"127.0.0.1", 0});
+    sockets.send(std::move(said));
+    listening.wait();
+    const auto far = far_to(port);
+    far->reads();
+    far->sends(8 * MiB);
+    CHECK(far->has_all(8 * MiB));
+    // Again and again, in the middle of all kinds of things.
+    const auto other = far_to(port);
+    other->sends(64 * MiB);
+    for (int each = 0; each < 20; ++each) {
+        sockets.stop();
+        sockets.start();
+    }
+}
+
+void a_socket_that_never_starts() {
+    Program program;
+    program.send(1, "a");
+    program.connect({"127.0.0.1", 1});
+    program.stop();
+}
+
+// A stop waits for no network: not while it connects, reads or writes, nor while the
+// program takes nothing.
+void stops_in_the_middle() {
+    Peer silent;
+    silent.never_answers();
+    for (int kind = 0; kind < 4; ++kind) {
+        Program program({}, [](TcpNews&, TcpCommands&) {});
+        program.max_pending = kind == 3 ? 1 : 10'000;
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        if (kind == 0) {
+            program.connect(silent.address());
+            program.wait_place(TcpPlace::asked, 2);
+        }
+        if (kind == 1) program.settle();
+        if (kind == 2) {
+            program.send(1, some_bytes(20 * MiB));
+            program.wait_place(TcpPlace::full, 1);
+        }
+        if (kind == 3) {
+            program.hold(true);
+            fars[0]->sends(16 * MiB);
+        }
+        if (kind != 3) {
+            program.stop();
+            program.send(1, "a");
+            program.stop();
+        }
+    }
+}
+
+// Sends of another thread go on while the socket is stopped and started.
+void many_connections_that_come_and_go() {
+    TcpSocketsOptions options;
+    options.max_connections = 10;
+    Program program(options, echo);
+    program.start();
+    program.listen();
+    const auto port = program.port();
+    std::vector<std::thread> callers;
+    std::atomic<int> right{0};
+    for (int caller = 0; caller < 8; ++caller) {
+        callers.emplace_back([&, caller] {
+            for (int call = 0; call < 25; ++call) {
+                const auto far = far_to(port);
+                const std::string bytes = "caller " + std::to_string(caller) + " call " + std::to_string(call);
+                if (!far->send(bytes)) continue;
+                far->end();
+                if (far->read_to_end() == bytes) ++right;
+            }
+        });
+    }
+    for (auto& each : callers) each.join();
+    CHECK(right == 200);
+    program.wait_over(200);
+}
+
+// ---- Options ----
+
+void options_that_do_not_fit() {
+    const auto refused = [](auto change) {
+        TcpSocketsOptions options;
+        change(options);
+        return TcpSockets::refusal(options).has_value();
+    };
+    CHECK(!refused([](auto&) {}));
+    CHECK(!refused([](auto& o) { o.pressure_low_mark = 0; }));
+    CHECK(refused([](auto& o) { o.pressure_low_mark = -1; }));
+    CHECK(refused([](auto& o) { o.pressure_low_mark = o.pressure_high_mark; }));
+    CHECK(!refused([](auto& o) { o.pressure_low_mark = o.pressure_high_mark - 1; }));
+    CHECK(!refused([](auto& o) { o.pressure_high_mark = o.max_unsent; }));
+    CHECK(refused([](auto& o) { o.pressure_high_mark = o.max_unsent + 1; }));
+    CHECK(!refused([](auto& o) { o.max_queued_bytes = 1; }));
+    CHECK(refused([](auto& o) { o.max_queued_bytes = 0; }));
+    CHECK(!refused([](auto& o) { o.max_connections = 1; }));
+    CHECK(refused([](auto& o) { o.max_connections = 0; }));
+    // One that is only not above zero fails each connection, and no start (STDSOCKET-7, -16).
+    CHECK(!refused([](auto& o) { o.connect_timeout = 0s; }));
+    CHECK(!refused([](auto& o) { o.keep_alive = 0s; }));
+}
+
+// The smallest that fit.
+void the_smallest_options() {
+    TcpSocketsOptions options;
+    options.max_queued_bytes = 1;
+    options.pressure_low_mark = 0;
+    options.pressure_high_mark = 1;
+    options.max_unsent = 1;
+    Program program(options, echo);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    fars[0]->reads();
+    fars[0]->sends(MiB);
+    CHECK(fars[0]->has_all(MiB));
+    program.wait_over(1);
+    CHECK(!program.told(1).failed);
+}
+
+struct Test {
+    const char* name;
+    void (*run)();
+};
+
+#define TEST(name) {#name, name}
+const Test tests[] = {
+    TEST(a_stream_that_the_program_opens),
+    TEST(a_stream_that_comes_in),
+    TEST(bytes_sent_before_the_connection),
+    TEST(every_byte_both_ways),
+    TEST(empty_bytes_and_two_ends),
+    TEST(bytes_after_the_end),
+    TEST(many_blocks_and_two_callers),
+    TEST(nothing_comes_before_it_is_received),
+    TEST(connections_that_are_refused),
+    TEST(options_at_their_ends),
+    TEST(a_search_that_takes_too_long),
+    TEST(more_searches_than_threads),
+    TEST(an_address_that_never_answers),
+    TEST(an_address_that_refuses),
+    TEST(the_time_runs_out_before_the_socket_looks),
+    TEST(addresses_that_cannot_be_listened_at),
+    TEST(a_port_that_becomes_free),
+    TEST(an_address_that_is_listened_at_no_longer),
+    TEST(a_name_that_is_listened_at),
+    TEST(a_listener_that_goes_during_the_search),
+    TEST(as_many_connections_as_may_be),
+    TEST(no_keep_alive_for_one_that_comes_in),
+    TEST(a_relay_whose_far_side_reads_late),
+    TEST(a_relay_whose_sides_both_read_late),
+    TEST(a_relay_both_ways_and_one_side_sends_first),
+    TEST(a_relay_both_ways),
+    TEST(a_relay_whose_sides_both_send_first),
+    TEST(a_relay_that_heeds_no_pressure),
+    TEST(a_relay_whose_far_side_never_reads),
+    TEST(a_relay_that_makes_ten_times_as_much),
+    TEST(a_relay_that_answers_a_cycle_later),
+    TEST(three_streams_into_one),
+    TEST(a_crowd_of_40_into_one),
+    TEST(a_crowd_of_200_into_one),
+    TEST(three_streams_into_one_and_none_is_paused),
+    TEST(one_stream_to_40_paused_for_all),
+    TEST(one_stream_to_40_and_one_is_not_heeded),
+    TEST(echoes_beside_one_that_never_reads),
+    TEST(answers_that_pause_what_asks),
+    TEST(answers_that_pause_nothing),
+    TEST(an_echo_beside_pressure_that_comes_and_goes),
+    TEST(a_publisher_that_leaves_values_out),
+    TEST(a_publisher_that_ignores_the_pressure),
+    TEST(values_longer_than_the_limit),
+    TEST(a_value_behind_one_longer_than_the_limit),
+    TEST(the_marks),
+    TEST(a_program_that_takes_long),
+    TEST(buffers_of_other_sizes),
+    TEST(no_piece_while_a_true_is_on_its_way),
+    TEST(a_paused_stream),
+    TEST(a_program_with_little_room),
+    TEST(a_far_side_that_breaks_while_it_is_behind),
+    TEST(a_near_side_that_breaks_while_it_is_paused),
+    TEST(a_write_after_the_other_side_has_gone),
+    TEST(bytes_before_a_failure),
+    TEST(a_stream_that_is_closed),
+    TEST(a_stream_that_finishes),
+    TEST(a_side_that_does_not_end),
+    TEST(a_stream_that_finishes_before_it_is_up),
+    TEST(a_side_that_takes_nothing),
+    TEST(a_side_that_takes_little_at_a_time),
+    TEST(nothing_moves),
+    TEST(a_token_let_go_after_the_next_start),
+    TEST(a_token_that_outlives_the_socket),
+    TEST(an_answer_from_inside_give),
+    TEST(a_socket_that_never_starts),
+    TEST(stops_in_the_middle),
+    TEST(many_connections_that_come_and_go),
+    TEST(options_that_do_not_fit),
+    TEST(the_smallest_options),
+};
+
+// A test that waits for what never comes: its name, and the end.
+void hangs(int) {
+    const char* said[] = {__FILE__, ":0: ", now_running, ": failed: it waits for ever\n"};
+    for (const char* each : said) {
+        if (::write(STDERR_FILENO, each, std::strlen(each)) < 0) break;
+    }
+    ::_exit(1);
+}
+
+}  // namespace
+
+// With names of tests, those alone.
+int main(int count, char** names) {
+    std::signal(SIGALRM, hangs);
+    int ran = 0;
+    for (const auto& test : tests) {
+        const bool wanted = count < 2 || std::any_of(names + 1, names + count, [&](const char* name) {
+            return std::strcmp(name, test.name) == 0;
+        });
+        if (!wanted) continue;
+        now_running = test.name;
+        ::alarm(120);  // far more than any of them takes
+        test.run();
+        ++ran;
+    }
+    if (failures != 0 || ran == 0) {
+        std::fprintf(stderr, "tcp_sockets: %d checks failed in %d tests\n", failures.load(), ran);
+        return 1;
+    }
+    std::printf("tcp_sockets: all checks passed in %d tests\n", ran);
+    return 0;
+}

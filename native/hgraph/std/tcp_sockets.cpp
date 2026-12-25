@@ -557,6 +557,8 @@ private:
             // What the output has said meanwhile is read before the network is waited for.
             wait();
         }
+        // One that came in since the last turn was never told of, and nothing is to be said.
+        for (const auto& news : news_) streams_.erase(news.stream);
         for (const auto& [number, stream] : streams_) {
             if (!stream.over) carried_.open.push_back(number);
         }
@@ -1085,15 +1087,20 @@ private:
 
     void write(Stream& stream) {
         std::size_t wrote = 0;
-        while (!stream.unsent.empty() && !stream.blocked && wrote < options_.turn_bytes) {
+        // After one that took only a part another try says that the system is full.
+        bool partly = false;
+        while (!stream.unsent.empty() && !stream.blocked && (partly || wrote < options_.turn_bytes)) {
             blocks_.clear();
+            std::size_t asked = 0;
             for (const auto& each : stream.unsent) {
                 std::size_t at = each.at;
                 for (std::size_t block = each.block; block < each.data.blocks.size(); ++block) {
                     if (blocks_.size() == options_.write_blocks) break;
                     const auto bytes = each.data.blocks[block].substr(std::exchange(at, 0));
                     // `sendmsg` only reads them.
-                    if (!bytes.empty()) blocks_.push_back({const_cast<char*>(bytes.data()), bytes.size()});
+                    if (bytes.empty()) continue;
+                    blocks_.push_back({const_cast<char*>(bytes.data()), bytes.size()});
+                    asked += bytes.size();
                 }
                 if (blocks_.size() == options_.write_blocks) break;
             }
@@ -1112,6 +1119,7 @@ private:
                 return lost(stream, errno, true);
             }
             wrote += static_cast<std::size_t>(count);
+            partly = static_cast<std::size_t>(count) < asked;
             advance(stream, static_cast<std::size_t>(count));
         }
         if (wrote > 0) {
