@@ -24,9 +24,16 @@ cargo = true
 [[git]]
 name = "core"
 repo = "hgl_core"
-# hgl_core main, newer than the gitlink of the compiler pin above (ef0a44df). The tests run
-# against this one: the step `compiler` packs it as a source root, and a program's own
-# `module core` takes the place of the one inside hgl.
+# The gitlink of the compiler pin above. A builder's mirror holds its pin alone, so this
+# cannot be a later one: the step `compiler` checks this one out as the submodule.
+rev = "ef0a44df066a2f21128aaa530127069adf97cafc"
+
+[[git]]
+name = "core-landed"
+repo = "hgl_core"
+# hgl_core main, newer than the gitlink. The tests run against this one: the step
+# `compiler` packs it as a source root, and a program's own `module core` takes the place
+# of the one inside hgl.
 rev = "73995d92a7fdff05d08f8229fcbae3711dc7401f"
 
 # Builds hgl and packs what tests-cpp reads: hgl, the hgraph SDK of its HGRAPH_TAG,
@@ -62,7 +69,7 @@ cp "${CARGO_TARGET_DIR:?}/release/hgl" "$pack/toolchain/bin/hgl"
 cp -a "$sdk/." "$pack/toolchain/sdk/"
 cp -a hgl "$pack/"
 mkdir -p "$pack/toolchain/core"
-git_local --git-dir="$HGL_AI_GIT_CORE" archive HEAD hgl | tar -xf - -C "$pack/toolchain/core"
+git_local --git-dir="$HGL_AI_GIT_CORE_LANDED" archive HEAD hgl | tar -xf - -C "$pack/toolchain/core"
 sed 's|^source = \["hgl"\]$|source = ["hgl", "toolchain/core/hgl"]|' hgl.toml > "$pack/hgl.toml"
 grep -qF '"toolchain/core/hgl"' "$pack/hgl.toml" || { echo "hgl.toml: no line source = [\"hgl\"]" >&2; exit 1; }
 if [ -d native ]; then cp -a native "$pack/"; fi
@@ -85,7 +92,7 @@ memcap_gb = 8
 time = "30m"
 parser = "lines"
 patterns = { error = ['^error(\[[A-Za-z0-9]+\])?: .+$', '^cargo: error: .+$'], warning = ['^warning: .+$'] }
-needs = ["tool:cargo", "tool:git", "tool:flock", "sdk:hgraph-sdks", "sdk:hgraph-deps", "git:compiler", "git:core"]
+needs = ["tool:cargo", "tool:git", "tool:flock", "sdk:hgraph-sdks", "sdk:hgraph-deps", "git:compiler", "git:core", "git:core-landed"]
 artifacts = ["$HGL_AI_BUILD_DIR/std-pack.tar"]
 
 # Hand-written C++ with tests of its own, built with the C++ compiler alone.
