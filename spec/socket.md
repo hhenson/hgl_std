@@ -59,7 +59,7 @@ export fn call(to: atomic<TcpAddress>) { echo(ok_value(tcp_connect(to).outcome))
 | `struct TcpAddress`, with `host: str` and `port: i64` | Another host, or this one, and a port of it |
 | `subscribe tcp_listen(on: atomic<TcpAddress>) -> TcpListener` | The connections that come in at an address |
 | `struct TcpListener`, with `streams: dict<i64, TcpStream>` and `failure: error` | The streams that came in and are not over, and why the address cannot be listened at |
-| `request tcp_connect(to: atomic<TcpAddress>) -> response<atomic<TcpAddress>, TcpStream>` | Opens a connection |
+| `request tcp_connect{timeout: duration = 30s}(to: atomic<TcpAddress>) -> response<atomic<TcpAddress>, TcpStream>` | Opens a connection |
 | `subscribe tcp_received(stream: TcpStream) -> result<TcpPiece, error>` | What the other side sends, a piece at a time, or one `err` |
 | `struct TcpPiece`, with `data: bytes` and `last: bool` | One piece. `last: true` is the other side's end |
 | `publish tcp_send(output: TcpOutput)` | Sends bytes, and ends the program's side |
@@ -100,7 +100,7 @@ module's adaptor and for tests: no call of a native type's name makes one
 
 **Streams**
 - **STDSOCKET-17.** A `TcpStream` is one connection. `stream.peer` is the other side: the address that was given to `tcp_connect`, or the one that a connection came from. Two streams are equal only where they are one connection. A run never gives a stream twice, so nothing that comes late reaches a newer connection.
-- **STDSOCKET-7.** `tcp_connect(to)` opens a connection at each tick of `to`, and answers at once with its stream, before the connection is up. It tries each address of `host` in turn. An address that does not answer has an equal share of the time left, so those after it are tried too. If none accepts within `connect_timeout`, the stream gives one `err` with `std.socket.connect`. The time counts from the tick and covers the search for the address of `host`. At zero or less, each connection fails at once.
+- **STDSOCKET-7.** `tcp_connect(to)` opens a connection at each tick of `to`, and answers at once with its stream, before the connection is up. It tries each address of `host` in turn. An address that does not answer has an equal share of the time left, so those after it are tried too. If none accepts within `connect_timeout`, the stream gives one `err` with `std.socket.connect`. The time counts from the tick and covers the search for the address of `host`. At zero or less, each connection fails at once. The `timeout` of the request is the language's own (SVC-7) and does not limit the connecting: `connect_timeout` does.
 - **STDSOCKET-8.** A stream does not reconnect, and neither does a socket in Python, Rust or Java. A new tick of `to` opens a new stream.
 - **STDSOCKET-18.** `tcp_listen(on)` listens as long as something calls it for that address. `streams` gains an entry for each connection that comes in, and loses it when the stream is over. Its key is a number that says nothing. If the address cannot be listened at, `failure` holds an error with `std.socket.listen`, and `streams` stays empty. It tries again when a call for that address comes after all have gone.
 - **STDSOCKET-19.** Nothing is read from a stream before something calls `tcp_received` for it, so no byte is lost at the start. TCP itself has made a connection by the time it is in `streams`. `tcp_close` refuses it.
@@ -208,3 +208,4 @@ export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
   2. Its pieces follow in order, then the end or the error. When it is over, its key is removed, by an arrival of its own behind its last event.
   3. Where a stream fails or is over while its `pressure` is `true`, a `false` comes with that.
   4. An address that fails has a number of its own, with `not_listening` and the error, and then loses its key.
+  5. It ignores the number of a stream that is over, in every field of `TcpCommands`.
