@@ -329,7 +329,14 @@ test two_callers_in_one_cycle_both_send {
     assert eval two_senders(to: [0us: HERE], one: [10us: "ab", 20us: "c"], other: [10us: "ab"]) == [500us: "ab ab c"]
 }
 
-fn refused(on: atomic<TcpAddress>) -> str => convert<str>(tcp_listen(on).failure.code)
+fn code_of(failure: error) -> str {
+    when modified(failure) {
+        let code = failure.code
+        return if code == null { "" } else { code }
+    }
+}
+
+fn refused(on: atomic<TcpAddress>) -> str => code_of(tcp_listen(on).failure)
 
 /**
 An address that cannot be listened at gives a failure.
