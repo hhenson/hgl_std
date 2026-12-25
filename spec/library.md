@@ -29,6 +29,9 @@ Changed by the owner's answers of 2026-12-22: STD-10 and STD-17
 Changed by the owner's decision Q7 of 2026-12-21 on
 [hgl_std#39](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39):
 STD-30 and STD-31.
+Changed by the design that the owner agreed on 2026-12-24
+([hgl_std#88](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88)):
+STD-10 says TCP connections, not a TCP client.
 Proposed: STD-38 and STD-39. The owner asked for settings that leave each
 end of a range open or closed, closed at `begin` and open at `end` by
 default

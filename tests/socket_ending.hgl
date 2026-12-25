@@ -95,6 +95,59 @@ test a_stream_closes_when_its_users_have_gone {
     ]) == [500us: " connect:here  receive1 send1=a send1=a  leave1 finish1"]
 }
 
+fn watched(to: atomic<TcpAddress>, users: dict<str, str>) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    map(user, users, stream)
+    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    return whole(told())
+}
+
+/**
+`tcp_pressure` and `tcp_pause` do not keep a stream open.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test a_stream_that_is_only_watched_closes {
+    bind tcp_service
+    bind memory_network
+    assert eval watched(to: [0us: HERE], users: [10us: {"x": "a"}, 40us: delta<dict<str, str>>(removed: {"x",})]) ==
+        [500us: " connect:here  receive1 send1=a  leave1 finish1"]
+}
+
+/** Never valid. */
+fn no_stream(stream: TcpStream) -> TcpStream {
+    when modified(stream) { if false { return stream } }
+}
+
+fn aimed(to: atomic<TcpAddress>, on: bool, said: str) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: if on { stream } else { no_stream(stream) }, data: octets(said)))
+    return whole(told())
+}
+
+/**
+A caller whose `stream` is no longer valid sends on it no longer, whether or not its bytes
+tick in that cycle.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test a_caller_that_loses_its_stream_uses_it_no_longer {
+    bind tcp_service
+    bind memory_network
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [10us: "a"]) ==
+        [500us: " connect:here  send1=a  finish1"]
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [10us: "a", 40us: "b"]) ==
+        [500us: " connect:here  send1=a  finish1"]
+}
+
 fn send_only(to: atomic<TcpAddress>, said: str, done: bool) -> str {
     let stream = ok_value(tcp_connect(to).outcome)
     tcp_send(TcpOutput(stream: stream, data: octets(said), last: done))
@@ -220,6 +273,116 @@ test a_stream_that_is_over_gives_an_error_to_a_late_reader {
     assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
         40us: {"x": ""}, 50us: delta<dict<str, str>>(removed: {"x",}), 60us: delta<dict<str, str>>(updated: ["y": ""]),
     ], tick: [30us: true]) == [500us: "x:!std.socket.closed y:!std.socket.closed"]
+}
+
+fn read_and_watched(to: atomic<TcpAddress>, said: str, readers: dict<str, str>, tick: signal) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    tcp_close(at(stream, tick))
+    tcp_pressure(stream)
+    return whole(heard_by(map(reader, readers, stream)))
+}
+
+/**
+A late reader gets that error alone where something still asks for the pressure of the
+stream: no old piece comes before it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12, STDSOCKET-20
+*/
+test a_late_reader_of_a_watched_stream_gets_the_error_alone {
+    bind tcp_service
+    bind memory_network
+    assert eval read_and_watched(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 50us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
+}
+
+/**
+The end of a stream closed at 30us arrives at 32us. A reader that comes in that cycle or
+before it gets the last piece, as a second reader does, and one that comes later gets the
+error. None gets both.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12, STDSOCKET-20
+*/
+test a_reader_that_comes_with_the_end_hears_one_thing {
+    bind tcp_service
+    bind memory_network
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 31us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:a"]
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 32us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:a"]
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 33us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 34us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
+}
+
+/**
+One that comes with the end of a stream that gave nothing gets the error.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-20
+*/
+test a_reader_that_comes_with_the_end_of_a_silent_stream_gets_the_error {
+    bind tcp_service
+    bind memory_network
+    assert eval read_by(to: [0us: HERE], said: [], readers: [32us: {"y": ""}], tick: [30us: true]) ==
+        [500us: "y:!std.socket.closed"]
+}
+
+/** A word for each tick, an equal one too. */
+fn each_word(behind: bool) -> str {
+    when modified(behind) { return if behind { "behind" } else { "free" } }
+}
+
+fn presser(name: str, stream: TcpStream) -> str => each_word(tcp_pressure(stream))
+
+fn pressed_by(to: atomic<TcpAddress>, pressers: dict<str, str>, tick: signal) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_received(stream)
+    tcp_close(at(stream, tick))
+    return whole(heard_by(map(presser, pressers, stream)))
+}
+
+/**
+The pressure of a stream that is over is `false`, once for each that asks, also where
+something still receives the stream.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21
+*/
+test the_pressure_of_a_stream_that_is_over_is_told_once {
+    bind tcp_service
+    bind memory_network
+    assert eval pressed_by(to: [0us: HERE], pressers: [
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 32us: delta<dict<str, str>>(updated: ["q": ""]),
+    ], tick: [30us: true]) == [500us: "p:free q:free"]
+    assert eval pressed_by(to: [0us: HERE], pressers: [
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 33us: delta<dict<str, str>>(updated: ["q": ""]),
+    ], tick: [30us: true]) == [500us: "p:free q:free"]
+    assert eval pressed_by(to: [0us: HERE], pressers: [
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 50us: delta<dict<str, str>>(updated: ["q": ""]),
+    ], tick: [30us: true]) == [500us: "p:free q:free"]
 }
 
 # ---- In one cycle ----------------------------------------------------------------------

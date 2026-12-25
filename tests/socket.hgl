@@ -1,7 +1,7 @@
 module std_tests.socket
 
 use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
-use std_tests.socket_network::{HERE, TAKEN, THERE, client, echo, memory_network, octets, told, whole, word}
+use std_tests.socket_network::{FAR, HERE, TAKEN, TAKEN_LATE, THERE, client, echo, memory_network, octets, told, whole, word}
 
 # `tcp_service` over a network in memory. HGL writes no literal of `bytes`, so the tests
 # write text, and its UTF-8 is what is sent and received. The streams of a test are 1, 2
@@ -140,6 +140,72 @@ test only_bytes_and_ends_are_sent {
     bind memory_network
     assert eval commanded(to: [0us: HERE], said: [10us: "a", 20us: "a", 30us: ""], done: [0us: false, 40us: false]) ==
         [500us: " connect:here  receive1  send1=a  send1=a"]
+}
+
+/**
+A second end sends nothing: `last` ticks `true` again, or empty bytes come behind the end.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9, STDSOCKET-10
+*/
+test a_second_end_sends_nothing {
+    bind tcp_service
+    bind memory_network
+    assert eval commanded(to: [0us: HERE], said: [10us: "a"], done: [0us: false, 20us: true, 30us: true]) ==
+        [500us: " connect:here  receive1  send1=a  send1=|"]
+    assert eval commanded(to: [0us: HERE], said: [10us: "a", 30us: ""], done: [0us: false, 20us: true]) ==
+        [500us: " connect:here  receive1  send1=a  send1=|"]
+}
+
+fn ended_by_two(to: atomic<TcpAddress>, one: bool, other: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, last: one))
+    tcp_send(TcpOutput(stream: stream, last: other))
+    tcp_received(stream)
+    return whole(told())
+}
+
+/**
+Two callers that end one stream end it once, in one cycle or in two.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9, STDSOCKET-10
+*/
+test two_callers_end_a_stream_once {
+    bind tcp_service
+    bind memory_network
+    assert eval ended_by_two(to: [0us: HERE], one: [0us: false, 20us: true], other: [0us: false, 20us: true]) ==
+        [500us: " connect:here  receive1  send1=|"]
+    assert eval ended_by_two(to: [0us: HERE], one: [0us: false, 20us: true], other: [0us: false, 30us: true]) ==
+        [500us: " connect:here  receive1  send1=|"]
+}
+
+fn with_a_listener_that_never_ends(to: atomic<TcpAddress>, said: str, done: bool) -> str {
+    map(holding, tcp_listen(HERE).streams, false)
+    return whole(client(to, said, done, false))
+}
+
+/**
+Bytes behind the end are not dropped in silence: they fail the stream.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-10, STDSOCKET-12
+*/
+test bytes_behind_the_end_fail_the_stream {
+    bind tcp_service
+    bind memory_network
+    assert eval with_a_listener_that_never_ends(
+        to: [0us: HERE], said: [10us: "a", 40us: "b"], done: [0us: false, 20us: true],
+    ) == [500us: "!std.socket.write"]
 }
 
 fn ending_alone(to: atomic<TcpAddress>) -> str {
@@ -371,6 +437,41 @@ test a_failure_is_forgotten_with_its_callers {
     assert eval failures(on: [0us: TAKEN, 20us: HERE, 40us: TAKEN]) == [500us: "std.socket.listen std.socket.listen"]
 }
 
+/**
+So is one that comes when its callers have gone: the next one is told of its own alone.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-18
+*/
+test a_failure_that_comes_late_is_forgotten {
+    bind tcp_service
+    bind memory_network
+    assert eval failures(on: [0us: TAKEN_LATE, 5us: HERE, 40us: TAKEN_LATE]) == [500us: "std.socket.listen"]
+}
+
+fn coming_in(on: atomic<TcpAddress>, to: atomic<TcpAddress>) -> i64 {
+    tcp_received(ok_value(tcp_connect(to).outcome))
+    return len(tcp_listen(on).streams)
+}
+
+/**
+A connection that comes in when nothing listens any longer is not given to the next caller.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-18, STDSOCKET-25
+*/
+test a_connection_that_comes_late_is_not_kept {
+    bind tcp_service
+    bind memory_network
+    assert eval coming_in(on: [0us: FAR, 5us: HERE, 14us: FAR], to: [2us: FAR]) == []
+}
+
 fn counted(to: atomic<TcpAddress>, said: str, done: bool) -> i64 {
     let streams = tcp_listen(HERE).streams
     map(echo, streams)
@@ -391,4 +492,34 @@ test a_stream_that_is_over_leaves_the_listener {
     bind tcp_service
     bind memory_network
     assert eval counted(to: [5us: HERE], said: [10us: "a"], done: [0us: false, 20us: true]) == [6us: 1, 23us: 0]
+}
+
+const fn text_of(from: TcpAddress) -> str => from.host + ":" + convert<str>(from.port)
+
+fn peer_of(stream: TcpStream) -> str {
+    when modified(stream) { return text_of(stream.peer) }
+}
+
+fn first_of(words: dict<i64, str>) -> str {
+    when modified(words) { for key, one in delta_value(words).updated { return one } }
+}
+
+fn peers(to: atomic<TcpAddress>) -> str {
+    let came_in = first_of(map(peer_of, tcp_listen(HERE).streams))
+    return whole(peer_of(ok_value(tcp_connect(to).outcome)) + " " + came_in)
+}
+
+/**
+`peer` is the address that was given to `tcp_connect`, or the one a connection came from.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-17
+*/
+test a_stream_knows_its_other_side {
+    bind tcp_service
+    bind memory_network
+    assert eval peers(to: [5us: HERE]) == [500us: "here:1 client:5"]
 }
