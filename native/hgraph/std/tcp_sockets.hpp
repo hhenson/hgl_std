@@ -111,7 +111,8 @@ struct TcpNews {
 class TcpSocketsOutput {
 public:
     virtual ~TcpSocketsOutput() = default;
-    // Waits until there is room, or until the output is closed. It may call `send`.
+    // Waits until there is room, or until the output is closed. It may call `send`, but not
+    // while another thread is in `start`.
     virtual void give(TcpNews&& news) = 0;
     virtual void log(const std::string& line) = 0;
 };
@@ -181,13 +182,15 @@ public:
     // Why these options cannot be started with (STDSOCKET-24), and none where they can.
     static std::optional<std::string> refusal(const TcpSocketsOptions& options);
 
-    // `start`, `send` and `stop` never wait for the network.
+    // `start`, `send` and `stop` are called one at a time, on any thread, and never wait for
+    // the network.
 
     // Also after a `stop`. What was open before is then told as broken, and what listened
-    // as failed. Throws `std::system_error` where the system has no pipe or thread for it.
+    // as failed. It waits for the thread of the start before, as the destructor does. Throws
+    // `std::system_error` where the system has no pipe or thread for it.
     void start();
-    // What the program says in one cycle (STDSOCKET-5 counts from its call). On any thread,
-    // one call at a time. It does nothing before a `start` and after a `stop`.
+    // What the program says in one cycle (STDSOCKET-5 counts from its call). It does nothing
+    // before a `start` and after a `stop`.
     void send(TcpCommands commands);
     // Nothing more is given, but by a call already under way. Every connection is closed,
     // and bytes not yet written are lost (STDSOCKET-11).

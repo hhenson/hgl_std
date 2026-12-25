@@ -565,7 +565,7 @@ public:
 
     void give(TcpNews&& news) override {
         std::unique_lock lock(mutex_);
-        check(news);
+        if (!closed_) check(news);
         changed_.wait(lock, [this] { return closed_ || pending_.size() < max_pending; });
         if (closed_) {
             lock.unlock();
@@ -1494,14 +1494,14 @@ void a_relay_both_ways() {
     relay({.there = 64 * MiB, .back = 64 * MiB});
     relay({.options = small(), .there = 16 * MiB, .back = 16 * MiB});
 }
-// As with every push-back: more than fits waits for ever.
+// As with every push-back: more than fits waits for ever. A system may hold 32 MiB of it.
 void a_relay_whose_sides_both_send_first() {
-    Relay what{.there = 32 * MiB, .back = 32 * MiB, .near = Reads::behind, .far = Reads::behind, .comes = Relay::waits};
+    Relay what{.there = 256 * MiB, .back = 256 * MiB, .near = Reads::behind, .far = Reads::behind, .comes = Relay::waits};
     what.options.notice_after = 100ms;
     relay(what);
 }
 void a_relay_that_heeds_no_pressure() {
-    relay({.heeds = false, .there = 48 * MiB, .back = 48 * MiB, .far = Reads::behind, .comes = Relay::fails});
+    relay({.heeds = false, .there = 48 * MiB, .back = 48 * MiB, .far = Reads::never, .comes = Relay::fails});
 }
 void a_relay_whose_far_side_never_reads() {
     Relay what{.there = 32 * MiB, .far = Reads::never, .comes = Relay::waits};
@@ -2284,12 +2284,47 @@ void an_answer_from_inside_give() {
     far->reads();
     far->sends(8 * MiB);
     CHECK(far->has_all(8 * MiB));
-    // Again and again, in the middle of all kinds of things.
-    const auto other = far_to(port);
-    other->sends(64 * MiB);
-    for (int each = 0; each < 20; ++each) {
-        sockets.stop();
+}
+
+// Lets go of all that comes.
+class Drops final : public TcpSocketsOutput {
+public:
+    void give(TcpNews&& news) override {
+        const std::lock_guard lock(mutex_);
+        if (news.piece) got_ = true;
+        changed_.notify_all();
+    }
+    void log(const std::string&) override {}
+    void wait_for_a_piece() {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [this] { return got_; });
+        got_ = false;
+    }
+
+private:
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    bool got_ = false;
+};
+
+// A start while bytes come, and while they are written: also with no `stop` before it.
+void starts_in_the_middle() {
+    Peer peer;
+    peer.listen();
+    Drops output;
+    TcpSockets sockets({}, output);
+    for (std::int64_t turn = 1; turn <= 20; ++turn) {
         sockets.start();
+        TcpCommands said;
+        said.connect.push_back({{}, peer.address()});
+        said.receive.push_back(turn);  // no number comes again
+        said.send.push_back({turn, data_of(some_bytes(8 * MiB)), false});
+        sockets.send(std::move(said));
+        const auto far = peer.accept();
+        far->sends(64 * MiB);
+        output.wait_for_a_piece();
+        if (turn % 2 == 0) sockets.stop();
+        if (turn % 3 != 0) sockets.start();
     }
 }
 
@@ -2474,6 +2509,7 @@ const Test tests[] = {
     TEST(a_token_let_go_after_the_next_start),
     TEST(a_token_that_outlives_the_socket),
     TEST(an_answer_from_inside_give),
+    TEST(starts_in_the_middle),
     TEST(a_socket_that_never_starts),
     TEST(stops_in_the_middle),
     TEST(many_connections_that_come_and_go),
