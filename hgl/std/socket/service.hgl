@@ -32,8 +32,10 @@ struct TcpLearnt {
     late: set<i64>
     /** Over before something asked for their pressure (STDSOCKET-21). */
     calm: set<i64>
-    /** Over, and nothing reads them any longer. */
-    forget: set<i64>
+    /** Over, and nothing receives them any longer. */
+    forget_received: set<i64>
+    /** Over, and nothing asks for their pressure any longer. */
+    forget_pressure: set<i64>
 }
 
 request tcp_learnt{timeout: duration = 30s}(news: atomic<TcpLearnt>) -> response<atomic<TcpLearnt>, bool>
@@ -104,9 +106,11 @@ fn commands(
                 remove(sends_on, id)
             }
             for id, given in delta_value(outputs).updated {
-                if modified(outputs[id].stream) && valid(outputs[id].stream) {
+                # A stream that is no longer valid is no tick of its field (TIME-3).
+                if modified(outputs[id].stream) || !valid(outputs[id].stream) {
                     if has(sends_on, id) { append(touched, sends_on[id]) }
-                    sends_on[id] = number_of(outputs[id].stream)
+                    remove(sends_on, id)
+                    if valid(outputs[id].stream) { sends_on[id] = number_of(outputs[id].stream) }
                 }
                 if modified(outputs[id].data) { unsent[id] = true }
                 if modified(outputs[id].last) && valid(outputs[id].last) { ending[id] = outputs[id].last }
@@ -114,8 +118,9 @@ fn commands(
                     # A tick of `last` alone sends no bytes a second time (STDSOCKET-10).
                     let data = if get(unsent, id, false) { outputs[id].data } else { convert<bytes>("") }
                     let last = outputs[id].last && (get(unsent, id, false) || get(ending, id, false))
-                    if last || len(data) > 0 {
-                        let number = number_of(outputs[id].stream)
+                    let number = number_of(outputs[id].stream)
+                    # A second end does nothing, but bytes behind the end are the socket's to refuse.
+                    if len(data) > 0 || (last && !has(ended, number)) {
                         append(send, TcpSend(stream: number, data: data, last: last))
                         if last {
                             if !has(ended, number) { ended[number] = false }
@@ -243,7 +248,7 @@ fn listening(
     }
 }
 
-/** What each stream gives, kept until it is over and nothing reads it. */
+/** What each stream gives, kept until it is over and nothing receives it. */
 fn received(
     events: dict<i64, TcpEvent>, learnt: dict<tuple<requestor_id, request_id>, atomic<TcpLearnt>>,
 ) -> dict<TcpStream, result<TcpPiece, error>> {
@@ -252,16 +257,19 @@ fn received(
     when modified(events, learnt) && valid([]) {
         if modified(learnt) {
             for key, news in delta_value(learnt).updated {
-                for number in news.forget {
+                for number in news.forget_received {
                     if has(given, number) {
                         remove(given, number)
                         out = delta<dict<TcpStream, result<TcpPiece, error>>>(removed: {tcp_stream(number, NOBODY),})
                     }
                 }
                 for number in news.late {
-                    given[number] = true
-                    out = delta<dict<TcpStream, result<TcpPiece, error>>>(updated: [tcp_stream(number, NOBODY):
-                        err(error(message: "the stream was over before anything received it", code: "std.socket.closed"))])
+                    # One that came in the very cycle of the end has the last piece already.
+                    if !has(given, number) {
+                        given[number] = true
+                        out = delta<dict<TcpStream, result<TcpPiece, error>>>(updated: [tcp_stream(number, NOBODY):
+                            err(error(message: "the stream was over before anything received it", code: "std.socket.closed"))])
+                    }
                 }
             }
         }
@@ -277,7 +285,7 @@ fn received(
     }
 }
 
-/** Whether each stream is behind, kept until it is over and nothing reads it. */
+/** Whether each stream is behind, kept until it is over and nothing asks for it. */
 fn pressures(
     events: dict<i64, TcpEvent>, learnt: dict<tuple<requestor_id, request_id>, atomic<TcpLearnt>>,
 ) -> dict<TcpStream, bool> {
@@ -286,15 +294,17 @@ fn pressures(
     when modified(events, learnt) && valid([]) {
         if modified(learnt) {
             for key, news in delta_value(learnt).updated {
-                for number in news.forget {
+                for number in news.forget_pressure {
                     if has(given, number) {
                         remove(given, number)
                         out = delta<dict<TcpStream, bool>>(removed: {tcp_stream(number, NOBODY),})
                     }
                 }
                 for number in news.calm {
-                    given[number] = true
-                    out = delta<dict<TcpStream, bool>>(updated: [tcp_stream(number, NOBODY): false])
+                    if !has(given, number) {
+                        given[number] = true
+                        out = delta<dict<TcpStream, bool>>(updated: [tcp_stream(number, NOBODY): false])
+                    }
                 }
             }
         }
@@ -326,7 +336,8 @@ fn let_go(
         var silent: list<TcpAddress> = []
         var late: list<i64> = []
         var calm: list<i64> = []
-        var forget: list<i64> = []
+        var forget_received: list<i64> = []
+        var forget_pressure: list<i64> = []
         if modified(events) {
             for number, event in delta_value(events).updated {
                 let opened = event.opened
@@ -337,14 +348,21 @@ fn let_go(
                 let accepted = event.accepted
                 if accepted != null {
                     open[number] = true
-                    if has(listens, accepted.on) { unused[number] = accepted.on } else { append(finish, number) }
+                    if has(listens, accepted.on) { unused[number] = accepted.on } else {
+                        append(finish, number)
+                        append(silent, accepted.on)
+                    }
                 }
+                # What comes when nothing listens any longer is not for a later caller.
+                let on = event.not_listening
+                if on != null { if !has(listens, on) { append(silent, on) } }
             }
             for number in delta_value(events).removed {
                 if has(open, number) {
                     remove(open, number)
                     let stream = tcp_stream(number, NOBODY)
-                    if !has(receives, stream) && !has(presses, stream) { append(forget, number) }
+                    if !has(receives, stream) { append(forget_received, number) }
+                    if !has(presses, stream) { append(forget_pressure, number) }
                 }
                 remove(unused, number)
             }
@@ -354,21 +372,16 @@ fn let_go(
                 remove(unused, number_of(stream))
                 if !has(open, number_of(stream)) { append(late, number_of(stream)) }
             }
+            for stream in delta_value(receives).removed {
+                if !has(open, number_of(stream)) { append(forget_received, number_of(stream)) }
+            }
         }
         if modified(presses) {
             for stream in delta_value(presses).added {
                 if !has(open, number_of(stream)) { append(calm, number_of(stream)) }
             }
-        }
-        # The last reader of a stream that is over has gone.
-        if modified(receives) {
-            for stream in delta_value(receives).removed {
-                if !has(open, number_of(stream)) && !has(presses, stream) { append(forget, number_of(stream)) }
-            }
-        }
-        if modified(presses) {
             for stream in delta_value(presses).removed {
-                if !has(open, number_of(stream)) && !has(receives, stream) { append(forget, number_of(stream)) }
+                if !has(open, number_of(stream)) { append(forget_pressure, number_of(stream)) }
             }
         }
         if modified(outputs) {
@@ -387,10 +400,10 @@ fn let_go(
                 }
             }
         }
-        if len(finish) + len(silent) + len(late) + len(calm) + len(forget) > 0 {
+        if len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) > 0 {
             return TcpLearnt(
                 finish: numbers(finish), silent: silent, late: numbers(late), calm: numbers(calm),
-                forget: numbers(forget),
+                forget_received: numbers(forget_received), forget_pressure: numbers(forget_pressure),
             )
         }
     }
