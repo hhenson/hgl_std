@@ -1,6 +1,7 @@
-// Written by hgl prepare, format 1: the provider of module std.socket for hgraph. Do not edit.
+// Written by hgl prepare, format 4: the provider of module std.socket for hgraph. Do not edit.
 #pragma once
 
+#include <hglrt/bytes.h>
 #include <hglrt/connector.h>
 #include <hglrt/values.h>
 #include <hgraph/types/primitive_types.h>
@@ -12,7 +13,7 @@ namespace hgl_native::std_hgl::socket_hgl::n_
 {
 struct TcpOutput_hgl
 {
-    ::hglrt::list<::hgraph::Bytes> data_hgl;
+    ::hglrt::list<::hglrt::bytes> data_hgl;
     ::hgraph::Bool shutdown_hgl;
 };
 
@@ -26,7 +27,7 @@ struct tcp_client_hgl
         ::std::optional<::hgraph::TimeDelta> keep_alive_hgl;
         ::hgraph::Int max_unsent_hgl;
     };
-    using connector = ::hglrt::connector<::hglrt::result<::std::optional<::hgraph::Bytes>>>;
+    using connector = ::hglrt::connector<::hglrt::result<::std::optional<::hglrt::bytes>>>;
 
     /// The one function the author defines.
     static ::std::unique_ptr<tcp_client_hgl> make(const options& given, connector& out);
