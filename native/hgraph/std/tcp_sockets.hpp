@@ -131,6 +131,7 @@ struct TcpPlace {
         listening,  // `number` is the port
         asked,      // a connection is asked for, and its answer is waited for next
         full,       // the system takes no more bytes of the stream for now
+        kept,       // bytes of the stream have arrived, and stay with the system: nothing takes them
         released,   // the stream's connection is closed
         waiting,    // all that could be done is done: it waits for the network, or to be told
     };
