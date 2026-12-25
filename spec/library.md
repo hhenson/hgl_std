@@ -70,8 +70,8 @@ flowchart TB
 - **STD-9.** The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
-- **STD-10.** The library's first adaptors are a file reader and a TCP
-  client, in `std.file` and `std.socket`. They rest on core's contract for
+- **STD-10.** The library's first adaptors are a file reader and TCP
+  connections, in `std.file` and `std.socket`. They rest on core's contract for
   outside events (CSVC-9).
 - **STD-11.** A module that requires no native runs unchanged on
   an implementation that conforms to core: it has no provider part and no

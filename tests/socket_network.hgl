@@ -1,6 +1,6 @@
 module std_tests.socket_network
 
-use std.socket::{TcpAccepted, TcpAddress, TcpCommands, TcpConnect, TcpEvent, TcpPiece, tcp_channel}
+use std.socket::{TcpAccepted, TcpAddress, TcpCommands, TcpConnect, TcpEvent, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_connect, tcp_pause, tcp_pressure, tcp_received, tcp_send}
 
 # A network in memory in the place of `tcp_sockets`, which runs in real time only
 # (STDSOCKET-15): `connect` reaches the `listen` of the same address. One piece of a stream
@@ -207,4 +207,46 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
 export adaptor memory_network serves tcp_channel, told {
     tcp_channel = network(tcp_channel.send)
     told = telling(tcp_channel.send)
+}
+
+# ---- What the tests share ---------------------------------------------------------------
+
+export const HERE: TcpAddress = TcpAddress(host: "here", port: 1)
+export const THERE: TcpAddress = TcpAddress(host: "there", port: 2)
+
+export const fn octets(text: str) -> bytes => convert<bytes>(text)
+
+/** A piece as its text, `|` behind it for the end, and `!` and the code for a failure. */
+export const fn word(piece: result<TcpPiece, error>) -> str {
+    if is_err(piece) {
+        let code = piece.error.code
+        return if code == null { "!" } else { "!" + code }
+    }
+    return convert<str>(piece.value.data, invalid: .fail) + (if piece.value.last { "|" } else { "" })
+}
+
+/** All that `said` was, in order, once at 500us: so a test needs no exact times. */
+export fn whole(said: str) -> str {
+    inject scheduler
+    state all: str = ""
+    start { schedule(scheduler, 500us) }
+    when modified(said) { all = if all == "" { said } else { all + " " + said } }
+    when scheduled() { return all }
+}
+
+# The handlers of spec/socket.md. They give a `bool`, because core's `map` by key takes no
+# function without a result yet (hgl_core#147).
+export fn echo(stream: TcpStream) -> bool {
+    let piece = ok_value(tcp_received(stream))
+    tcp_send(TcpOutput(stream: stream, data: piece.data, last: piece.last))
+    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    return true
+}
+
+/** Connects at each tick of `to`, says `said`, ends with `done`, and gives what it hears. */
+export fn client(to: atomic<TcpAddress>, said: str, done: bool, hold: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said), last: done))
+    tcp_pause(TcpPause(stream: stream, paused: hold))
+    return word(tcp_received(stream))
 }

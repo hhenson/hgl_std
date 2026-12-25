@@ -1,43 +1,11 @@
 module std_tests.socket
 
-use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_close, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_stream}
-use std_tests.socket_network::{TAKEN, memory_network, told}
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
+use std_tests.socket_network::{HERE, TAKEN, THERE, client, echo, memory_network, octets, told, whole, word}
 
 # `tcp_service` over a network in memory. HGL writes no literal of `bytes`, so the tests
 # write text, and its UTF-8 is what is sent and received. The streams of a test are 1, 2
 # and so on, as they come: with one client, 1 is its own and 2 the server's.
-
-const HERE: TcpAddress = TcpAddress(host: "here", port: 1)
-const THERE: TcpAddress = TcpAddress(host: "there", port: 2)
-
-const fn octets(text: str) -> bytes => convert<bytes>(text)
-
-/** A piece as its text, `|` behind it for the end, and `!` and the code for a failure. */
-const fn word(piece: result<TcpPiece, error>) -> str {
-    if is_err(piece) {
-        let code = piece.error.code
-        return if code == null { "!" } else { "!" + code }
-    }
-    return convert<str>(piece.value.data, invalid: .fail) + (if piece.value.last { "|" } else { "" })
-}
-
-/** All that `said` was, in order, once at 500us: so a test needs no exact times. */
-fn whole(said: str) -> str {
-    inject scheduler
-    state all: str = ""
-    start { schedule(scheduler, 500us) }
-    when modified(said) { all = if all == "" { said } else { all + " " + said } }
-    when scheduled() { return all }
-}
-
-# The handlers of spec/socket.md. They give a `bool`, because core's `map` by key takes no
-# function without a result yet (hgl_core#147).
-fn echo(stream: TcpStream) -> bool {
-    let piece = ok_value(tcp_received(stream))
-    tcp_send(TcpOutput(stream: stream, data: piece.data, last: piece.last))
-    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
-    return true
-}
 
 const fn onward(received: result<TcpPiece, error>) -> TcpPiece =>
     if is_ok(received) { received.value } else { TcpPiece(last: true) }
@@ -53,14 +21,6 @@ fn relay(inbound: TcpStream) -> bool {
     pass_on(inbound, outbound)
     pass_on(outbound, inbound)
     return true
-}
-
-/** Connects at each tick of `to`, says `said`, ends with `done`, and gives what it hears. */
-fn client(to: atomic<TcpAddress>, said: str, done: bool, hold: bool) -> str {
-    let stream = ok_value(tcp_connect(to).outcome)
-    tcp_send(TcpOutput(stream: stream, data: octets(said), last: done))
-    tcp_pause(TcpPause(stream: stream, paused: hold))
-    return word(tcp_received(stream))
 }
 
 fn with_echo(to: atomic<TcpAddress>, said: str, done: bool) -> str {
@@ -302,6 +262,26 @@ test a_pause_is_lifted_when_its_callers_have_gone {
         0us: {"x": true, "y": true},
         40us: delta<dict<str, bool>>(removed: {"x",}),
         60us: delta<dict<str, bool>>(removed: {"y",}),
+    ]) == [500us: " connect:here  receive1 pause1  resume1"]
+}
+
+/**
+A stream that two callers pause goes on when neither says so any longer.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-22
+*/
+test a_pause_is_lifted_when_no_caller_says_so {
+    bind tcp_service
+    bind memory_network
+    assert eval held_by(to: [0us: HERE], callers: [
+        0us: {"x": true, "y": false},
+        20us: delta<dict<str, bool>>(updated: ["y": true]),
+        40us: delta<dict<str, bool>>(updated: ["x": false]),
+        60us: delta<dict<str, bool>>(updated: ["y": false]),
     ]) == [500us: " connect:here  receive1 pause1  resume1"]
 }
 

@@ -31,9 +31,9 @@ out:
 hgl test --target hgraph --integration-only
 ```
 
-The tests of `std.socket` that need another side are in
-`tests/data/socket_peer_live.hgl.in`. The release step `tests-live` runs them
-with all the others, through `scripts/socket-live`, which plays that side.
+The tests of `std.socket` run over a network in memory,
+`tests/socket_network.hgl`. Those that need a real other side come with
+`tcp_sockets`, [hgl_std#102](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/102).
 
 `std.testing` is for a program's own tests: `tick_values`, `tick_times` and
 `tick_offsets` read a trace.
@@ -52,9 +52,10 @@ and `normal_cdf`, over natives of its own.
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.
 
-[`std.socket`](spec/socket.md) has a TCP client that receives and sends bytes:
-the services `tcp_received`, `tcp_send` and `tcp_shutdown`, over a channel and
-a native adaptor.
+[`std.socket`](spec/socket.md) has TCP connections, as many as a program likes,
+that it opens with `tcp_connect` or that come in at `tcp_listen`. Each is a
+`TcpStream`: `tcp_received`, `tcp_send`, `tcp_pressure`, `tcp_pause` and
+`tcp_close` take one. `tcp_service` serves them over a channel.
 
 The C++ of `std.math`, `std.text`, `std.file` and `std.socket`, under
 `native/`, is built with every program that has the library in its build,
