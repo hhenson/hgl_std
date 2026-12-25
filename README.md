@@ -32,8 +32,11 @@ hgl test --target hgraph --integration-only
 ```
 
 The tests of `std.socket` run over a network in memory,
-`tests/socket_network.hgl`. Those that need a real other side come with
-`tcp_sockets`, [hgl_std#102](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/102).
+`tests/socket_network.hgl`. The C++ under `tcp_sockets` has tests of its own over
+real connections, `tests/native/hgraph/std/tcp_sockets_test.cpp`, which need only
+a C++20 compiler. A program can bind `tcp_sockets` once
+[hgl-compiler#2483](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/2483) is in the
+compiler it is built with. Its integration tests come then.
 
 `std.testing` is for a program's own tests: `tick_values`, `tick_times` and
 `tick_offsets` read a trace.

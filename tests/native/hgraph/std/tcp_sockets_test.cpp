@@ -1195,6 +1195,28 @@ void the_time_runs_out_before_the_socket_looks() {
     CHECK((program.said(1) == Said{"opened", "ok greeting"}));
 }
 
+// One that is made and broken before the socket looks was made all the same: no other
+// address is tried, and the bytes that arrived are given.
+void a_connection_that_breaks_before_the_socket_looks() {
+#ifdef __linux__
+    // Other systems drop the bytes that a reset finds unread.
+    Peer peer;
+    peer.listen();
+    TcpSocketsOptions options;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind != TcpPlace::asked) return;
+        const auto far = peer.accept();
+        far->send("ab");
+        far->reset();
+    };
+    Program program(options);
+    program.start();
+    program.connect(peer.address());
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"opened", "ok ab", "err std.socket.read", "over"}));
+#endif
+}
+
 // ---- Listening ----
 
 void addresses_that_cannot_be_listened_at() {
@@ -1337,6 +1359,23 @@ void as_many_connections_as_may_be() {
     const auto again = peer.accept();
     CHECK(again->send("a"));
     program.wait_bytes(5, 1);
+}
+
+// With room for one, one of two that wait comes in.
+void room_for_one_of_two() {
+    TcpSocketsOptions options;
+    options.max_connections = 1;
+    Program program(options);
+    program.start();
+    program.listen();
+    std::vector<std::unique_ptr<Far>> fars;
+    for (int each = 0; each < 3; ++each) fars.push_back(far_to(program.port()));
+    for (const std::int64_t stream : {1, 2, 3}) {
+        program.wait_there(stream);
+        program.settle();
+        CHECK(program.said(stream + 1).empty());
+        program.say(&TcpCommands::close, stream);
+    }
 }
 
 // With no keep-alive that fits, one that comes in fails as one that is opened does
@@ -2383,12 +2422,14 @@ const Test tests[] = {
     TEST(an_address_that_never_answers),
     TEST(an_address_that_refuses),
     TEST(the_time_runs_out_before_the_socket_looks),
+    TEST(a_connection_that_breaks_before_the_socket_looks),
     TEST(addresses_that_cannot_be_listened_at),
     TEST(a_port_that_becomes_free),
     TEST(an_address_that_is_listened_at_no_longer),
     TEST(a_name_that_is_listened_at),
     TEST(a_listener_that_goes_during_the_search),
     TEST(as_many_connections_as_may_be),
+    TEST(room_for_one_of_two),
     TEST(no_keep_alive_for_one_that_comes_in),
     TEST(a_relay_whose_far_side_reads_late),
     TEST(a_relay_whose_sides_both_read_late),

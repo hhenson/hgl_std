@@ -19,9 +19,10 @@ needs = ["sdk:hgraph-deps", "tool:g++-15"]
 
 # Every integration test of the library. Its native adaptors are gated here, each in a
 # real-time run with scripted input (hgl_std#39, Q7). A change to any HGL can break an
-# integration test, so the paths name all of it. std.socket has none until its native
-# adaptor `tcp_sockets` is here (hgl_std#102): scripts/socket-live and scripts/socket-peer,
-# which play the other side of a connection, still speak to the client it replaces.
+# integration test, so the paths name all of it. std.socket has none until a program can
+# bind its native adaptor `tcp_sockets` (hgl-compiler#2483): scripts/socket-live and
+# scripts/socket-peer, which play the other side of a connection, still speak to the client
+# that it replaced. The step `native-cpp` tests the socket itself.
 [[step]]
 name = "tests-live"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/test-live"
