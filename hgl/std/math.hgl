@@ -162,9 +162,11 @@ export const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value
 {
     let difference = value - mean
     let infinity: f64 = 1.0 / 0.0
-    # Opposite signs can overflow the subtraction even a few deviations apart.
+    # Scale separately only if subtracting two finite inputs overflowed.
     if difference == infinity || difference == -infinity {
-        return standard_normal_cdf(value / standard_deviation - mean / standard_deviation)
+        if -infinity < value && value < infinity && -infinity < mean && mean < infinity {
+            return standard_normal_cdf(value / standard_deviation - mean / standard_deviation)
+        }
     }
     return standard_normal_cdf(difference / standard_deviation)
 }

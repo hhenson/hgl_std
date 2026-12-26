@@ -270,6 +270,12 @@ test normal_cdf_gives_the_fraction_at_or_below {
     assert normal_cdf{mean: -1e308, standard_deviation: 1e308}(1e308) =={rel: 1e-12} 0.9772498680518208
     assert normal_cdf{mean: 1e308, standard_deviation: 1e308}(-1e308) =={rel: 1e-12} 0.0227501319481792
     assert normal_cdf{mean: 1e308, standard_deviation: 0.5}(1e308) == 0.5
+
+    # Scaling the finite operand first would give two infinities of the same sign.
+    assert normal_cdf{mean: 1e308, standard_deviation: 0.5}(1.0 / 0.0) == 1.0
+    assert normal_cdf{mean: -1e308, standard_deviation: 0.5}(-1.0 / 0.0) == 0.0
+    assert normal_cdf{mean: 1.0 / 0.0, standard_deviation: 0.5}(1e308) == 0.0
+    assert normal_cdf{mean: -1.0 / 0.0, standard_deviation: 0.5}(-1e308) == 1.0
 }
 
 /**
