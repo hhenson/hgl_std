@@ -18,14 +18,14 @@ name = "compiler"
 repo = "hgl-compiler"
 # hgl_core's own compiler pin: main after 2026.12.14. It has `::hglrt::bytes`
 # (hgl-compiler#2823), which no release has yet.
-rev = "2b742100ba74ab369ce6b9d3a37fa594a1f4971e"
+rev = "2ff1a212cc87dd87eff203613c92b1225d53b7c9"
 cargo = true
 
 [[git]]
 name = "core"
 repo = "hgl_core"
 # The spec/hgl_core gitlink at the compiler pin above.
-rev = "ef0a44df066a2f21128aaa530127069adf97cafc"
+rev = "3a89eaca2e4d0144519ee09e9b4742615a435665"
 
 # Builds hgl and packs what tests-cpp reads: hgl, the hgraph SDK of its HGRAPH_TAG,
 # hgl.toml, hgl/, native/ and toolchain/test, which runs the tests. The builder packs
