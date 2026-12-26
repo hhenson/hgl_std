@@ -1,0 +1,290 @@
+module std_tests.socket_network
+
+use std.socket::{TcpAccepted, TcpAddress, TcpCommands, TcpConnect, TcpEvent, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_connect, tcp_pause, tcp_pressure, tcp_received, tcp_send}
+
+# A network in memory in the place of `tcp_sockets`, which runs in real time only
+# (STDSOCKET-15): `connect` reaches the `listen` of the same address. One piece of a stream
+# goes to the program in a cycle, one smallest step after it was sent at the earliest.
+
+/** Its marks count pieces with bytes: small, so that a test can reach them. */
+const HIGH: i64 = 3
+const LOW: i64 = 1
+/** Nothing can listen here. */
+export const TAKEN: TcpAddress = TcpAddress(host: "taken", port: 1)
+/** Nor here, but the network says so `LAG` steps later. */
+export const TAKEN_LATE: TcpAddress = TcpAddress(host: "taken late", port: 1)
+/** A connection to here comes in `LAG` steps after it was opened. */
+export const FAR: TcpAddress = TcpAddress(host: "far", port: 3)
+const LAG: i64 = 10
+const CLIENT: TcpAddress = TcpAddress(host: "client", port: 5)
+
+const fn weight(piece: result<TcpPiece, error>) -> i64 =>
+    if is_ok(piece) { if len(piece.value.data) > 0 { 1 } else { 0 } } else { 0 }
+
+const fn failure(code: str) -> result<TcpPiece, error> => err(error(message: code, code: code))
+
+/** What the program told the network, for the tests that look at that: feeds `told`. */
+export feed told() -> str
+
+const fn list_of(name: str, given: set<i64>) -> str {
+    var text = ""
+    for number in given { text = text + " " + name + convert<str>(number) }
+    return text
+}
+
+fn telling(commands: atomic<TcpCommands>) -> str {
+    when modified(commands) {
+        var text = ""
+        for on in commands.listen { text = text + " listen:" + on.host }
+        for on in commands.unlisten { text = text + " unlisten:" + on.host }
+        for asked in commands.connect { text = text + " connect:" + asked.to.host }
+        text = text + list_of("receive", commands.receive) + list_of("leave", commands.leave)
+        text = text + list_of("pause", commands.pause) + list_of("resume", commands.resume)
+        for sent in commands.send {
+            text = text + " send" + convert<str>(sent.stream) + "=" + convert<str>(sent.data, invalid: .fail)
+            if sent.last { text = text + "|" }
+        }
+        return text + list_of("finish", commands.finish) + list_of("close", commands.close)
+    }
+}
+
+fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+    inject out, scheduler
+    state newest: i64 = 0
+    state listening: dict<TcpAddress, bool> = {:}
+    state other: dict<i64, i64> = {:}          # the other end of each stream that is not over
+    state reading: dict<i64, bool> = {:}
+    state paused: dict<i64, bool> = {:}
+    state unsent: dict<i64, i64> = {:}
+    state behind: dict<i64, bool> = {:}
+    state ended: dict<i64, i64> = {:}          # of two: this side's end was sent, the other's was given
+    state finishing: dict<i64, bool> = {:}
+    state to: list<i64> = []
+    state what: list<result<TcpPiece, error>> = []
+    state leaving: list<i64> = []              # their keys go in the next cycle
+    state lag: dict<i64, i64> = {:}            # the steps until the first event of a number comes
+    state late: dict<i64, TcpAddress> = {:}    # the address of each of these
+    when modified(commands) {
+        for on in commands.unlisten { remove(listening, on) }
+        for on in commands.listen {
+            if on == TAKEN {
+                newest += 1
+                out = delta<dict<i64, TcpEvent>>(updated: [newest: delta<TcpEvent>(
+                    not_listening: on, received: failure("std.socket.listen"))])
+                append(leaving, newest)
+            } else if on == TAKEN_LATE {
+                newest += 1
+                lag[newest] = LAG
+                late[newest] = on
+            } else { listening[on] = true }
+        }
+        for asked in commands.connect {
+            newest += 1
+            let near = newest
+            other[near] = 0
+            out = delta<dict<i64, TcpEvent>>(updated: [near: delta<TcpEvent>(opened: asked, pressure: false)])
+            if get(listening, asked.to, false) {
+                newest += 1
+                other[near] = newest
+                other[newest] = near
+                if asked.to == FAR {
+                    lag[newest] = LAG
+                    late[newest] = asked.to
+                } else {
+                    out = delta<dict<i64, TcpEvent>>(updated: [newest: delta<TcpEvent>(
+                        accepted: TcpAccepted(peer: CLIENT, on: asked.to), pressure: false)])
+                }
+            } else {
+                append(to, near)
+                append(what, failure("std.socket.connect"))
+            }
+        }
+        for stream in commands.receive { reading[stream] = true }
+        for stream in commands.leave { remove(reading, stream) }
+        for stream in commands.pause { paused[stream] = true }
+        for stream in commands.resume { remove(paused, stream) }
+        for sent in commands.send {
+            let far = get(other, sent.stream, 0)
+            if far > 0 {
+                if get(ended, sent.stream, 0) % 2 == 1 && len(sent.data) > 0 {
+                    append(to, sent.stream)
+                    append(what, failure("std.socket.write"))
+                } else if get(ended, sent.stream, 0) % 2 == 1 {
+                    # a second end does nothing (STDSOCKET-10)
+                } else {
+                    let piece: result<TcpPiece, error> = ok(TcpPiece(data: sent.data, last: sent.last))
+                    append(to, far)
+                    append(what, piece)
+                    unsent[sent.stream] = get(unsent, sent.stream, 0) + weight(piece)
+                    if sent.last {
+                        ended[sent.stream] = get(ended, sent.stream, 0) + 1
+                        if ended[sent.stream] == 3 { append(leaving, sent.stream) }
+                    }
+                }
+            }
+        }
+        # Its side ends behind what was sent, and what still comes is dropped (STDSOCKET-27).
+        for stream in commands.finish {
+            if has(other, stream) && !has(finishing, stream) {
+                finishing[stream] = true
+                if get(ended, stream, 0) % 2 == 0 && other[stream] > 0 {
+                    append(to, other[stream])
+                    append(what, ok(TcpPiece(last: true)))
+                    ended[stream] = get(ended, stream, 0) + 1
+                }
+                append(leaving, stream)
+            }
+        }
+        for stream in commands.close {
+            if has(other, stream) {
+                if other[stream] > 0 {
+                    append(to, other[stream])
+                    append(what, failure("std.socket.read"))
+                }
+                append(leaving, stream)
+            }
+        }
+        schedule(scheduler, 1us)
+    }
+    when scheduled() {
+        # First what is over: an arrival of its own behind the last event (STDSOCKET-29).
+        var gone: dict<i64, bool> = {:}
+        for stream in leaving {
+            gone[stream] = true
+            if get(behind, stream, false) { out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(pressure: false)]) }
+        }
+        for stream, one in gone {
+            if get(behind, stream, false) { remove(behind, stream) } else {
+                out = delta<dict<i64, TcpEvent>>(removed: {stream,})
+                let far = get(other, stream, 0)
+                if far > 0 { other[far] = 0 - far }
+                remove(other, stream)
+                remove(unsent, stream)
+            }
+        }
+        var next: list<i64> = []
+        for stream in leaving { if has(other, stream) { append(next, stream) } }
+        var later_to: list<i64> = []
+        var later: list<result<TcpPiece, error>> = []
+        var given: dict<i64, bool> = {:}       # one piece in a cycle, or one that has to wait
+        var moved = next != []
+        var n = 0
+        for piece in what {
+            let stream = to[n]
+            n += 1
+            let bare = weight(piece) == 0      # an end or an error with no bytes comes at once (STDSOCKET-22)
+            if has(gone, stream) || !has(other, stream) {
+                # nobody is there any longer
+            } else {
+                if !get(given, stream, false) && (is_err(piece) || get(reading, stream, false)) &&
+                    (bare || !get(paused, stream, false)) {
+                    given[stream] = true
+                    moved = true
+                    let near = get(other, stream, 0)
+                    if near > 0 { unsent[near] = get(unsent, near, 0) - weight(piece) }
+                    var over = is_err(piece)
+                    if is_ok(piece) {
+                        if piece.value.last {
+                            ended[stream] = get(ended, stream, 0) + 2
+                            over = ended[stream] == 3
+                        }
+                    }
+                    if over && get(behind, stream, false) {
+                        remove(behind, stream)
+                        out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(received: piece, pressure: false)])
+                    } else {
+                        out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(received: piece)])
+                    }
+                    if over { append(next, stream) }
+                } else {
+                    given[stream] = true       # keeps the order of a stream
+                    append(later_to, stream)
+                    append(later, piece)
+                }
+            }
+        }
+        to = later_to
+        what = later
+        leaving = next
+        for stream, waits in unsent {
+            let before = get(behind, stream, false)
+            let now = if before { waits > LOW } else { waits >= HIGH }
+            if now != before && has(other, stream) {
+                moved = true
+                if !has(given, stream) {
+                    behind[stream] = now
+                    out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(pressure: now)])
+                }
+            }
+        }
+        for number, on in late {
+            lag[number] = lag[number] - 1
+            if lag[number] == 0 {
+                if on == TAKEN_LATE {
+                    out = delta<dict<i64, TcpEvent>>(updated: [number: delta<TcpEvent>(
+                        not_listening: on, received: failure("std.socket.listen"))])
+                    append(leaving, number)
+                } else {
+                    out = delta<dict<i64, TcpEvent>>(updated: [number: delta<TcpEvent>(
+                        accepted: TcpAccepted(peer: CLIENT, on: on), pressure: false)])
+                }
+            }
+        }
+        if len(late) > 0 { moved = true }
+        var due: list<i64> = []
+        for number, left in lag { if left == 0 { append(due, number) } }
+        for number in due {
+            remove(lag, number)
+            remove(late, number)
+        }
+        if moved { schedule(scheduler, 1us) }
+    }
+}
+
+/** Every stream of a test, in memory. */
+export adaptor memory_network serves tcp_channel, told {
+    tcp_channel = network(tcp_channel.send)
+    told = telling(tcp_channel.send)
+}
+
+# ---- What the tests share ---------------------------------------------------------------
+
+export const HERE: TcpAddress = TcpAddress(host: "here", port: 1)
+export const THERE: TcpAddress = TcpAddress(host: "there", port: 2)
+
+export const fn octets(text: str) -> bytes => convert<bytes>(text)
+
+/** A piece as its text, `|` behind it for the end, and `!` and the code for a failure. */
+export const fn word(piece: result<TcpPiece, error>) -> str {
+    if is_err(piece) {
+        let code = piece.error.code
+        return if code == null { "!" } else { "!" + code }
+    }
+    return convert<str>(piece.value.data, invalid: .fail) + (if piece.value.last { "|" } else { "" })
+}
+
+/** All that `said` was, in order, once at 500us: so a test needs no exact times. */
+export fn whole(said: str) -> str {
+    inject scheduler
+    state all: str = ""
+    start { schedule(scheduler, 500us) }
+    when modified(said) { all = if all == "" { said } else { all + " " + said } }
+    when scheduled() { return all }
+}
+
+# The handlers of spec/socket.md. They give a `bool`, because core's `map` by key takes no
+# function without a result yet (hgl_core#147).
+export fn echo(stream: TcpStream) -> bool {
+    let piece = ok_value(tcp_received(stream))
+    tcp_send(TcpOutput(stream: stream, data: piece.data, last: piece.last))
+    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    return true
+}
+
+/** Connects at each tick of `to`, says `said`, ends with `done`, and gives what it hears. */
+export fn client(to: atomic<TcpAddress>, said: str, done: bool, hold: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said), last: done))
+    tcp_pause(TcpPause(stream: stream, paused: hold))
+    return word(tcp_received(stream))
+}
