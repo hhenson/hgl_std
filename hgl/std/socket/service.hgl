@@ -8,7 +8,7 @@ module std.socket part service
 
 /**
 Serves the TCP requests, subscriptions and publications over `tcp_channel`.
-Bind it at the same path as the channel adaptor.
+Bind it with the channel adaptor at the default path.
 
 Returns:
     Streams for connection requests, active connection dictionaries for
@@ -19,7 +19,7 @@ Ticks:
     updates as channel events arrive.
 
 Validity:
-    Needs a channel adaptor at its binding path. A simulation can bind an
+    Needs a channel adaptor at the default path. A simulation can bind an
     HGL adaptor in place of the native socket adaptor.
 
 Examples:
@@ -33,12 +33,12 @@ Examples:
     adaptor scripted_socket serves tcp_channel {
         tcp_channel = ready_channel(tcp_channel.send)
     }
-    fn dial_on_path(to: atomic<TcpAddress>) -> bool => is_ok(tcp_connect{path: "outbound"}(to).outcome)
+    fn dial(to: atomic<TcpAddress>) -> bool => is_ok(tcp_connect(to).outcome)
     const fn outcomes(seen: list<tuple<datetime, bool>>) -> list<bool> => [for item in seen: item[1]]
 
-    bind scripted_socket at "outbound"
-    bind tcp_service at "outbound"
-    assert outcomes(eval dial_on_path(to: [0us: TcpAddress(host: "peer", port: 9000)])) == [true]
+    bind scripted_socket
+    bind tcp_service
+    assert outcomes(eval dial(to: [0us: TcpAddress(host: "peer", port: 9000)])) == [true]
     ~~~
 
 Rules:

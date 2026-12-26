@@ -615,10 +615,10 @@ that is over.
 
 Examples:
     ~~~hgl
-    let commands = TcpCommands(listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
+    let batch = TcpCommands(listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
         unlisten: [], connect: [], receive: {,}, leave: {,}, pause: {,}, resume: {,},
         send: [], finish: {,}, close: {,})
-    assert commands.listen[0].port == 9000 && len(commands.connect) == 0
+    assert batch.listen[0].port == 9000 && len(batch.connect) == 0
     ~~~
 
 Rules:
