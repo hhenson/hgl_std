@@ -1,6 +1,6 @@
 module std_tests.file_live
 
-use std.file::{file_lines, file_reader, file_service}
+use std.file::{file_input, file_lines, file_reader, file_service}
 
 # The real reader, in real time: `hgl test --target hgraph --integration-only`.
 # `length` ends each run and decides nothing: a run cannot end itself yet
@@ -23,6 +23,122 @@ const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in se
 
 fn first() -> str => word(file_lines())
 fn second() -> str => word(file_lines{path: "second"}())
+
+# Only the adaptor calling file_input can see its status and error.
+struct Reading {
+    status: channel_status
+    failure: error
+    line: result<str?, error>
+}
+
+feed reading() -> Reading
+
+fn retry_once(failure: error) -> bool {
+    state retried: bool = false
+    when modified(failure) {
+        if !retried {
+            retried = true
+            return true
+        }
+    }
+}
+
+adaptor watching serves reading {
+    let line = file_input{reset: retry_once(file_input.error)}()
+    reading = Reading(status: file_input.status, failure: file_input.error, line: line)
+}
+
+fn observe() -> Reading => reading()
+
+struct Report {
+    statuses: list<channel_status>
+    failures: list<error>
+    lines: list<result<str?, error>>
+    paired: bool
+}
+
+# Settings and arrivals have no ordering between them (CSVC-13). Only the
+# channel error must tick in the same cycle as its failed status (SVC-33).
+const fn report(seen: list<tuple<datetime, delta<Reading>>>) -> Report {
+    var statuses: list<channel_status> = []
+    var failures: list<error> = []
+    var lines: list<result<str?, error>> = []
+    var paired = true
+    for cell in seen {
+        let status = cell[1].status
+        let failure = cell[1].failure
+        let line = cell[1].line
+        let failed = status != null && status == channel_status.failed
+        if failed != (failure != null) { paired = false }
+        if status != null { append(statuses, status) }
+        if failure != null { append(failures, failure) }
+        if line != null { append(lines, line) }
+    }
+    return Report(statuses: statuses, failures: failures, lines: lines, paired: paired)
+}
+
+/**
+The reader waits for a missing followed file without giving a line.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-7, STDFILE-12
+*/
+integration_test following_a_missing_file_is_connecting {
+    bind watching
+    bind file_reader{file_name: "tests/data/absent.txt", follow: true}
+    let seen = report(run{length: 5s} observe())
+    let expected: list<channel_status> = [.not_connected, .connecting]
+    assert seen.statuses == expected
+    assert len(seen.lines) == 0
+    assert len(seen.failures) == 0
+}
+
+/**
+The reader opens the file, gives its end and disconnects.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-12
+*/
+integration_test an_open_file_connects_and_its_end_disconnects {
+    bind watching
+    bind file_reader{file_name: "tests/data/empty.txt"}
+    let seen = report(run{length: 5s} observe())
+    let expected: list<channel_status> = [.not_connected, .connected, .not_connected]
+    let lines: list<result<str?, error>> = [ok(null)]
+    assert seen.statuses == expected
+    assert seen.lines == lines
+    assert len(seen.failures) == 0
+}
+
+/**
+The channel and the result carry the same open error. Only a terminal
+failure lets the one reset start the reader again (CSVC-40).
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-8, STDFILE-12
+*/
+integration_test an_open_failure_ends_the_reader_until_reset {
+    bind watching
+    bind file_reader{file_name: "tests/data/absent.txt"}
+    let seen = report(run{length: 5s} observe())
+    let expected: list<channel_status> = [.not_connected, .failed, .failed]
+    assert seen.statuses == expected
+    assert seen.paired
+    assert len(seen.failures) == 2
+    assert seen.failures[0].code == "std.file.open"
+    assert seen.failures[1].code == "std.file.open"
+    let lines: list<result<str?, error>> = [err(seen.failures[0]), err(seen.failures[1])]
+    assert seen.lines == lines
+}
 
 /**
 Each line in order, a CR before its LF removed, the text after the last LF as
