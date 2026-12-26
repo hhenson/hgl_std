@@ -107,6 +107,7 @@ export struct TcpCommands {
     /** Not read, until `resume` names them. */
     pause: set<i64>
     resume: set<i64>
+    /** One with no bytes and no end says that something sends on its stream from now on. */
     send: list<TcpSend>
     /** Closes, once what was sent is written. */
     finish: set<i64>

@@ -132,6 +132,7 @@ struct TcpPlace {
         listening,  // `number` is the port
         asked,      // a connection is asked for, and its answer is waited for next
         full,       // the system takes no more bytes of the stream for now
+        wrote,      // the system took bytes of the stream
         kept,       // bytes of the stream have arrived, and stay with the system: nothing takes them
         released,   // the stream's connection is closed
         waiting,    // all that could be done is done: it waits for the network, or to be told
@@ -156,7 +157,7 @@ struct TcpSocketsOptions {
     std::size_t plain_buffer = 8'192;      // the size of a buffer where `buffer` is none
     std::size_t turn_bytes = 262'144;      // about what one stream reads or writes before the next
     std::size_t write_blocks = 64;         // the most blocks in one write
-    std::size_t max_searches = 8;          // threads that look for addresses at a time
+    std::size_t max_searches = 8;          // threads that look for addresses at a time, over all starts
     int backlog = 4'096;                   // connections that wait to be accepted: the system may allow fewer
     int keep_alive_tries = 9;              // questions without an answer (STDSOCKET-16)
     std::chrono::microseconds drain_time = std::chrono::seconds(5);       // STDSOCKET-27
@@ -164,6 +165,10 @@ struct TcpSocketsOptions {
     std::chrono::microseconds write_again = std::chrono::milliseconds(200);  // between two tries of it
     std::chrono::microseconds notice_after = std::chrono::seconds(10);    // nothing moves: a line in the log
     std::chrono::microseconds accept_again = std::chrono::seconds(1);     // after the system had no room for one
+    // On macOS alone, where a queue of the kernel tells of connections that break.
+    std::size_t break_events = 64;         // the most of them at a time
+    int break_low_water = 1 << 30;         // room to write that the queue tells of: more than any buffer has
+    std::chrono::microseconds breaks_again = std::chrono::seconds(1);     // after the queue failed
 
     // How the addresses of a name are found, which may take long. None: the system's search.
     std::function<TcpFound(const std::string& host)> search;
@@ -189,13 +194,14 @@ public:
 
     // Also after a `stop`. What was open before is then told as broken, and what listened
     // as failed. It waits for the thread of the start before, as the destructor does. Throws
-    // `std::system_error` where the system has no pipe, queue or thread for it.
+    // `std::system_error` where the system has no pipe, queue or thread for it, and
+    // `std::invalid_argument` where `refusal` has something to say.
     void start();
     // What the program says in one cycle (STDSOCKET-5 counts from its call). It does nothing
     // before a `start` and after a `stop`.
     void send(TcpCommands commands);
-    // Nothing more is given, but by a call already under way. Every connection is closed,
-    // and bytes not yet written are lost (STDSOCKET-11).
+    // Nothing more is given, but by a call already under way. Then every connection and
+    // listener is closed, and bytes not yet written are lost (STDSOCKET-11).
     void stop();
 
 private:

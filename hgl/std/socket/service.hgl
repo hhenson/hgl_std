@@ -77,6 +77,7 @@ fn commands(
         var finish: list<i64> = []
         var close: list<i64> = []
         var touched: list<i64> = []                 # whose users or end changed (STDSOCKET-25)
+        var begun: list<i64> = []                   # a caller begins to send on these
 
         if modified(listens) {
             for on in delta_value(listens).added { append(listen, on) }
@@ -110,7 +111,10 @@ fn commands(
                 if modified(outputs[id].stream) || !valid(outputs[id].stream) {
                     if has(sends_on, id) { append(touched, sends_on[id]) }
                     remove(sends_on, id)
-                    if valid(outputs[id].stream) { sends_on[id] = number_of(outputs[id].stream) }
+                    if valid(outputs[id].stream) {
+                        sends_on[id] = number_of(outputs[id].stream)
+                        append(begun, sends_on[id])
+                    }
                 }
                 if modified(outputs[id].data) { unsent[id] = true }
                 if modified(outputs[id].last) && valid(outputs[id].last) { ending[id] = outputs[id].last }
@@ -153,6 +157,14 @@ fn commands(
             for key, news in delta_value(learnt).updated {
                 for number in news.finish { append(finish, number) }
             }
+        }
+        # A caller that has no bytes yet uses its stream all the same. Where nothing receives
+        # it, the socket is told so, or a failure would wait for a reader behind the bytes
+        # that came before it (STDSOCKET-11).
+        for number in numbers(begun) {
+            var told = has(receiving, number)
+            for sent in send { if sent.stream == number { told = true } }
+            if !told { append(send, TcpSend(stream: number, data: convert<bytes>(""), last: false)) }
         }
         # A stream closes by itself when nothing uses it any longer, or when its end was sent
         # and nothing receives it.
