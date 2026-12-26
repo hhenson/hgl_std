@@ -106,7 +106,9 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         for sent in commands.send {
             let far = get(other, sent.stream, 0)
             if far > 0 {
-                if get(ended, sent.stream, 0) % 2 == 1 && len(sent.data) > 0 {
+                if len(sent.data) == 0 && !sent.last {
+                    # it says only that something sends on the stream
+                } else if get(ended, sent.stream, 0) % 2 == 1 && len(sent.data) > 0 {
                     append(to, sent.stream)
                     append(what, failure("std.socket.write"))
                 } else if get(ended, sent.stream, 0) % 2 == 1 {

@@ -142,7 +142,7 @@ in which nothing moves, a line in the log names the stream.
 - **STDSOCKET-25.** A stream also closes by itself, once what was sent is written: when the program has used it and nothing receives it or sends on it any longer, or when the program has sent its end and nothing receives it. `tcp_pressure` and `tcp_pause` do not keep it open. A stream that the program never uses stays open, but for two cases that close at once: the answer of a `tcp_connect` that is gone, and a connection that nothing has used when its `tcp_listen` goes.
 - **STDSOCKET-26.** `tcp_close(stream)` closes both ways at once. Bytes not yet written are lost.
 - **STDSOCKET-27.** A stream that closes by itself or by both ends loses nothing of what was sent: the socket ends its side, then reads and drops what still comes until the other side ends, for 5 seconds at most. Where the other side takes nothing for 30 seconds, the rest is dropped, with a line in the log. A side slower than about 4 KiB a second can count as taking nothing.
-- **STDSOCKET-28.** At most `max_connections` streams are open, 1,000 by default. Above it a connection that comes in waits in the operating system, and one that `tcp_connect` opens fails with `std.socket.connect`. A stream counts until the socket has closed it. Each can hold `max_queued_bytes` that it read and `max_unsent` that wait to be written, or more where one value is longer.
+- **STDSOCKET-28.** At most `max_connections` streams are open, 1,000 by default. Above it a connection that comes in waits in the operating system, and one that `tcp_connect` opens fails with `std.socket.connect`. A stream counts until the socket has closed it, and one that failed until the bytes before its failure are taken. Each can hold `max_queued_bytes` that it read and `max_unsent` that wait to be written, or more where one value is longer.
 
 **Failure**
 - **STDSOCKET-12.** A failure gives one `err(e)`, after the bytes received before it. Nothing follows, and later sends are dropped. After the other side's end an `err(e)` can still come: `std.socket.write` where a later write fails, the connection breaks, or the other host no longer answers (STDSOCKET-16).
@@ -186,7 +186,7 @@ export struct TcpCommands {
     leave: set<i64>                  # nothing does any longer
     pause: set<i64>                  # not read, until `resume` names them
     resume: set<i64>
-    send: list<TcpSend>
+    send: list<TcpSend>              # with no bytes and no end: something sends on it from now on
     finish: set<i64>                 # closes, once what was sent is written
     close: set<i64>                  # closes at once
 }

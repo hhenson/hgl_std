@@ -143,8 +143,27 @@ test a_caller_that_loses_its_stream_uses_it_no_longer {
     bind tcp_service
     bind memory_network
     assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [10us: "a"]) ==
-        [500us: " connect:here  send1=a  finish1"]
+        [500us: " connect:here  send1=  send1=a  finish1"]
     assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [10us: "a", 40us: "b"]) ==
+        [500us: " connect:here  send1=  send1=a  finish1"]
+}
+
+/**
+A caller that has no bytes yet uses its stream all the same, and the socket is told so: with
+no bytes and no end, once.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11, STDSOCKET-25
+*/
+test a_caller_with_no_bytes_uses_its_stream {
+    bind tcp_service
+    bind memory_network
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: []) ==
+        [500us: " connect:here  send1=  finish1"]
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [0us: "a"]) ==
         [500us: " connect:here  send1=a  finish1"]
 }
 
@@ -167,7 +186,7 @@ test a_stream_that_nothing_receives_closes_with_its_end {
     bind tcp_service
     bind memory_network
     assert eval send_only(to: [0us: HERE], said: [10us: "a", 30us: "b"], done: [0us: false, 30us: true]) ==
-        [500us: " connect:here  send1=a  send1=b| finish1"]
+        [500us: " connect:here  send1=  send1=a  send1=b| finish1"]
 }
 
 fn dial(to: str) -> bool {
@@ -445,5 +464,5 @@ test a_pause_is_said_in_the_cycle_of_the_pressure {
     bind tcp_service
     bind memory_network
     assert eval paused_when_behind(to: [0us: HERE], said: [10us: "a", 20us: "b", 30us: "c"]) ==
-        [500us: " listen:here connect:here free receive2 pause2  send1=a  send1=b  send1=c behind pause1"]
+        [500us: " listen:here connect:here free receive2 pause2 send1=  send1=a  send1=b  send1=c behind pause1"]
 }

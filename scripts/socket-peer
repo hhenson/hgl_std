@@ -1,167 +1,308 @@
 #!/usr/bin/env python3
-"""Two runs of std.socket's `tcp_client` against a real peer: the step `socket-peer` of
+"""One run of std.socket's `tcp_sockets` against real peers: the step `socket-peer` of
 tests.toml. Run from the top of the tree that std-pack.tar is unpacked in.
 
-The peer is this script, on a free port of the loopback address. For each run it writes a
-program that binds the client to that port, runs it with `hgl run`, and checks both sides.
-The first uses the channel alone. The second is `examples.echo` of spec/socket.md, over the
-services. The port is in the source, because what starts an application cannot replace an
-option of a `bind` (SVC-11).
+The peers are this script, on the loopback address. It writes a program, runs it once with
+`hgl run`, and checks both sides. The program does all of this over one socket:
+
+- `words` connects, sends its bytes and ends first. When the peer has answered and ended
+  too, it connects again. What it hears is printed.
+- `examples.echo_client` of spec/socket.md connects and sends back what comes. Its peer ends
+  first, and reads nothing until the program holds it back.
+- `examples.echo_server` of the same page listens. Four connections come in at once, one of
+  them as slow as that peer, and one more after they have ended.
+
+The peers choose the ports, which are arguments of the application.
 """
 
 import os
 import random
+import select
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
+
+LIMIT = 60  # seconds that a connection may stand still
+STANDS = 1  # seconds in which a slow reader's bytes do not go, before it begins to read
+# Ends the run, and decides nothing: a run cannot end itself yet.
+LENGTH = "20s"
 
 # The program's own source and the library's are one project: a library that a project
 # names needs a lock.
 MANIFEST = 'source = ["hgl", "app"]\n'
 
+# The two examples of spec/socket.md. Here `echo` gives a `bool`, because the target writes
+# no `map` by key of a function without a result yet (hgl-compiler#3149).
+ECHO_SERVER = """\
+module examples.echo_server
+
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpStream, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send}
+
+/** The handler of one stream: sends back what comes, and ends when the other side ends. */
+export fn echo(stream: TcpStream) -> bool {
+    let piece = ok_value(tcp_received(stream))
+    tcp_send(TcpOutput(stream: stream, data: piece.data, last: piece.last))
+    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    return true
+}
+
+export fn serve(const on: TcpAddress) { map(echo, tcp_listen(on).streams) }
+"""
+
+ECHO_CLIENT = """\
+module examples.echo_client
+
+use examples.echo_server::{echo}
+use std.socket::{TcpAddress, tcp_connect}
+
+export fn call(to: atomic<TcpAddress>) { echo(ok_value(tcp_connect(to).outcome)) }
+"""
+
 MODULE = """\
 module socket_peer
 
-use std.socket::{TcpOutput, tcp_connection}
+use examples.echo_client::{call}
+use examples.echo_server::{serve}
+use std.socket::{TcpAddress, TcpOutput, TcpPiece, tcp_connect, tcp_received, tcp_send}
 
-export feed received() -> result<bytes?, error>
+/** Sends its bytes and the end with them, and gives what comes back. */
+fn visit(to: atomic<TcpAddress>) -> result<TcpPiece, error> {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: convert<bytes>("hello gr\u00fcezi"), last: true))
+    return tcp_received(stream)
+}
 
-const fn greeting() -> TcpOutput => TcpOutput(
-    data: [convert<bytes>("hello"), convert<bytes>(""), convert<bytes>("gr\u00fcezi")],
-    shutdown: true,
-)
-
-export adaptor connection serves received { received = tcp_connection(greeting()) }
-
-fn word(piece: result<bytes?, error>) -> str {
+/** `to`, once the other side has ended. */
+fn after(piece: result<TcpPiece, error>, const to: TcpAddress) -> atomic<TcpAddress> {
     when {
-        if is_err(piece) {
-            let code = piece.error.code
-            return if code == null { "|no code" } else { "|" + code }
+        if is_ok(piece) {
+            if piece.value.last { return to }
         }
-        let data = piece.value
-        return if data == null { "|END" } else { convert<str>(data, invalid: .fail) }
     }
 }
 
-export fn words() -> str => word(received())
+const fn word(piece: result<TcpPiece, error>) -> str {
+    if is_err(piece) {
+        let code = piece.error.code
+        return if code == null { "|no code" } else { "|" + code }
+    }
+    return convert<str>(piece.value.data, invalid: .fail) + (if piece.value.last { "|END" } else { "" })
+}
+
+fn either(first: str, second: str) -> str {
+    when modified(first, second) && valid([]) {
+        if modified(first) { return first }
+        if modified(second) { return second }
+    }
+}
+
+fn words(const to: TcpAddress) -> str {
+    let first = visit(to)
+    return either(word(first), word(visit(after(first, to))))
+}
+
+export fn all(const visits: i64, const calls: i64, const listens: i64) -> str {
+    serve(TcpAddress(host: "127.0.0.1", port: listens))
+    call(TcpAddress(host: "127.0.0.1", port: calls))
+    return words(TcpAddress(host: "127.0.0.1", port: visits))
+}
 """
 
-# `length` ends the run and decides nothing: a run cannot end itself yet.
-APPLICATION = """\
+APPLICATION = f"""\
 application socket_peer.live
 
-use socket_peer as peer
-use std.socket::{{tcp_client}}
+use socket_peer::{{all}}
+use std.socket::{{tcp_service, tcp_sockets}}
 
-inject run_config{{length: 10s}}
+inject run_config{{length: {LENGTH}}}
 
-bind peer::connection
-bind tcp_client{{host: "127.0.0.1", port: {port}}}
+bind tcp_service
+bind tcp_sockets
 
-run peer::words()
+run all(visits: 1, calls: 2, listens: 3)
 """
 
-SENT = "hellogr\u00fcezi".encode()
-ANSWER = b"one,two"
-PUBLISHED = "one,two|END"  # joined: TCP may cut the answer anywhere
+SENT = "hello gr\u00fcezi".encode()
+ANSWERS = (b"one,two", b"three")
+PUBLISHED = "one,two|ENDthree|END"  # joined: TCP may cut an answer anywhere
 
-# The module of spec/socket.md. Its application there has no `length`.
-ECHO_MODULE = """\
-module examples.echo
-
-use std.socket::{tcp_received, tcp_send}
-
-export fn echo() { tcp_send(not_null(ok_value(tcp_received()))) }
-"""
-
-ECHO_APPLICATION = """\
-application examples.echo.live
-
-use examples.echo::{{echo}}
-use std.socket::{{tcp_client, tcp_client_service}}
-
-inject run_config{{length: 10s}}
-
-bind tcp_client_service
-bind tcp_client{{host: "127.0.0.1", port: {port}}}
-
-run echo()
-"""
-
-# 1 MiB, more than one read or one write takes, with every byte value in it. The same bytes
-# in every run.
+# Every byte value is in it, and it is the same in every run.
 ECHOED = bytes(range(256)) + random.Random(90).randbytes((1 << 20) - 256)
+# More than the program and both systems hold at a time (STDSOCKET-2, STDSOCKET-21).
+SLOWLY_ECHOED = random.Random(102).randbytes(64 << 20)
+
+
+class Fault(Exception):
+    """What a peer saw that it should not have."""
 
 
 def fail(what):
     print(f"socket-peer: error: {what}", flush=True)
-    sys.exit(1)
 
 
-def serve(listener, program, talk):
-    """What `talk` received of the client. None where the program ends first."""
+# ---- What a peer does with a connection ----
+
+
+def read_to_end(connection):
+    received = bytearray()
+    while part := connection.recv(1 << 18):
+        received += part
+    return bytes(received)
+
+
+def compare(received, sent):
+    if received != sent:
+        at = next(
+            (at for at, (one, other) in enumerate(zip(received, sent)) if one != other),
+            min(len(received), len(sent)),
+        )
+        raise Fault(f"{len(received)} bytes came back, not the {len(sent)} that were sent; they differ from byte {at}")
+
+
+def echoed(connection, data, slowly=False):
+    """Sends `data` and ends its side, and all of it comes back with an end behind it.
+    `slowly`: it reads nothing until the program takes no more."""
+    begin = threading.Event()
+    faults = []
+
+    def send():
+        left = memoryview(data)
+        try:
+            while left:
+                if not begin.is_set() and not select.select([], [connection], [], STANDS)[1]:
+                    begin.set()  # held back
+                    continue
+                left = left[connection.send(left[: 1 << 18]) :]
+            connection.shutdown(socket.SHUT_WR)
+        except OSError as error:
+            faults.append(f"the sending failed with {len(left)} bytes left: {error}")
+        if not begin.is_set():
+            faults.append(f"the program took {len(data) - len(left)} bytes from a peer that read nothing")
+            begin.set()
+
+    if not slowly:
+        begin.set()
+    sender = threading.Thread(target=send, daemon=True)
+    sender.start()
+    begin.wait()
+    try:
+        received = read_to_end(connection)
+    finally:
+        sender.join()  # it ends by itself: `send` keeps the connection's time
+    if faults:
+        raise Fault("; ".join(faults))
+    compare(received, data)
+
+
+# ---- The peers ----
+
+
+def accept(listener, program):
+    """The next connection, for as long as the program runs."""
     listener.settimeout(1)
     while True:
         try:
             connection, _ = listener.accept()
-            break
         except TimeoutError:
             if program.poll() is not None:
-                return None
-    with connection:
-        connection.settimeout(60)
-        received = bytearray()
+                raise Fault("the program ended before it connected") from None
+            continue
+        connection.settimeout(LIMIT)
+        return connection
+
+
+def connect(port, program):
+    """A connection to the program, once it listens. It proves that the run goes on: the end
+    of a run would close every connection too, and that is no end which the program sent."""
+    while True:
         try:
-            talk(connection, received)
-        except OSError as error:
-            print(f"socket-peer: the connection failed: {error}", flush=True)
-        return bytes(received)
+            return socket.create_connection(("127.0.0.1", port), timeout=LIMIT)
+        except ConnectionRefusedError:
+            if program.poll() is not None:
+                raise Fault("the program ended before it took a connection") from None
+            time.sleep(0.05)  # between two tries
 
 
-def read_to_end(connection, received):
-    while part := connection.recv(65536):
-        received += part
+def is_visited(listener, program):
+    """The program ends first, each time."""
+    for answer in ANSWERS:
+        with accept(listener, program) as connection:
+            received = read_to_end(connection)
+            if received != SENT:
+                raise Fault(f"the program sent {received!r}, not {SENT!r}")
+            connection.sendall(answer)
 
 
-def answer_at_the_end(connection, received):
-    read_to_end(connection, received)
-    connection.sendall(ANSWER)
+def is_called(at, program):
+    """This side ends first."""
+    listener, port = at
+    with accept(listener, program) as connection:
+        echoed(connection, SLOWLY_ECHOED, slowly=True)
+    with connect(port, program) as connection:
+        echoed(connection, b"still there")
 
 
-def send_all(connection):
-    try:
-        connection.sendall(ECHOED)
-        connection.shutdown(socket.SHUT_WR)
-    except OSError as error:
-        print(f"socket-peer: the sending failed: {error}", flush=True)
+def calls(port, program):
+    faults = []
+
+    def one(data, slowly=False):
+        try:
+            with connect(port, program) as connection:
+                echoed(connection, data, slowly)
+        except (Fault, OSError) as error:
+            faults.append(str(error))
+
+    several = [threading.Thread(target=one, args=(SLOWLY_ECHOED, True), daemon=True)]
+    several += [threading.Thread(target=one, args=(ECHOED[at:],), daemon=True) for at in range(3)]
+    for each in several:
+        each.start()
+    for each in several:
+        each.join()
+    one(ECHOED)
+    if faults:
+        raise Fault("; ".join(faults))
 
 
-def send_and_read(connection, received):
-    """Sends all while it reads, ends its side, and reads until the end of the run closes
-    the client."""
-    sender = threading.Thread(target=send_all, args=(connection,))
-    sender.start()
-    try:
-        read_to_end(connection, received)
-    finally:
-        sender.join()  # it ends by itself: `sendall` keeps the connection's time
+class Peer:
+    def __init__(self, script, at, program):
+        self.name = script.__name__
+        self.fault = None
+        self.thread = threading.Thread(target=self.run, args=(script, at, program), daemon=True)
+        self.thread.start()
+
+    def run(self, script, at, program):
+        try:
+            script(at, program)
+        except (Fault, OSError) as error:
+            self.fault = str(error)
+        except Exception as error:  # the script's own fault, and no program's
+            self.fault = f"the peer itself failed: {error!r}"
 
 
-def run(module, application, talk):
-    """What the peer received, and what the program printed."""
+def port_to_listen_at():
+    """A port that the program can listen at and that nobody else is given: a connection of
+    it is open meanwhile, which is no listener. It is returned to be kept."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        return port, (socket.create_connection(("127.0.0.1", port)), listener.accept()[0])
+
+
+def main():
     top = Path.cwd()
     environment = dict(os.environ)
     environment["HGL_HGRAPH_SDK"] = str(top / "toolchain" / "sdk")
     environment["PATH"] = f"{environment['HGL_SDK_HGRAPH_DEPS']}/bin:{environment['PATH']}"
 
+    listens, kept = port_to_listen_at()
     with (
         tempfile.TemporaryDirectory(prefix="socket-peer-", dir=top) as directory,
-        socket.create_server(("127.0.0.1", 0)) as listener,
+        socket.create_server(("127.0.0.1", 0)) as visits,
+        socket.create_server(("127.0.0.1", 0)) as called,
         tempfile.TemporaryFile() as output,
     ):
         project = Path(directory)
@@ -169,38 +310,45 @@ def run(module, application, talk):
             shutil.copytree(top / tree, project / tree)
         (project / "app").mkdir()
         (project / "hgl.toml").write_text(MANIFEST, encoding="utf-8")
-        (project / "app" / "peer.hgl").write_text(module, encoding="utf-8")
-        port = listener.getsockname()[1]
-        (project / "app" / "live.hgl").write_text(application.format(port=port), encoding="utf-8")
+        for name, source in (
+            ("echo_server", ECHO_SERVER), ("echo_client", ECHO_CLIENT), ("peer", MODULE), ("live", APPLICATION),
+        ):
+            (project / "app" / f"{name}.hgl").write_text(source, encoding="utf-8")
 
-        # A file, and no pipe: nobody reads the output while the peer waits.
+        ports = {"visits": visits.getsockname()[1], "calls": called.getsockname()[1], "listens": listens}
+        # A file, and no pipe: nobody reads the output while the peers wait.
         program = subprocess.Popen(
-            [str(top / "toolchain" / "bin" / "hgl"), "run", "--target", "hgraph"],
+            [str(top / "toolchain" / "bin" / "hgl"), "run", "--target", "hgraph"]
+            + [f"--arg={name}={port}" for name, port in ports.items()],
             cwd=project,
             env=environment,
             stdin=subprocess.DEVNULL,
             stdout=output,
         )
         try:
-            received = serve(listener, program, talk)
+            peers = [
+                Peer(is_visited, visits, program),
+                Peer(is_called, (called, listens), program),
+                Peer(calls, listens, program),
+            ]
             status = program.wait()
+            for peer in peers:
+                peer.thread.join(LIMIT + 5)
+                if peer.thread.is_alive():
+                    peer.fault = "it still waits, though the program has ended"
         finally:
             if program.poll() is None:
                 program.kill()
                 program.wait()
         output.seek(0)
         text = output.read().decode("utf-8", "replace")
+    for each in kept:
+        each.close()
 
     print(text, end="", flush=True)
+    faults = [f"{peer.name}: {peer.fault}" for peer in peers if peer.fault is not None]
     if status != 0:
-        fail(f"hgl run ended with {status}")
-    return received, text
-
-
-def main():
-    received, text = run(MODULE, APPLICATION, answer_at_the_end)
-    if received != SENT:
-        fail(f"the peer received {received!r}, not {SENT!r}")
+        faults.insert(0, f"hgl run ended with {status}")
     # A line for each publication, `INSTANT  VALUE`, and one that counts them.
     published = "".join(
         line.split("  ", 1)[1].strip().strip('"')
@@ -208,17 +356,11 @@ def main():
         if "Z  " in line
     )
     if published != PUBLISHED:
-        fail(f"the program published {published!r}, not {PUBLISHED!r}")
-
-    received, _ = run(ECHO_MODULE, ECHO_APPLICATION, send_and_read)
-    if received is None:
-        fail("examples.echo ended before it connected")
-    if received != ECHOED:
-        same = len(os.path.commonprefix([received, ECHOED]))
-        fail(
-            f"examples.echo sent back {len(received)} bytes, not the {len(ECHOED)} it was sent; "
-            f"they differ from byte {same}"
-        )
+        faults.append(f"the program published {published!r}, not {PUBLISHED!r}")
+    for fault in faults:
+        fail(fault)
+    if faults:
+        sys.exit(1)
     print("socket-peer: all checks passed", flush=True)
 
 

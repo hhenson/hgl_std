@@ -1,55 +1,25 @@
 module std_tests.socket_peer_live
 
-use std.socket::{TcpOutput, tcp_client, tcp_client_service, tcp_connection, tcp_received, tcp_send}
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_connect, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_sockets}
 use std.stream::{cumulative_sum}
-use std.text::{split}
 
-# The real client against real sockets, in real time (hgl_std#75). HGL cannot listen on
-# a port, so scripts/socket-live is the other side: it writes this file into a copy of the
-# project's tests/, each `$$NAME` replaced by a free port, and runs all the integration
-# tests there. A test and its peer in that script have one name, but for the test
-# with two peers.
+# The real sockets, in real time (hgl_std#75, hgl_std#102). No program can break a
+# connection or fall silent as a host does, so scripts/socket-live is the other side: it
+# writes this file into a copy of the project's tests/, each `$$NAME` replaced by a free
+# port, and runs all the integration tests there. A test and its peer in that script have
+# one name, but for the test with two peers.
 #
 # `length` ends each run, and decides something only where a test says so.
 
-feed received() -> result<bytes?, error>
-
-const fn greeting() -> TcpOutput => TcpOutput(data: [convert<bytes>("hello")], shutdown: false)
-const fn farewell() -> TcpOutput => TcpOutput(data: [convert<bytes>("hello")], shutdown: true)
-const fn tick() -> TcpOutput => TcpOutput(data: [convert<bytes>("tick")], shutdown: false)
-
-/**
-8,194 values, 8,388,617 bytes, which is more than the system holds: "first", 8,192 of
-1,024 bytes, "last".
-*/
-const fn backlog() -> TcpOutput {
-    var line = "x"
-    for step in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] { line = line + line }
-    var middle = line + ","
-    for step in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] { middle = middle + middle }
-    let texts = split("first," + middle + "last", ",")
-    return TcpOutput(data: [for text in texts: convert<bytes>(text)], shutdown: true)
-}
-
-fn ticks() -> atomic<TcpOutput> {
-    while { yield 100ms: tick() }
-}
-
-adaptor greeter serves received { received = tcp_connection(greeting()) }
-adaptor leaver serves received { received = tcp_connection(farewell()) }
-adaptor hoarder serves received { received = tcp_connection(backlog()) }
-adaptor ticker serves received { received = tcp_connection(ticks()) }
+const fn peer(port: i64) -> TcpAddress => TcpAddress(host: "127.0.0.1", port: port)
 
 /** The bytes as text, `|END` for the end, and `|` and its code for a failure. */
-fn word(piece: result<bytes?, error>) -> str {
-    when {
-        if is_err(piece) {
-            let code = piece.error.code
-            return if code == null { "|no code" } else { "|" + code }
-        }
-        let data = piece.value
-        return if data == null { "|END" } else { convert<str>(data, invalid: .fail) }
+const fn word(piece: result<TcpPiece, error>) -> str {
+    if is_err(piece) {
+        let code = piece.error.code
+        return if code == null { "|no code" } else { "|" + code }
     }
+    return convert<str>(piece.value.data, invalid: .fail) + (if piece.value.last { "|END" } else { "" })
 }
 
 /** All words as one text, because TCP may cut or join the pieces anywhere. */
@@ -59,39 +29,99 @@ const fn joined(seen: list<tuple<datetime, str>>) -> str {
     return text
 }
 
-fn first() -> str => word(received())
+const fn hello(stream: TcpStream) -> bytes => convert<bytes>("hello")
 
-const fn beside(one: str, other: str) -> str => one + " and " + other
+/** Greets each stream that it opens, and gives what it hears. `last`: it ends behind that. */
+fn greeted(to: atomic<TcpAddress>, const last: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: hello(stream), last: last))
+    return word(tcp_received(stream))
+}
 
-/** All so far of the connection at "open", and of the one at "ended". */
-fn both() -> str => beside(
-    cumulative_sum(word(received{path: "open"}())),
-    cumulative_sum(word(received{path: "ended"}()))
-)
+fn greets(const port: i64) -> str => greeted(peer(port), false)
+fn greets_and_ends(const port: i64) -> str => greeted(peer(port), true)
 
-const fn last(seen: list<tuple<datetime, str>>) -> str {
-    var found = ""
-    for cell in seen { found = cell[1] }
-    return found
+fn twice(const to: TcpAddress) -> atomic<TcpAddress> {
+    yield 0us: to
+    yield 1s: to
+}
+
+fn greets_again(const port: i64) -> str => greeted(twice(peer(port)), false)
+
+/** 8,388,617 bytes: "first", 8 MiB of "x", "last". */
+const fn backlog(stream: TcpStream) -> bytes {
+    var middle = "x"
+    for step in [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+    ] { middle = middle + middle }
+    return convert<bytes>("first" + middle + "last")
+}
+
+/** `|BEHIND` and `|FREE` where the pressure changes, and the words. */
+fn told(pressure: bool, words: str) -> str {
+    state behind: bool = false
+    when modified(pressure, words) && valid([]) {
+        var text = ""
+        if modified(pressure) {
+            if pressure != behind { text = if pressure { "|BEHIND" } else { "|FREE" } }
+            behind = pressure
+        }
+        if modified(words) { text = text + words }
+        if text != "" { return text }
+    }
+}
+
+/** Sends the backlog and its end, and says when the other side is behind. */
+fn hoards(const port: i64) -> str {
+    let stream = ok_value(tcp_connect(peer(port)).outcome)
+    tcp_send(TcpOutput(stream: stream, data: backlog(stream), last: true))
+    return told(tcp_pressure(stream), word(tcp_received(stream)))
+}
+
+fn ticks() -> str {
+    while { yield 100ms: "tick" }
+}
+
+const fn octets(text: str) -> bytes => convert<bytes>(text)
+
+/** Sends until the stream fails. */
+fn goes_on(const port: i64) -> str {
+    let stream = ok_value(tcp_connect(peer(port)).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(ticks())))
+    return word(tcp_received(stream))
 }
 
 /** `|END` for the end, and `|` and its code for a failure. Bytes give nothing. */
-fn closing(piece: result<bytes?, error>) -> str {
+fn closing(piece: result<TcpPiece, error>) -> str {
     when {
         if is_err(piece) {
             let code = piece.error.code
             return if code == null { "|no code" } else { "|" + code }
         }
-        let data = piece.value
-        if data == null { return "|END" }
+        if piece.value.last { return "|END" }
     }
 }
 
-/** Sends back what it receives, and says how the receiving ended. */
-fn echoed() -> str {
-    let piece = tcp_received()
-    tcp_send(not_null(ok_value(piece)))
-    return closing(piece)
+/** Sends back what it receives, the end too, and says how the receiving ended. */
+fn echoes(const port: i64) -> str {
+    let stream = ok_value(tcp_connect(peer(port)).outcome)
+    let received = tcp_received(stream)
+    let piece = ok_value(received)
+    tcp_send(TcpOutput(stream: stream, data: piece.data, last: piece.last))
+    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    return closing(received)
+}
+
+const fn beside(one: str, other: str) -> str => one + " and " + other
+
+/** All so far of the connection to `open`, and of the one to `ended`. */
+fn both(const open: i64, const ended: i64) -> str =>
+    beside(cumulative_sum(greets(open)), cumulative_sum(greets(ended)))
+
+const fn last(seen: list<tuple<datetime, str>>) -> str {
+    var found = ""
+    for cell in seen { found = cell[1] }
+    return found
 }
 
 /**
@@ -104,9 +134,9 @@ Rules:
     STDSOCKET-1, STDSOCKET-11
 */
 integration_test the_run_ends_while_connected {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $the_run_ends_while_connected}
-    assert joined(run{length: 5s} first()) == "one"
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} greets(port: $the_run_ends_while_connected)) == "one"
 }
 
 /**
@@ -120,13 +150,13 @@ Rules:
     STDSOCKET-11
 */
 integration_test the_run_ends_while_connecting {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $the_run_ends_while_connecting, connect_timeout: 120s}
-    assert joined(run{length: 3s} first()) == ""
+    bind tcp_service
+    bind tcp_sockets{connect_timeout: 120s}
+    assert joined(run{length: 3s} greets(port: $the_run_ends_while_connecting)) == ""
 }
 
 /**
-Bytes and the shutdown, sent while the connect is pending, wait for the
+Bytes and the end, sent while the connect is pending, wait for the
 connection.
 
 Status:
@@ -135,46 +165,64 @@ Status:
 Rules:
     STDSOCKET-5, STDSOCKET-10
 */
-integration_test a_shutdown_while_connecting {
-    bind leaver
-    bind tcp_client{host: "127.0.0.1", port: $a_shutdown_while_connecting}
-    assert joined(run{length: 15s} first()) == "answer|END"
+integration_test an_end_while_connecting {
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 15s} greets_and_ends(port: $an_end_while_connecting)) == "answer|END"
 }
 
 /**
-A shutdown behind more bytes than the system holds: every byte is written
-before this side ends. They are more than `max_unsent` is by default.
+An end behind more bytes than the system holds, to a peer that reads late: the
+program is told that the peer is behind, and that it no longer is, and every
+byte is written before this side ends. One value may be more than `max_unsent`.
 
 Status:
     proposed
 
 Rules:
-    STDSOCKET-5, STDSOCKET-10
+    STDSOCKET-5, STDSOCKET-10, STDSOCKET-21
 */
-integration_test a_shutdown_behind_a_backlog {
-    bind hoarder
-    bind tcp_client{host: "127.0.0.1", port: $a_shutdown_behind_a_backlog, max_unsent: 16_777_216}
-    assert joined(run{length: 15s} first()) == "all|END"
+integration_test an_end_behind_a_backlog {
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 15s} hoards(port: $an_end_behind_a_backlog)) == "|BEHIND|FREEall|END"
 }
 
 /**
 A character that two pieces divide: each piece is given as it came, and the
-program sends both back. The peer checks the bytes, and no failure comes of them.
+program sends both back, and the end. The peer checks them, and no failure comes
+of them.
 
 Status:
     proposed
 
 Rules:
-    STDSOCKET-1, STDSOCKET-3
+    STDSOCKET-1, STDSOCKET-3, STDSOCKET-10
 */
 integration_test two_pieces_divide_a_character {
-    bind tcp_client_service
-    bind tcp_client{host: "127.0.0.1", port: $two_pieces_divide_a_character}
-    assert joined(run{length: 5s} echoed()) == "|END"
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} echoes(port: $two_pieces_divide_a_character)) == "|END"
 }
 
 /**
-A peer that closes is one `null` and no failure.
+A second tick of the address opens a second connection. Nothing uses the first
+one any longer, so it closes, once what was sent on it is written.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-8, STDSOCKET-17, STDSOCKET-25
+*/
+integration_test a_second_tick_connects_again {
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} greets_again(port: $a_second_tick_connects_again)) == "again|END"
+}
+
+/**
+A peer that closes is one end and no failure.
 
 Status:
     proposed
@@ -183,13 +231,13 @@ Rules:
     STDSOCKET-9
 */
 integration_test the_peer_closes {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $the_peer_closes}
-    assert joined(run{length: 5s} first()) == "one|END"
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} greets(port: $the_peer_closes)) == "one|END"
 }
 
 /**
-A peer that resets the connection is a failure and no `null`.
+A peer that resets the connection is a failure and no end.
 
 Status:
     proposed
@@ -198,9 +246,9 @@ Rules:
     STDSOCKET-12
 */
 integration_test the_peer_resets {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $the_peer_resets}
-    assert joined(run{length: 5s} first()) == "one|std.socket.read"
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} greets(port: $the_peer_resets)) == "one|std.socket.read"
 }
 
 /**
@@ -213,9 +261,9 @@ Rules:
     STDSOCKET-9, STDSOCKET-12
 */
 integration_test a_write_fails_after_the_end {
-    bind ticker
-    bind tcp_client{host: "127.0.0.1", port: $a_write_fails_after_the_end}
-    assert joined(run{length: 10s} first()) == "|END|std.socket.write"
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 10s} goes_on(port: $a_write_fails_after_the_end)) == "|END|std.socket.write"
 }
 
 /**
@@ -228,9 +276,9 @@ Rules:
     STDSOCKET-7, STDSOCKET-12
 */
 integration_test nobody_listens {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $nobody_listens}
-    assert joined(run{length: 5s} first()) == "|std.socket.connect"
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} greets(port: $nobody_listens)) == "|std.socket.connect"
 }
 
 /**
@@ -244,15 +292,15 @@ Rules:
     STDSOCKET-7, STDSOCKET-12
 */
 integration_test nobody_answers {
-    bind greeter
-    bind tcp_client{host: "127.0.0.1", port: $nobody_answers, connect_timeout: 1s}
-    assert joined(run{length: 5s} first()) == "|std.socket.connect"
+    bind tcp_service
+    bind tcp_sockets{connect_timeout: 1s}
+    assert joined(run{length: 5s} greets(port: $nobody_answers)) == "|std.socket.connect"
 }
 
 /**
 A peer whose system no longer answers is one failure, ten times `keep_alive`
 after its last sign of life: of the reading, or of the writing where the peer
-had ended its side. Each takes 10 s, so one run has both connections. `length`
+had ended its side. Each takes 10 s, so one run has both streams. `length`
 is the limit: a client that does not ask gives no failure within it.
 
 Status:
@@ -262,9 +310,8 @@ Rules:
     STDSOCKET-12, STDSOCKET-16
 */
 integration_test the_other_host_vanishes {
-    bind greeter at "open"
-    bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes, keep_alive: 1s} at "open"
-    bind greeter at "ended"
-    bind tcp_client{host: "127.0.0.1", port: $the_peer_vanishes_after_its_end, keep_alive: 1s} at "ended"
-    assert last(run{length: 20s} both()) == "one|std.socket.read and one|END|std.socket.write"
+    bind tcp_service
+    bind tcp_sockets{keep_alive: 1s}
+    assert last(run{length: 20s} both(open: $the_peer_vanishes, ended: $the_peer_vanishes_after_its_end)) ==
+        "one|std.socket.read and one|END|std.socket.write"
 }

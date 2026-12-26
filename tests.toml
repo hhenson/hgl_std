@@ -19,19 +19,32 @@ needs = ["sdk:hgraph-deps", "tool:g++-15"]
 
 # Every integration test of the library. Its native adaptors are gated here, each in a
 # real-time run with scripted input (hgl_std#39, Q7). A change to any HGL can break an
-# integration test, so the paths name all of it. std.socket has none until its native
-# adaptor `tcp_sockets` is here (hgl_std#102): scripts/socket-live and scripts/socket-peer,
-# which play the other side of a connection, still speak to the client it replaces.
+# integration test, so the paths name all of it. scripts/socket-live is the other side of
+# std.socket's connections and starts scripts/test-live (hgl_std#75).
 [[step]]
 name = "tests-live"
-run = "tar -xf artifacts/compiler/std-pack.tar && scripts/test-live"
+run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live"
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "recipe.toml", "tests.toml"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "recipe.toml", "tests.toml"]
 env = { CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 16
 time = "40m"
 parser = "hgl-test"
-needs = ["sdk:hgraph-deps", "tool:g++-15"]
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
+
+# std.socket's `tcp_sockets` against real peers, a Python script, in one `hgl run`: a client
+# that connects again, and the echo server and echo client of spec/socket.md.
+[[step]]
+name = "socket-peer"
+run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-peer"
+platforms = ["linux"]
+paths = ["hgl/**", "native/**", "scripts/socket-peer", "recipe.toml", "tests.toml"]
+env = { CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
+memcap_gb = 16
+time = "40m"
+parser = "lines"
+patterns = { error = ['^socket-peer: error: .+$', '^error(\[[A-Za-z0-9]+\])?: .+$'] }
+needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 
 [[step]]
 name = "native-cpp"
