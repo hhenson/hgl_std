@@ -2,6 +2,10 @@ module std_tests.testing
 
 use std.testing::{tick_offsets, tick_times, tick_values}
 
+# Rejection case, STDTESTING-1 (agreed): std.testing does not export close.
+# expect-error(name, "import.unknown_name")
+use std.testing::{close}
+
 struct Quote {
     bid: f64
     ask: f64
@@ -34,14 +38,16 @@ const fn values_of_a_list() -> list<i64> {
 }
 
 /**
+All three exports read the same trace.
 Each tick gives one member. A silent cycle, leading or between ticks, gives
 none, and a value equal to the one before gives its own.
 
-Rules:
-    STDTESTING-3
-
 Status:
-    proposed
+    STDTESTING-1 agreed
+    STDTESTING-3 proposed
+
+Rules:
+    STDTESTING-1, STDTESTING-3
 */
 test one_member_for_each_tick {
     let trace = eval doubled(value: [_, 7, _, 7, 9])
