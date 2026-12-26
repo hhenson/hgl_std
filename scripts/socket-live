@@ -6,8 +6,8 @@ tests/ and scripts/ too.
 Each test of tests/data/socket_peer_live.hgl.in has a peer here of the same name, and
 `the_other_host_vanishes` has the two `the_peer_vanishes...`. Each peer is on a
 free port of the loopback address that is bound before anything is built. The ports are
-written into a copy of the project, because the options of a `bind` are fixed in the
-source, and scripts/test-live runs there once. The HGL test checks what the program is
+written into a copy of the project, because a test takes no argument from outside, and
+scripts/test-live runs there once. The HGL test checks what the program is
 given; the peer checks what the client does to the connection. Each says so itself.
 
 Nothing sleeps for a time that a check depends on. A peer waits for what it expects, up
@@ -234,7 +234,7 @@ def the_run_ends_while_connecting(peer):
         raise Fault("the client connected, though nothing answered it")
 
 
-def a_shutdown_while_connecting(peer):
+def an_end_while_connecting(peer):
     peer.wait_until_connecting()
     peer.make_room()
     client = peer.accept()
@@ -244,7 +244,7 @@ def a_shutdown_while_connecting(peer):
     client.end()
 
 
-def a_shutdown_behind_a_backlog(peer):
+def an_end_behind_a_backlog(peer):
     client = peer.accept()
 
     def blocked():
@@ -278,6 +278,17 @@ def two_pieces_divide_a_character(peer):
         client.expect(piece)
     client.end()
     client.expect_end()
+
+
+def a_second_tick_connects_again(peer):
+    first = peer.accept()
+    first.expect(b"hello")
+    first.expect_end()
+    second = peer.accept()
+    second.expect(b"hello")
+    second.send(b"again")
+    second.end()
+    second.expect_end()
 
 
 def the_peer_closes(peer):
@@ -353,8 +364,9 @@ def start_peers():
         Peer(script, full=False)
         for script in (
             the_run_ends_while_connected,
-            a_shutdown_behind_a_backlog,
+            an_end_behind_a_backlog,
             two_pieces_divide_a_character,
+            a_second_tick_connects_again,
             the_peer_closes,
             the_peer_resets,
             a_write_fails_after_the_end,
@@ -364,11 +376,11 @@ def start_peers():
     ]
     peers += [
         Peer(script, full=True)
-        for script in (the_run_ends_while_connecting, a_shutdown_while_connecting, nobody_answers)
+        for script in (the_run_ends_while_connecting, an_end_while_connecting, nobody_answers)
     ]
     peers.append(Peer(nobody_listens, full=None))
     for peer in peers:
-        if peer.script is a_shutdown_behind_a_backlog:
+        if peer.script is an_end_behind_a_backlog:
             # Fixed, or the system would let it grow to hold the whole backlog.
             peer.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 200_000)
         peer.thread.start()

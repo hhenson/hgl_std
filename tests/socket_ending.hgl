@@ -1,0 +1,468 @@
+module std_tests.socket_ending
+
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpStream, tcp_close, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
+use std_tests.socket_network::{HERE, THERE, client, echo, memory_network, octets, told, whole, word}
+
+# How a stream ends, what a reader gets that comes late, and what happens in one cycle.
+
+# ---- Closing -------------------------------------------------------------------------
+
+/** `stream`, at each tick of `when_`. */
+fn at(stream: TcpStream, tick: signal) -> TcpStream {
+    when modified(tick) && valid(stream) { return stream }
+}
+
+fn closing(to: atomic<TcpAddress>, said: str, tick: signal) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    tcp_received(stream)
+    tcp_close(at(stream, tick))
+    return whole(told())
+}
+
+/**
+`tcp_close` closes a stream in use. Both ends are over, and what is sent later goes nowhere.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11, STDSOCKET-26
+*/
+test a_stream_in_use_is_closed {
+    bind tcp_service
+    bind memory_network
+    assert eval closing(to: [5us: HERE], said: [10us: "a"], tick: [30us: true]) ==
+        [500us: " listen:here  connect:here  receive1 receive2  send1=a  send2=a  close1  leave2 finish2"]
+}
+
+fn refuse(stream: TcpStream) -> bool {
+    tcp_close(stream)
+    return true
+}
+
+fn with_refusal(to: atomic<TcpAddress>, said: str) -> str {
+    map(refuse, tcp_listen(HERE).streams)
+    return whole(client(to, said, false, false))
+}
+
+/**
+`tcp_close` refuses a connection. The other side gets an error, and no byte.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-19, STDSOCKET-26
+*/
+test a_connection_is_refused {
+    bind tcp_service
+    bind memory_network
+    assert eval with_refusal(to: [5us: HERE], said: [20us: "a"]) == [500us: "!std.socket.read"]
+}
+
+# ---- A stream that closes by itself (STDSOCKET-25) -------------------------------------
+
+fn user(said: str, stream: TcpStream) -> bool {
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    tcp_received(stream)
+    return true
+}
+
+fn used_by(to: atomic<TcpAddress>, users: dict<str, str>) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    map(user, users, stream)
+    return whole(told())
+}
+
+/**
+A stream closes when the last that used it has gone, not before.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test a_stream_closes_when_its_users_have_gone {
+    bind tcp_service
+    bind memory_network
+    assert eval used_by(to: [0us: HERE], users: [
+        10us: {"x": "a", "y": "a"},
+        40us: delta<dict<str, str>>(removed: {"x",}),
+        60us: delta<dict<str, str>>(removed: {"y",}),
+    ]) == [500us: " connect:here  receive1 send1=a send1=a  leave1 finish1"]
+}
+
+fn watched(to: atomic<TcpAddress>, users: dict<str, str>) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    map(user, users, stream)
+    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    return whole(told())
+}
+
+/**
+`tcp_pressure` and `tcp_pause` do not keep a stream open.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test a_stream_that_is_only_watched_closes {
+    bind tcp_service
+    bind memory_network
+    assert eval watched(to: [0us: HERE], users: [10us: {"x": "a"}, 40us: delta<dict<str, str>>(removed: {"x",})]) ==
+        [500us: " connect:here  receive1 send1=a  leave1 finish1"]
+}
+
+/** Never valid. */
+fn no_stream(stream: TcpStream) -> TcpStream {
+    when modified(stream) { if false { return stream } }
+}
+
+fn aimed(to: atomic<TcpAddress>, on: bool, said: str) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: if on { stream } else { no_stream(stream) }, data: octets(said)))
+    return whole(told())
+}
+
+/**
+A caller whose `stream` is no longer valid sends on it no longer, whether or not its bytes
+tick in that cycle.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test a_caller_that_loses_its_stream_uses_it_no_longer {
+    bind tcp_service
+    bind memory_network
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [10us: "a"]) ==
+        [500us: " connect:here  send1=  send1=a  finish1"]
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [10us: "a", 40us: "b"]) ==
+        [500us: " connect:here  send1=  send1=a  finish1"]
+}
+
+/**
+A caller that has no bytes yet uses its stream all the same, and the socket is told so: with
+no bytes and no end, once.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11, STDSOCKET-25
+*/
+test a_caller_with_no_bytes_uses_its_stream {
+    bind tcp_service
+    bind memory_network
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: []) ==
+        [500us: " connect:here  send1=  finish1"]
+    assert eval aimed(to: [0us: HERE], on: [0us: true, 40us: false], said: [0us: "a"]) ==
+        [500us: " connect:here  send1=a  finish1"]
+}
+
+fn send_only(to: atomic<TcpAddress>, said: str, done: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said), last: done))
+    return whole(told())
+}
+
+/**
+A stream that nothing receives closes when its end is sent.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test a_stream_that_nothing_receives_closes_with_its_end {
+    bind tcp_service
+    bind memory_network
+    assert eval send_only(to: [0us: HERE], said: [10us: "a", 30us: "b"], done: [0us: false, 30us: true]) ==
+        [500us: " connect:here  send1=  send1=a  send1=b| finish1"]
+}
+
+fn dial(to: str) -> bool {
+    tcp_connect(HERE)
+    return true
+}
+
+fn dialled(callers: dict<str, str>) -> str {
+    map(dial, callers)
+    return whole(told())
+}
+
+/**
+A stream whose `tcp_connect` has gone before the answer closes at once.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test an_answer_that_finds_its_caller_gone_closes {
+    bind tcp_service
+    bind memory_network
+    assert eval dialled([0us: {"x": ""}, 1us: delta<dict<str, str>>(removed: {"x",})]) == [500us: " connect:here  finish1"]
+}
+
+fn unheard(on: atomic<TcpAddress>, to: atomic<TcpAddress>) -> str {
+    tcp_listen(on)
+    tcp_received(ok_value(tcp_connect(to).outcome))
+    return whole(told())
+}
+
+/**
+A connection that nothing has used closes when its `tcp_listen` goes.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-25
+*/
+test an_unused_connection_closes_with_its_listener {
+    bind tcp_service
+    bind memory_network
+    assert eval unheard(on: [0us: HERE, 30us: THERE], to: [5us: HERE]) ==
+        [500us: " listen:here  connect:here  receive1  listen:there unlisten:here  finish2"]
+}
+
+# ---- Readers ---------------------------------------------------------------------------
+
+fn reader(name: str, stream: TcpStream) -> str => word(tcp_received(stream))
+
+/** What each reader hears, in the order of their names. */
+fn heard_by(words: dict<str, str>) -> str {
+    when modified(words) {
+        var text = ""
+        for name, heard in delta_value(words).updated {
+            if valid(words[name]) { text = (if text == "" { "" } else { text + " " }) + name + ":" + words[name] }
+        }
+        if text != "" { return text }
+    }
+}
+
+fn read_by(to: atomic<TcpAddress>, said: str, readers: dict<str, str>, tick: signal) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    tcp_close(at(stream, tick))
+    return whole(heard_by(map(reader, readers, stream)))
+}
+
+/**
+A second reader gets the last piece first, then what the first one gets.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-20
+*/
+test a_second_reader_gets_the_last_piece_first {
+    bind tcp_service
+    bind memory_network
+    assert eval read_by(to: [0us: HERE], said: [10us: "a", 20us: "b", 60us: "c"], readers: [
+        5us: {"x": ""}, 40us: delta<dict<str, str>>(updated: ["y": ""]), 50us: delta<dict<str, str>>(removed: {"x",}),
+    ], tick: []) == [500us: "x:a x:b y:b y:c"]
+}
+
+/**
+What starts to receive a stream that is over gets one error. So does the next, when
+all readers have gone.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-20
+*/
+test a_stream_that_is_over_gives_an_error_to_a_late_reader {
+    bind tcp_service
+    bind memory_network
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        40us: {"x": ""}, 50us: delta<dict<str, str>>(removed: {"x",}), 60us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:!std.socket.closed y:!std.socket.closed"]
+}
+
+fn read_and_watched(to: atomic<TcpAddress>, said: str, readers: dict<str, str>, tick: signal) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    tcp_close(at(stream, tick))
+    tcp_pressure(stream)
+    return whole(heard_by(map(reader, readers, stream)))
+}
+
+/**
+A late reader gets that error alone where something still asks for the pressure of the
+stream: no old piece comes before it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12, STDSOCKET-20
+*/
+test a_late_reader_of_a_watched_stream_gets_the_error_alone {
+    bind tcp_service
+    bind memory_network
+    assert eval read_and_watched(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 50us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
+}
+
+/**
+The end of a stream closed at 30us arrives at 32us. A reader that comes in that cycle or
+before it gets the last piece, as a second reader does, and one that comes later gets the
+error. None gets both.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-12, STDSOCKET-20
+*/
+test a_reader_that_comes_with_the_end_hears_one_thing {
+    bind tcp_service
+    bind memory_network
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 31us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:a"]
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 32us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:a"]
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 33us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
+    assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 34us: delta<dict<str, str>>(updated: ["y": ""]),
+    ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
+}
+
+/**
+One that comes with the end of a stream that gave nothing gets the error.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-20
+*/
+test a_reader_that_comes_with_the_end_of_a_silent_stream_gets_the_error {
+    bind tcp_service
+    bind memory_network
+    assert eval read_by(to: [0us: HERE], said: [], readers: [32us: {"y": ""}], tick: [30us: true]) ==
+        [500us: "y:!std.socket.closed"]
+}
+
+/** A word for each tick, an equal one too. */
+fn each_word(behind: bool) -> str {
+    when modified(behind) { return if behind { "behind" } else { "free" } }
+}
+
+fn presser(name: str, stream: TcpStream) -> str => each_word(tcp_pressure(stream))
+
+fn pressed_by(to: atomic<TcpAddress>, pressers: dict<str, str>, tick: signal) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_received(stream)
+    tcp_close(at(stream, tick))
+    return whole(heard_by(map(presser, pressers, stream)))
+}
+
+/**
+The pressure of a stream that is over is `false`, once for each that asks, also where
+something still receives the stream.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21
+*/
+test the_pressure_of_a_stream_that_is_over_is_told_once {
+    bind tcp_service
+    bind memory_network
+    assert eval pressed_by(to: [0us: HERE], pressers: [
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 32us: delta<dict<str, str>>(updated: ["q": ""]),
+    ], tick: [30us: true]) == [500us: "p:free q:free"]
+    assert eval pressed_by(to: [0us: HERE], pressers: [
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 33us: delta<dict<str, str>>(updated: ["q": ""]),
+    ], tick: [30us: true]) == [500us: "p:free q:free"]
+    assert eval pressed_by(to: [0us: HERE], pressers: [
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 50us: delta<dict<str, str>>(updated: ["q": ""]),
+    ], tick: [30us: true]) == [500us: "p:free q:free"]
+}
+
+# ---- In one cycle ----------------------------------------------------------------------
+
+/**
+An answer comes one smallest step after its request, and what is sent on it, received
+from it and paused with it is told in the cycle of the answer.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-7, STDSOCKET-22
+*/
+test an_answer_and_what_follows_take_one_step {
+    bind tcp_service
+    bind memory_network
+    assert eval held_now(to: [5us: HERE], said: [0us: "a"]) ==
+        [5us: " connect:here", 6us: " receive1 pause1 send1=a"]
+}
+
+fn held_now(to: atomic<TcpAddress>, said: str) -> str {
+    client(to, said, false, true)
+    return told()
+}
+
+fn deaf(stream: TcpStream) -> bool {
+    tcp_pause(TcpPause(stream: stream, paused: true))
+    tcp_received(stream)
+    return true
+}
+
+/** What comes in one cycle, as one text. */
+fn together(behind: bool, said: str) -> str {
+    when modified(behind, said) && valid([]) {
+        let first = if modified(behind) && valid(behind) { if behind { "behind" } else { "free" } } else { "" }
+        return first + (if modified(said) && valid(said) { said } else { "" })
+    }
+}
+
+fn paused_when_behind(to: atomic<TcpAddress>, said: str) -> str {
+    map(deaf, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    let behind = tcp_pressure(stream)
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    tcp_pause(TcpPause(stream: stream, paused: behind))
+    return whole(together(behind, told()))
+}
+
+/**
+A program that pauses with `tcp_pressure` does so in the cycle that tells it.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21, STDSOCKET-22, STDSOCKET-23
+*/
+test a_pause_is_said_in_the_cycle_of_the_pressure {
+    bind tcp_service
+    bind memory_network
+    assert eval paused_when_behind(to: [0us: HERE], said: [10us: "a", 20us: "b", 30us: "c"]) ==
+        [500us: " listen:here connect:here free receive2 pause2 send1=  send1=a  send1=b  send1=c behind pause1"]
+}

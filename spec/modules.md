@@ -7,7 +7,9 @@ rows of `std.file`, `std.socket`, `std.text`, `std.math` and `std.testing`
 and the removal of `std.calendar`, whose work is core's
 ([hgl_core#719](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/719)).
 The row of `std.socket` says bytes by the owner's word of 2026-12-24
-([hgl_std#87](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/87)).
+([hgl_std#87](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/87)),
+and connections of both sides by the design agreed the same day
+([hgl_std#88](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88)).
 The [library shape](library.md) says what a module is.
 
 ## Rules
@@ -33,9 +35,9 @@ The [library shape](library.md) says what a module is.
 | `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `group_by`; a mean, the least and the greatest, an order, the position of a member |
 | `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | `clip`, `exp`, `ln`, `log`, `normal_cdf` |
-| `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement | Splitting, searching, changing case, trimming, taking a part |
+| `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement. `find` searches `bytes` too (STD-14). | Splitting, searching, changing case, trimming, taking a part |
 | `std.file` | Lines of a file, read once or followed. A native adaptor, by the same agreement | The lines of one named file |
-| `std.socket` | A TCP connection that reads and writes bytes. A native adaptor, by the same agreement | A client that receives and sends bytes |
+| `std.socket` | TCP connections that read and write bytes, opened by the program or by others. A native adaptor, by the same agreement | `tcp_connect`, `tcp_listen`, `tcp_received`, `tcp_send` |
 | `std.testing` | A program's tests: value functions over a trace | `tick_values`, `tick_times`, `tick_offsets` |
 
 A window needs no module: a `rolling_window` given to a value function is

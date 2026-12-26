@@ -9,8 +9,11 @@ The work of `slice` for a text. The two flags say which ends the range holds
 */
 native const fn slice_text(text: str, holds_begin: bool, holds_end: bool, begin: i64, end: i64?) -> str
 
-/** The work of `find` (STDTEXT-18). */
+/** The work of `find` for a text (STDTEXT-18). */
 native const fn find_text(text: str, sought: str) -> i64?
+
+/** The work of `find` for `bytes` (STDTEXT-18). */
+native const fn find_bytes(data: bytes, sought: bytes) -> i64?
 
 /** The work of `trim` (STDTEXT-18). */
 native const fn trim_text(text: str) -> str

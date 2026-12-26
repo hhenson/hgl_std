@@ -29,6 +29,9 @@ Changed by the owner's answers of 2026-12-22: STD-10 and STD-17
 Changed by the owner's decision Q7 of 2026-12-21 on
 [hgl_std#39](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39):
 STD-30 and STD-31.
+Changed by the design that the owner agreed on 2026-12-24
+([hgl_std#88](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88)):
+STD-10 says TCP connections, not a TCP client.
 Proposed: STD-38 and STD-39. The owner asked for settings that leave each
 end of a range open or closed, closed at `begin` and open at `end` by
 default
@@ -70,8 +73,8 @@ flowchart TB
 - **STD-9.** The library is general: each operation serves a
   program of any subject. What belongs to one subject, a pricing model, an
   order book, a venue's protocol, is another library's.
-- **STD-10.** The library's first adaptors are a file reader and a TCP
-  client, in `std.file` and `std.socket`. They rest on core's contract for
+- **STD-10.** The library's first adaptors are a file reader and TCP
+  connections, in `std.file` and `std.socket`. They rest on core's contract for
   outside events (CSVC-9).
 - **STD-11.** A module that requires no native runs unchanged on
   an implementation that conforms to core: it has no provider part and no

@@ -1,64 +1,66 @@
 module std_tests.socket
 
-use std.socket::{TcpOutput, tcp_client_service, tcp_connection, tcp_received, tcp_send, tcp_shutdown}
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
+use std_tests.socket_network::{FAR, HERE, TAKEN, TAKEN_LATE, THERE, client, echo, memory_network, octets, told, whole, word}
 
-# An adaptor of HGL stands in for `tcp_client`, which runs in real time only
-# (STDSOCKET-15). It gives `pieces`, 1ms apart, and shows on `sent` what the program
-# sends. What it gives arrives one smallest step later (CSVC-12). HGL writes no literal of
-# `bytes`, so the tests write text, and its UTF-8 is what is sent and received.
+# `tcp_service` over a network in memory. HGL writes no literal of `bytes`, so the tests
+# write text, and its UTF-8 is what is sent and received. The streams of a test are 1, 2
+# and so on, as they come: with one client, 1 is its own and 2 the server's.
 
-/** Each `TcpOutput` that has bytes or a shutdown, as text: `[a][b]END`. */
-feed sent() -> str
+const fn onward(received: result<TcpPiece, error>) -> TcpPiece =>
+    if is_ok(received) { received.value } else { TcpPiece(last: true) }
 
-const fn in_bytes(piece: result<str?, error>) -> result<bytes?, error> {
-    if is_err(piece) { return err(piece.error) }
-    let text = piece.value
-    if text == null { return ok(null) }
-    return ok(convert<bytes>(text))
+fn pass_on(near: TcpStream, far: TcpStream) {
+    let piece = onward(tcp_received(near))
+    tcp_send(TcpOutput(stream: far, data: piece.data, last: piece.last))
+    tcp_pause(TcpPause(stream: near, paused: tcp_pressure(far)))
 }
 
-fn written(const pieces: list<result<str?, error>>) -> result<bytes?, error> {
-    for piece in pieces { yield 1ms: in_bytes(piece) }
+fn relay(inbound: TcpStream) -> bool {
+    let outbound = ok_value(tcp_connect(THERE).outcome)
+    pass_on(inbound, outbound)
+    pass_on(outbound, inbound)
+    return true
 }
 
-const fn text_of(output: TcpOutput) -> str {
-    var text = ""
-    for piece in output.data { text = text + "[" + convert<str>(piece, invalid: .fail) + "]" }
-    return if output.shutdown { text + "END" } else { text }
-}
-
-# An output with neither changes nothing on the connection, so it is not shown.
-fn shown(output: atomic<TcpOutput>) -> str {
-    when {
-        let text = text_of(output)
-        if text != "" { return text }
-    }
-}
-
-adaptor peer{pieces: list<result<str?, error>>} serves tcp_connection, sent {
-    tcp_connection = written(pieces)
-    sent = shown(tcp_connection.send)
-}
-
-fn sending(text: str) -> str {
-    tcp_send(convert<bytes>(text))
-    return sent()
-}
-
-fn sending_two(one: str, other: str) -> str {
-    tcp_send(convert<bytes>(one))
-    tcp_send(convert<bytes>(other))
-    return sent()
-}
-
-fn sending_and_ending(text: str, finished: bool) -> str {
-    tcp_send(convert<bytes>(text))
-    tcp_shutdown(finished)
-    return sent()
+fn with_echo(to: atomic<TcpAddress>, said: str, done: bool) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    return whole(client(to, said, done, false))
 }
 
 /**
-Bytes sent go out, and equal bytes sent again go out again. Nothing is added to them.
+What comes goes back in order, and so does the end, with the last bytes.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-1, STDSOCKET-3, STDSOCKET-9, STDSOCKET-10
+*/
+test what_comes_goes_back_and_the_end_with_it {
+    bind tcp_service
+    bind memory_network
+    assert eval with_echo(to: [5us: HERE], said: [5us: "a", 20us: "b", 40us: "c"], done: [0us: false, 40us: true]) ==
+        [500us: "a b c|"]
+}
+
+/**
+An end without bytes sends no bytes a second time.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9, STDSOCKET-10
+*/
+test an_end_alone_goes_back {
+    bind tcp_service
+    bind memory_network
+    assert eval with_echo(to: [5us: HERE], said: [5us: "a"], done: [0us: false, 40us: true]) == [500us: "a |"]
+}
+
+/**
+A constant `last: true` waits for the bytes, on each connection.
 
 Status:
     proposed
@@ -66,14 +68,300 @@ Status:
 Rules:
     STDSOCKET-3
 */
-test equal_bytes_go_out_again {
-    bind tcp_client_service
-    bind peer{pieces: []}
-    assert eval sending(text: ["a", "a", _, "a"]) == ["[a]", "[a]", _, "[a]"]
+test a_constant_last_waits_for_the_bytes {
+    bind tcp_service
+    bind memory_network
+    assert eval with_echo(to: [5us: HERE, 100us: HERE], said: [40us: "a", 140us: "b"], done: [0us: true]) == [500us: "a| b|"]
 }
 
 /**
-The values of one caller go out in order.
+Of two values before `last` has one, the last alone is sent, when it comes.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3
+*/
+test two_data_before_last_has_a_value {
+    bind tcp_service
+    bind memory_network
+    assert eval with_echo(to: [5us: HERE], said: [20us: "a", 30us: "b", 60us: "c"], done: [40us: false, 80us: true]) ==
+        [500us: "b c |"]
+}
+
+/**
+The same where `last` comes as `true`.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3
+*/
+test two_data_before_last_is_true {
+    bind tcp_service
+    bind memory_network
+    assert eval with_echo(to: [5us: HERE], said: [20us: "a", 30us: "b"], done: [40us: true]) == [500us: "b|"]
+}
+
+/**
+The same where the stream comes last.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3
+*/
+test two_data_before_the_stream {
+    bind tcp_service
+    bind memory_network
+    assert eval with_echo(to: [30us: HERE], said: [5us: "a", 10us: "b", 60us: "c"], done: [0us: false, 80us: true]) ==
+        [500us: "b c |"]
+}
+
+fn commanded(to: atomic<TcpAddress>, said: str, done: bool) -> str {
+    client(to, said, done, false)
+    return whole(told())
+}
+
+/**
+A `false` and empty bytes send nothing. Equal bytes go out again.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3, STDSOCKET-10
+*/
+test only_bytes_and_ends_are_sent {
+    bind tcp_service
+    bind memory_network
+    assert eval commanded(to: [0us: HERE], said: [10us: "a", 20us: "a", 30us: ""], done: [0us: false, 40us: false]) ==
+        [500us: " connect:here  receive1  send1=a  send1=a"]
+}
+
+/**
+A second end sends nothing: `last` ticks `true` again, or empty bytes come behind the end.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9, STDSOCKET-10
+*/
+test a_second_end_sends_nothing {
+    bind tcp_service
+    bind memory_network
+    assert eval commanded(to: [0us: HERE], said: [10us: "a"], done: [0us: false, 20us: true, 30us: true]) ==
+        [500us: " connect:here  receive1  send1=a  send1=|"]
+    assert eval commanded(to: [0us: HERE], said: [10us: "a", 30us: ""], done: [0us: false, 20us: true]) ==
+        [500us: " connect:here  receive1  send1=a  send1=|"]
+}
+
+fn ended_by_two(to: atomic<TcpAddress>, one: bool, other: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, last: one))
+    tcp_send(TcpOutput(stream: stream, last: other))
+    tcp_received(stream)
+    return whole(told())
+}
+
+/**
+Two callers that end one stream end it once, in one cycle or in two.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-9, STDSOCKET-10
+*/
+test two_callers_end_a_stream_once {
+    bind tcp_service
+    bind memory_network
+    assert eval ended_by_two(to: [0us: HERE], one: [0us: false, 20us: true], other: [0us: false, 20us: true]) ==
+        [500us: " connect:here  receive1  send1=|"]
+    assert eval ended_by_two(to: [0us: HERE], one: [0us: false, 20us: true], other: [0us: false, 30us: true]) ==
+        [500us: " connect:here  receive1  send1=|"]
+}
+
+fn with_a_listener_that_never_ends(to: atomic<TcpAddress>, said: str, done: bool) -> str {
+    map(holding, tcp_listen(HERE).streams, false)
+    return whole(client(to, said, done, false))
+}
+
+/**
+Bytes behind the end are not dropped in silence: they fail the stream.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-10, STDSOCKET-12
+*/
+test bytes_behind_the_end_fail_the_stream {
+    bind tcp_service
+    bind memory_network
+    assert eval with_a_listener_that_never_ends(
+        to: [0us: HERE], said: [10us: "a", 40us: "b"], done: [0us: false, 20us: true],
+    ) == [500us: "!std.socket.write"]
+}
+
+fn ending_alone(to: atomic<TcpAddress>) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, last: true))
+    tcp_received(stream)
+    return whole(told())
+}
+
+/**
+An output that leaves `data` out sends an end with no bytes.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-3, STDSOCKET-10
+*/
+test an_output_without_data_ends {
+    bind tcp_service
+    bind memory_network
+    assert eval ending_alone(to: [0us: HERE]) == [500us: " connect:here  receive1 send1=|"]
+}
+
+fn with_relay(to: atomic<TcpAddress>, said: str, done: bool, hold: bool) -> str {
+    map(relay, tcp_listen(HERE).streams)
+    map(echo, tcp_listen(THERE).streams)
+    return whole(client(to, said, done, hold))
+}
+
+/**
+A relay passes both ways, and loses nothing that comes before its own connection is there.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-7, STDSOCKET-19
+*/
+test a_relay_passes_both_ways {
+    bind tcp_service
+    bind memory_network
+    assert eval with_relay(to: [0us: HERE], said: [0us: "a", 20us: "b"], done: [0us: false, 40us: true], hold: [0us: false]) ==
+        [500us: "a b |"]
+}
+
+/**
+What waits while a client pauses comes whole and in order once it goes on.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21, STDSOCKET-22, STDSOCKET-23
+*/
+test what_waits_behind_a_pause_comes_whole {
+    bind tcp_service
+    bind memory_network
+    assert eval with_relay(
+        to: [0us: HERE],
+        said: [0us: "aa", 20us: "bb", 30us: "cc", 40us: "dd", 50us: "ee", 60us: "ff"],
+        done: [0us: false, 60us: true],
+        hold: [0us: false, 15us: true, 100us: false],
+    ) == [500us: "aa bb cc dd ee ff|"]
+}
+
+fn holding(stream: TcpStream, hold: bool) -> str {
+    tcp_pause(TcpPause(stream: stream, paused: hold))
+    return word(tcp_received(stream))
+}
+
+fn pressed(to: atomic<TcpAddress>, said: str, hold: bool) -> str {
+    map(holding, tcp_listen(HERE).streams, hold)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(said), last: false))
+    return whole(if tcp_pressure(stream) { "behind" } else { "free" })
+}
+
+/**
+`tcp_pressure` is `false` at the start, `true` at the high mark and `false` at the low one.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21
+*/
+test pressure_is_told_at_the_start_and_at_both_marks {
+    bind tcp_service
+    bind memory_network
+    assert eval pressed(to: [0us: HERE], said: [10us: "a", 20us: "b", 30us: "c", 40us: "d"], hold: [0us: true, 60us: false]) ==
+        [500us: "free behind free"]
+}
+
+fn holder(caller: bool, stream: TcpStream) -> bool {
+    tcp_pause(TcpPause(stream: stream, paused: caller))
+    return true
+}
+
+fn held_by(to: atomic<TcpAddress>, callers: dict<str, bool>) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    map(holder, callers, stream)
+    tcp_received(stream)
+    return whole(told())
+}
+
+/**
+A stream is paused with its first caller, and goes on when the last has gone.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-22
+*/
+test a_pause_is_lifted_when_its_callers_have_gone {
+    bind tcp_service
+    bind memory_network
+    assert eval held_by(to: [0us: HERE], callers: [
+        0us: {"x": true, "y": true},
+        40us: delta<dict<str, bool>>(removed: {"x",}),
+        60us: delta<dict<str, bool>>(removed: {"y",}),
+    ]) == [500us: " connect:here  receive1 pause1  resume1"]
+}
+
+/**
+A stream that two callers pause goes on when neither says so any longer.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-22
+*/
+test a_pause_is_lifted_when_no_caller_says_so {
+    bind tcp_service
+    bind memory_network
+    assert eval held_by(to: [0us: HERE], callers: [
+        0us: {"x": true, "y": false},
+        20us: delta<dict<str, bool>>(updated: ["y": true]),
+        40us: delta<dict<str, bool>>(updated: ["x": false]),
+        60us: delta<dict<str, bool>>(updated: ["y": false]),
+    ]) == [500us: " connect:here  receive1 pause1  resume1"]
+}
+
+fn two_senders(to: atomic<TcpAddress>, one: str, other: str) -> str {
+    map(echo, tcp_listen(HERE).streams)
+    let stream = ok_value(tcp_connect(to).outcome)
+    tcp_send(TcpOutput(stream: stream, data: octets(one), last: false))
+    tcp_send(TcpOutput(stream: stream, data: octets(other), last: false))
+    return whole(word(tcp_received(stream)))
+}
+
+/**
+Two callers that send in one cycle both send, each value whole. The values are equal,
+because no order is promised between them.
 
 Status:
     proposed
@@ -81,83 +369,157 @@ Status:
 Rules:
     STDSOCKET-4
 */
-test the_values_of_one_caller_are_in_order {
-    bind tcp_client_service
-    bind peer{pieces: []}
-    assert eval sending(text: ["b", "a"]) == ["[b]", "[a]"]
-}
-
-/**
-Values of two callers in one cycle both go out, each whole. They are equal here, because no
-order is promised between them. A caller that is silent sends nothing again.
-
-Status:
-    proposed
-
-Rules:
-    STDSOCKET-3, STDSOCKET-4
-*/
 test two_callers_in_one_cycle_both_send {
-    bind tcp_client_service
-    bind peer{pieces: []}
-    assert eval sending_two(one: ["a", "b"], other: ["a", _]) == ["[a][a]", "[b]"]
+    bind tcp_service
+    bind memory_network
+    assert eval two_senders(to: [0us: HERE], one: [10us: "ab", 20us: "c"], other: [10us: "ab"]) == [500us: "ab ab c"]
 }
 
+fn code_of(failure: error) -> str {
+    when modified(failure) {
+        let code = failure.code
+        return if code == null { "" } else { code }
+    }
+}
+
+fn refused(on: atomic<TcpAddress>) -> str => code_of(tcp_listen(on).failure)
+
 /**
-Bytes and a shutdown in one cycle are one `TcpOutput` with both.
+An address that cannot be listened at gives a failure.
 
 Status:
     proposed
 
 Rules:
-    STDSOCKET-10
+    STDSOCKET-18
 */
-test bytes_and_a_shutdown_go_out_together {
-    bind tcp_client_service
-    bind peer{pieces: []}
-    assert eval sending_and_ending(text: ["a", "b"], finished: [_, true]) == ["[a]", "[b]END"]
+test an_address_that_is_taken_is_a_failure {
+    bind tcp_service
+    bind memory_network
+    assert eval refused(on: [0us: TAKEN]) == [1us: "std.socket.listen"]
+}
+
+fn asked_again(on: atomic<TcpAddress>) -> str {
+    let failure = refused(on)
+    return whole(told())
 }
 
 /**
-A shutdown of `false` sends nothing that ends the connection, and a later `true`
-ends it.
+A failed address is tried again when a call for it comes after all have gone.
 
 Status:
     proposed
 
 Rules:
-    STDSOCKET-10
+    STDSOCKET-18
 */
-test a_shutdown_of_false_ends_nothing {
-    bind tcp_client_service
-    bind peer{pieces: []}
-    assert eval sending_and_ending(text: [_, "a"], finished: [false, _, true]) == [_, "[a]", "END"]
+test a_failed_address_is_tried_again {
+    bind tcp_service
+    bind memory_network
+    assert eval asked_again(on: [0us: TAKEN, 20us: HERE, 40us: TAKEN]) ==
+        [500us: " listen:taken  listen:here unlisten:taken  listen:taken unlisten:here"]
 }
 
-# The module `examples.echo` of spec/socket.md. scripts/socket-peer runs it against a
-# real peer.
-fn echo() { tcp_send(not_null(ok_value(tcp_received()))) }
-
-fn echoed() -> str {
-    echo()
-    return sent()
-}
+fn failures(on: atomic<TcpAddress>) -> str => whole(refused(on))
 
 /**
-The program sends back each piece, an equal one again. The end and a failure send
-nothing.
+What a failed address gave is gone with its callers: the next one is told once.
 
 Status:
     proposed
 
 Rules:
-    STDSOCKET-1, STDSOCKET-3, STDSOCKET-9, STDSOCKET-12
+    STDSOCKET-18
 */
-test every_piece_is_sent_back_and_nothing_else {
-    bind tcp_client_service
-    bind peer{pieces: [
-        ok("a"), ok("a"), ok("b\n"), ok(null),
-        err(error(code: "std.socket.write", message: "the connection broke")),
-    ]}
-    assert eval echoed() == [1.001ms: "[a]", 2.001ms: "[a]", 3.001ms: "[b\n]"]
+test a_failure_is_forgotten_with_its_callers {
+    bind tcp_service
+    bind memory_network
+    assert eval failures(on: [0us: TAKEN, 20us: HERE, 40us: TAKEN]) == [500us: "std.socket.listen std.socket.listen"]
+}
+
+/**
+So is one that comes when its callers have gone: the next one is told of its own alone.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-18
+*/
+test a_failure_that_comes_late_is_forgotten {
+    bind tcp_service
+    bind memory_network
+    assert eval failures(on: [0us: TAKEN_LATE, 5us: HERE, 40us: TAKEN_LATE]) == [500us: "std.socket.listen"]
+}
+
+fn coming_in(on: atomic<TcpAddress>, to: atomic<TcpAddress>) -> i64 {
+    tcp_received(ok_value(tcp_connect(to).outcome))
+    return len(tcp_listen(on).streams)
+}
+
+/**
+A connection that comes in when nothing listens any longer is not given to the next caller.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-18, STDSOCKET-25
+*/
+test a_connection_that_comes_late_is_not_kept {
+    bind tcp_service
+    bind memory_network
+    assert eval coming_in(on: [0us: FAR, 5us: HERE, 14us: FAR], to: [2us: FAR]) == []
+}
+
+fn counted(to: atomic<TcpAddress>, said: str, done: bool) -> i64 {
+    let streams = tcp_listen(HERE).streams
+    map(echo, streams)
+    client(to, said, done, false)
+    return len(streams)
+}
+
+/**
+`streams` gains an entry for a connection and loses it when the stream is over.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11, STDSOCKET-18
+*/
+test a_stream_that_is_over_leaves_the_listener {
+    bind tcp_service
+    bind memory_network
+    assert eval counted(to: [5us: HERE], said: [10us: "a"], done: [0us: false, 20us: true]) == [6us: 1, 23us: 0]
+}
+
+const fn text_of(from: TcpAddress) -> str => from.host + ":" + convert<str>(from.port)
+
+fn peer_of(stream: TcpStream) -> str {
+    when modified(stream) { return text_of(stream.peer) }
+}
+
+fn first_of(words: dict<i64, str>) -> str {
+    when modified(words) { for key, one in delta_value(words).updated { return one } }
+}
+
+fn peers(to: atomic<TcpAddress>) -> str {
+    let came_in = first_of(map(peer_of, tcp_listen(HERE).streams))
+    return whole(peer_of(ok_value(tcp_connect(to).outcome)) + " " + came_in)
+}
+
+/**
+`peer` is the address that was given to `tcp_connect`, or the one a connection came from.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-17
+*/
+test a_stream_knows_its_other_side {
+    bind tcp_service
+    bind memory_network
+    assert eval peers(to: [5us: HERE]) == [500us: "here:1 client:5"]
 }

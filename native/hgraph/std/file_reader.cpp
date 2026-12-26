@@ -74,6 +74,7 @@ struct FileReader::Run {
     LineReader lines;
     std::vector<char> buffer;
     File file;
+    File next_file;                // replacement held open while draining `file`
     std::uint64_t offset = 0;      // how far `file` has been read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
@@ -95,12 +96,13 @@ struct FileReader::Run {
     }
 
     void close() {
+        next_file = File();
         if (!file) return;
         file = File();
         event(FileEvent::closed);
     }
 
-    // The file is released before the failure is given: a reset may start the reader
+    // The files are released before the failure is given: a reset may start the reader
     // again as soon as it is.
     bool fail(const FileFailure& what) {
         close();
@@ -118,8 +120,9 @@ struct FileReader::Run {
 
     Opened open_name() const {
         const std::string what = "cannot open " + options.file_name;
-        // The system reads a name up to its first NUL, which would be another file's.
-        if (options.file_name.find('\0') != std::string::npos) {
+        // An empty name can never name a file, and the system reads a name up to its
+        // first NUL, which would be another file's.
+        if (options.file_name.empty() || options.file_name.find('\0') != std::string::npos) {
             return {File(), system_failure("std.file.open", what, EINVAL)};
         }
         // Without O_NONBLOCK, the open of a pipe waits for a writer.
@@ -221,24 +224,34 @@ struct FileReader::Run {
     // The other file that has the name now, or why it cannot be read. Neither while the
     // open file has the name, or none has: the open one is kept. Each look that is at the
     // open file, also by its name, minds its size: by the next read, a late write may hide
-    // that the file was cut.
-    Opened replacement() {
+    // that the file was cut. Gives nothing where reading the open file failed or stopped.
+    std::optional<Opened> replacement() {
         struct stat open{};
         struct stat named{};
-        bool known = ::fstat(file.descriptor(), &open) == 0;
-        if (known) rewind(open);
-        if (known && ::stat(options.file_name.c_str(), &named) == 0 && same_file(named, open)) {
+        if (::fstat(file.descriptor(), &open) != 0) {
+            read_failed(errno);
+            return std::nullopt;
+        }
+        rewind(open);
+        if (stopped()) return std::nullopt;
+        if (::stat(options.file_name.c_str(), &named) == 0 && same_file(named, open)) {
             rewind(named);
-            return {};
+            return Opened{};
         }
         Opened next = open_name();
         // It may have been cut and renamed since the first look.
-        known = ::fstat(file.descriptor(), &open) == 0;
-        if (known) rewind(open);
+        if (::fstat(file.descriptor(), &open) != 0) {
+            const int error = errno;
+            next = {};
+            read_failed(error);
+            return std::nullopt;
+        }
+        rewind(open);
+        if (stopped()) return std::nullopt;
         // The name may have come back to the open file between the two looks.
-        if (known && next.file && same_file(next.found, open)) {
+        if (next.file && same_file(next.found, open)) {
             rewind(next.found);
-            return {};
+            return Opened{};
         }
         return next;
     }
@@ -250,10 +263,13 @@ struct FileReader::Run {
             Opened first = open_name();
             if (first.error) return fail(*first.error);
             if (first.file) {
+                if (stopped()) return false;
                 begin(std::move(first.file));
+                if (stopped()) return false;
                 output.status(FileStatus::connected);
                 return true;
             }
+            if (stopped()) return false;
             if (!waiting) output.status(FileStatus::connecting);
             waiting = true;
             event(FileEvent::absent);
@@ -268,6 +284,7 @@ struct FileReader::Run {
         close();
         if (stopped()) return;
         output.end();
+        if (stopped()) return;
         output.status(FileStatus::not_connected);
     }
 
@@ -275,16 +292,19 @@ struct FileReader::Run {
         while (read_to_end()) {
             // Held open from here, so that it is read even where a third file takes the
             // name during the last read of the old one.
-            Opened next = replacement();
-            if (next.file || next.error) {
+            auto next = replacement();
+            if (!next) return;
+            if (next->file || next->error) {
+                next_file = std::move(next->file);
                 event(FileEvent::replaced);
                 if (!read_to_end()) return;
-                if (next.error) {
-                    fail(*next.error);
+                if (next->error) {
+                    fail(*next->error);
                     return;
                 }
+                File ready = std::move(next_file);
                 close();
-                begin(std::move(next.file));
+                begin(std::move(ready));
                 continue;
             }
             if (!wait()) return;
@@ -292,6 +312,7 @@ struct FileReader::Run {
     }
 
     void read() {
+        restart();
         buffer.resize(std::max<std::size_t>(options.read_size, 1));
         if (open_first()) {
             if (options.follow) {
