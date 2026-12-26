@@ -547,38 +547,38 @@ Whole reads can fail (END-8). Preserve the flags.
 
 ## 8. locator · Registration and takeover
 
-**Agreed.** A competing claim triggers an immediate check even after a
-heartbeat. Success rejects the claimant. Failure allows takeover without
-waiting for expiry.
+**Agreed.** On a rival claim check the holder at once, even after a
+heartbeat. Failure permits takeover.
 
 **Proposed.** Register fresh process and implementation starts, listen and
 advertised addresses, dial direction and carriers. List one provider
 with route, role, selection, optional zone and rising 64-bit grant.
 
-Serialise claims by name. B wants `shop`, held by A under 41.
+1. B claims `shop`. Challenge A's serving graph. Authenticate by nonce,
+   name, both starts and grant 41.
+2. A timely reply rejects B until withdrawal or evidence of loss.
+   Silence lets B replace 41 with 42. C waits and challenges the winner.
+3. In one durable commit, verify B's epoch is still live, this exact
+   attempt and nonce are pending and A still holds 41, then store counter,
+   grant with both starts or withdrawal, watch revision and decision.
+   Only then reply. Recheck before activation or renewal.
 
-1. Challenge A's serving graph directly. Authenticate its reply by nonce,
-   name, both starts and 41.
-2. Timely answer rejects B as duplicate. Retry after withdrawal or
-   evidence of loss. On failure replace only 41 with 42. Recheck on change.
-   C waits and challenges the winner.
-3. Durably commit counter, current grant with both starts or withdrawal
-   per name, watch revision and decision together before replying.
-   Recheck before activation or renewal.
+Retry at 500 ms. Count replies through 1 s on the locator clock (two warm
+2G rounds). At 900 ms A wins, at 1,100 ms it is late. Extend for cold
+setup and retransmission.
 
-Allow two warm 2G rounds. Retry at 500 ms. Count replies through expiry
-on the locator clock. At 900 ms A wins, at 1,100 ms it is late. Add cold
-setup and retransmission time or risk false takeover.
-
-**Lost reply.** Scope attempts by name, both claimant starts and issued
-epoch across reconnects. Bound active scopes. Allow one claim at a time
+**Lost reply.** Serialise claims per name. Bound active scopes (name,
+both claimant starts, epoch) across reconnects. Allow one claim at a time
 in rising sequence. Save inputs and decision for exact retries. Reject
-conflicts and old numbers. On acknowledgement keep only the sequence floor.
+conflicts and old numbers. After acknowledgement (ACK) keep only the
+sequence floor.
 
-Issue rising epochs with fixed expiry. At expiry or locator restart
-durably revoke them before freeing even unacknowledged records. Accept
-only active epochs. Recover a current grant by name and both starts
-without a contest. Replaying 42 cannot displace 43.
+Issue rising epochs with fixed expiry. Expiry or locator restart cancels
+undecided claims. Durably revoke epochs before freeing even unacknowledged
+records. Ignore old timers and replies. Require a new claim in a live epoch.
+Challenge even a silent current holder with a fresh nonce and full interval.
+Committed grants survive. Recover only the current grant by name and both
+starts without a contest. Replaying 42 cannot displace 43.
 
 ### When the locator disappears
 
@@ -586,28 +586,29 @@ without a contest. Replaying 42 cannot displace 43.
 self-stop option. New registrations and lookups wait visibly. Each
 process registers again automatically with its identity and grant.
 
-**Proposed.** Stagger reports randomly over 0–2 s. Retry until confirmed.
-Collect for 20 s before granting new ownership. Even during collection
-publish a route only for a report matching the durable current grant and
-both starts. Reject retired, withdrawn, unissued or mismatched claims.
-If 41 alone returns after 42, publish no route. Tell 41 to end only that
-service. On a new claim challenge even a silent holder. Repeat interrupted checks.
+**Proposed.** Randomise reports over 0–2 s. Retry until confirmed.
+Collect for 20 s before granting new ownership. Even during collection,
+routes require the durable current grant and both starts. Reject retired,
+withdrawn, unissued or mismatched grants. If 41 alone returns after 42,
+give no route. Tell 41 to end only that service.
 
 On missing or rolled-back history suspend publication and grants.
 Fence old authorities, holders and retries. Recover a higher range
 outside restored storage. Never wrap.
 
-**Watch.** Snapshot and subscribe at one revision. Each snapshot and
-change carries the durable record (grant and both starts, withdrawn or
-never granted) and an optional route. Without a report, matching 41 keeps
-its binding, queue and cached retry. On 42 or withdrawal retire 41 (§6)
-before acknowledging. New callers wait for a route.
+**Watch.** Snapshot and subscribe at one revision. Advance it on every
+owner or route change. Send the durable grant and both starts, withdrawal
+or no prior grant, plus any route. Retire 41 on 42 or withdrawal (§6) before ACK.
 
-Apply once in order, then acknowledge. Acknowledge duplicates again.
-Bound history. Retry even the last change until acknowledged. Require the
-current revision on traffic or idle heartbeats within D. On gap, overflow,
-restart or expiry show watch loss and resnapshot while serving. Test
-41 → 42 → 43 losing 42 and 43 separately.
+At v1 (41, no route) keep the matching binding, queue and cached retry.
+New lookups wait. Even after ACK, A's report creates v2 (41, route).
+Wake each waiter once. A late v1 or its ACK cannot undo v2 or stop retries.
+
+Apply once in order before ACK. Retry each revision until acknowledged.
+Acknowledge duplicates again. Bound history. Require the current revision
+on traffic or idle heartbeats within D. On gap, overflow, restart or expiry
+show watch loss and resnapshot while serving. Test 41 → 42 → 43 losing 42
+and 43 separately.
 
 **Orders during a partition.** A may still serve isolated clients. For
 strict effects check and commit atomically with grant changes or durably
