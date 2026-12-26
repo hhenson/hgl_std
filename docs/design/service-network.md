@@ -1,7 +1,7 @@
 # A network for HGL services
 
-**Proposal for #127, pending owner acceptance.** The owner's decisions
-are marked **Agreed**. Other rules and API spellings are **proposed**.
+**Design for #127.** The owner's decisions are marked **Agreed**.
+Other rules and API spellings are **proposed**.
 All sizes, counts, rates and times are settings. The figures are unmeasured.
 
 ## One checkout, local or remote
@@ -324,6 +324,12 @@ ticks and back.
 name (module and type). At channel open, `shop.Price` matches neither
 `market.Price` nor `shop.Delay`, even with identical fields and codecs.
 
+**Agreed.** V1 requires identical fields in both directions. Refuse a
+mismatch at channel open with the field path and both types, for example
+`Quote.ask` (absent versus `Price?`). A future version could let a reader
+treat a missing `ask` as null. A reader without `ask` must always reject
+a sender that declares it.
+
 **Proposed.** Select by type from the binding's table even inside a
 dictionary. Default unless overridden. Reject ambiguity. The struct
 codec writes the name in the descriptor and omits it from each value.
@@ -333,9 +339,6 @@ results, errors and deltas. Include qualified names, type arguments,
 ordered field names, nested types, cases, codec names and byte formats.
 Start on a match. Otherwise exchange descriptors.
 Refuse with the first differing path and both types. Always validate bytes.
-
-**Proposed field rule for v1 (#127).** Require identical fields on both
-sides. Reject even an extra optional `Quote.ask`.
 
 Before credit, bound encoded bytes and decoded space including workspace
 from type limits or size metadata, without encoding. Require this of
