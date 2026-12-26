@@ -314,7 +314,11 @@ If unstable, copy privately and validate or refuse.
 ## 5. codec · Pause inside a value
 
 **Agreed.** Compare types independently of library releases. Serialise in
-blocks and resume exactly where the last block ended.
+blocks and resume exactly where the last block ended. The `codec<T>()`
+operator returns a plain `Codec<T>` value with the codec name, byte format
+number and paired functions for resumable encoding and decoding. `via`
+builds that value from two ordinary conversions, such as `Price` to `i64`
+ticks and back.
 
 **Proposed.** Select by type from the binding's table even inside a
 dictionary. Default unless overridden. Reject ambiguity. Compare short
@@ -323,9 +327,9 @@ deltas. Include ordered field names, nested types, cases and codec names
 and byte formats. Start on a match. Otherwise exchange descriptors.
 Refuse with the first differing path and both types. Always validate bytes.
 
-**Three recommendations remain open on #127.** The table builder pairs
-both directions in one `codec<T>()` operator. The struct descriptor uses
-qualified name and type arguments, distinguishing `Price` from `Delay`.
+**Two recommendations remain open in this draft (#127).** The struct
+descriptor uses qualified name and type arguments, distinguishing
+`Price` from `Delay`.
 The v1 field comparison rejects even an extra optional `Quote.ask`.
 
 Before credit, bound encoded bytes and decoded space including workspace
