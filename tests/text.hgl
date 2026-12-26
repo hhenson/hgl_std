@@ -24,6 +24,8 @@ fn cut_from(line: str, begin: i64) -> str => slice(line, begin)
 
 fn sought_at(text: str, sought: str) -> i64? => find(text, sought)
 
+fn octets_sought_at(data: bytes, sought: bytes) -> i64? => find(data, sought)
+
 fn holds(text: str, sought: str) -> bool => contains(text, sought)
 
 fn starts(text: str, prefix: str) -> bool => starts_with(text, prefix)
@@ -45,6 +47,11 @@ struct Word { text: str }
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: Word, begin: i64, end: i64? = null) -> Word
     => Word(text: slice{closed: closed}(sequence.text, begin, end))
 
+# The same for `find`.
+impl const fn find(sequence: Word, sought: Word) -> i64? => find(sequence.text, sought.text)
+
+const fn octets(text: str) -> bytes => convert<bytes>(text)
+
 # Rejection case, STDTEXT-10: `closed` is fixed where the graph is built.
 fn cut_as_told(line: str, closed: ClosedEnds) -> str {
     # expect-error(phase, "connection.as_constant")
@@ -60,6 +67,11 @@ const fn slice_unchecked(text: str) -> str {
 const fn find_unchecked(text: str) -> i64? {
     # expect-error(module, "import.private")
     return module_text::find_text(text, "a")
+}
+
+const fn find_bytes_unchecked(data: bytes) -> i64? {
+    # expect-error(module, "import.private")
+    return module_text::find_bytes(data, data)
 }
 
 const fn trim_unchecked(text: str) -> str {
@@ -342,6 +354,44 @@ test find_gives_the_first_match {
 }
 
 /**
+In `bytes` a position counts octets, and a match is one of octets: the second
+half of a character is found too.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-12, STDTEXT-13, STDTEXT-16
+*/
+test find_in_bytes_counts_octets {
+    assert find(octets("é=7"), octets("=")) == 2
+    assert find(octets("→😀é"), octets("é")) == 7
+    assert find(octets("path=a=b"), octets("=")) == 4
+    assert find(octets("a\r\nb\r\n"), octets("\r\n")) == 1
+    assert find(octets("aab"), octets("ab")) == 1
+    assert find(octets("abc"), octets("B")) == null
+    assert find(octets("abc"), octets("abcd")) == null
+    assert find(octets("abc"), octets("abc")) == 0
+    assert find(octets("abc"), octets("")) == 0
+    assert find(octets(""), octets("")) == 0
+    assert find(octets(""), octets("a")) == null
+}
+
+/**
+A type of a program's own takes `find` once it has a candidate.
+
+Status:
+    proposed
+
+Rules:
+    STDTEXT-23
+*/
+test find_takes_a_type_of_a_programs_own {
+    assert find(Word(text: "path=a"), Word(text: "=")) == 4
+    assert find(Word(text: "path"), Word(text: "=")) == null
+}
+
+/**
 `contains` is true where `find` gives a position, and `starts_with` where it
 gives 0: both for an empty second argument.
 
@@ -450,6 +500,9 @@ Rules:
 test find_lifts_onto_connections {
     assert eval sought_at(text: ["a=1", "b", _], sought: ["=", _, ""]) == [1, null, 0]
     assert eval sought_at(text: ["a=1", _, "b=2"], sought: ["=", _, _]) == [1, _, 1]
+    assert eval octets_sought_at(data: [octets("é=1"), octets("b"), _], sought: [octets("="), _, octets("")]) ==
+        [2, null, 0]
+    assert eval octets_sought_at(data: [octets("a=1"), _, octets("b=2")], sought: [octets("="), _, _]) == [1, _, 1]
     assert eval holds(text: ["ab", "b", _, "a"], sought: ["b", _, _, _]) == [true, true, _, false]
     assert eval starts(text: ["ab", _, "ac"], prefix: [_, "a", _]) == [_, true, true]
 }

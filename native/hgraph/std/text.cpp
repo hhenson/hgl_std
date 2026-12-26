@@ -3,6 +3,7 @@
 #include "text.hpp"
 
 #include "lower_table.hpp"
+#include "octet_search.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -186,6 +187,17 @@ namespace hgl_native::std_hgl::text_hgl::n_
     const auto found = text_hgl.find(sought_hgl);
     if (found == ::hgraph::Str::npos) return ::std::nullopt;
     return characters(std::string_view(text_hgl).substr(0, found));
+}
+
+// STDTEXT-12, STDTEXT-13, STDTEXT-16.
+::std::optional<::hgraph::Int> find_bytes_hgl(const ::hglrt::bytes& data_hgl, const ::hglrt::bytes& sought_hgl)
+{
+    const auto sought = sought_hgl.in_one_block();  // which copies nothing where it is one
+    ::hgl_std::OctetSearch search(*sought.one_block());
+    data_hgl.each_block([&search](::std::string_view block) { search.feed(block); });
+    const auto found = search.found();
+    if (!found) return ::std::nullopt;
+    return static_cast<::hgraph::Int>(*found);
 }
 
 // STDTEXT-15.

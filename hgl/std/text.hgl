@@ -1,4 +1,4 @@
-/** Text: what is done with a text's characters. */
+/** Text: what is done with a text's characters. `find` searches `bytes` too. */
 module std.text
 
 errors {
@@ -101,21 +101,33 @@ impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64, end:
     => slice_text(sequence, closed == .begin || closed == .both, closed == .end || closed == .both, begin, end)
 
 /**
-The position of the first `sought` in `text`, or null where there is none.
+The position of the first `sought` in `sequence`, or null where there is none.
 
-The position counts characters, Unicode code points, from 0, and not bytes.
-Text is matched exactly as written: no pattern, no change of case, and no
-Unicode normalisation.
+It is matched exactly as written: no pattern.
+
+Type Args:
+    S: The type of the sequence. `std.text` has candidates for `str` and
+        `bytes`.
+
+Args:
+    sequence: What is searched, from its start.
+    sought: What to find. An empty one is found at 0.
+
+Returns:
+    The position at which the first match begins, counted from 0, or null.
+
+Rules:
+    STD-17, STDTEXT-12, STDTEXT-13, STDTEXT-16, STDTEXT-23
+*/
+export operator find<S>(sequence: S, sought: S) -> i64?
+
+/**
+The first match in a text. The position counts characters, Unicode code
+points, and not bytes. There is no change of case and no Unicode
+normalisation.
 
 On a connection `find` is its lift: it is evaluated at each tick of an input
 once all are valid, and writes the result, an equal one included.
-
-Args:
-    text: The text to search, from its start.
-    sought: The text to find. An empty one is found at 0.
-
-Returns:
-    The position of the first character of the first match, or null.
 
 Examples:
     ~~~hgl
@@ -126,7 +138,25 @@ Examples:
 Rules:
     STD-37, STDTEXT-12, STDTEXT-13, STDTEXT-16, STDTEXT-17
 */
-export const fn find(text: str, sought: str) -> i64? => find_text(text, sought)
+impl const fn find(sequence: str, sought: str) -> i64? => find_text(sequence, sought)
+
+/**
+The first match in `bytes`. The position counts octets. A match may lie in
+several blocks of `sequence`: where a block begins and ends changes no result.
+
+On a connection `find` is its lift: it is evaluated at each tick of an input
+once all are valid, and writes the result, an equal one included.
+
+Examples:
+    ~~~hgl
+    assert find(convert<bytes>("é=7"), convert<bytes>("=")) == 2
+    assert find(convert<bytes>("path"), convert<bytes>("=")) == null
+    ~~~
+
+Rules:
+    STD-37, STDTEXT-12, STDTEXT-13, STDTEXT-16, STDTEXT-17
+*/
+impl const fn find(sequence: bytes, sought: bytes) -> i64? => find_bytes(sequence, sought)
 
 /**
 True where `sought` is somewhere in `text`, matched exactly as written.

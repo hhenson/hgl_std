@@ -47,7 +47,7 @@ built on, and its minimum (STD-24, FND-12).
 and `normal_cdf`, over natives of its own.
 
 `std.text` has `split`, `slice`, `find`, `contains`, `starts_with`, `trim` and
-`lower`, over natives of its own.
+`lower`, over natives of its own. `find` searches `bytes` too.
 
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.
