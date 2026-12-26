@@ -476,8 +476,8 @@ public:
         say();
     }
 
-    void send(TcpCommands&& commands) {
-        Cycle cycle{Clock::now(), std::move(commands), {}};
+    void send(TcpCommands&& commands, Time at) {
+        Cycle cycle{at, std::move(commands), {}};
         const std::lock_guard lock(mutex_);
         if (mail_.stopping) return;
         // What waited when the cycle began, of each stream it sends on (STDSOCKET-5).
@@ -723,7 +723,7 @@ public:
         if (thread_.joinable()) thread_.join();
     }
 
-    void send(TcpCommands&& commands) { mailbox_->send(std::move(commands)); }
+    void send(TcpCommands&& commands) { mailbox_->send(std::move(commands), current_time()); }
     // The thread may be held in `give` for long, so the searches do not wait for it.
     void stop() {
         mailbox_->stop();
@@ -731,6 +731,8 @@ public:
     }
 
 private:
+    Time current_time() const { return options_.manual_time ? options_.manual_time() : Clock::now(); }
+
     // ---- The socket's thread ----
 
     void run() {
@@ -931,7 +933,7 @@ private:
         stream.finishing = true;
         // This side may have ended long ago. What comes is dropped from now on, and for as
         // long as after an end that is written now.
-        stream.drain_until = Clock::now() + options_.drain_time;
+        stream.drain_until = current_time() + options_.drain_time;
         begin_to_wait(stream);
         drop_held(stream);
         // A failure that waited behind those bytes is given now, and ends it.
@@ -951,7 +953,7 @@ private:
     }
 
     void begin_to_wait(Stream& stream) {
-        stream.moved = Clock::now();
+        stream.moved = current_time();
         stream.noticed = false;
     }
 
@@ -1043,7 +1045,7 @@ private:
     void ask_next(Stream& stream) {
         while (stream.next < stream.addresses.size()) {
             const Address& address = stream.addresses[stream.next];
-            const auto now = Clock::now();
+            const auto now = current_time();
             if (now >= stream.until) {
                 stream.why = numbers_of(address).host + " could not be asked in time";
                 break;
@@ -1051,6 +1053,11 @@ private:
             const auto left = static_cast<std::int64_t>(stream.addresses.size() - stream.next);
             stream.address_until = now + (stream.until - now) / left;
             ++stream.next;
+            if (options_.pending_socket) {
+                stream.socket = Descriptor(options_.pending_socket());
+                place(TcpPlace::asked, stream.number);
+                return;
+            }
             stream.socket = Descriptor(::socket(address.family, SOCK_STREAM, 0));
             if (!stream.socket) {
                 stream.why = numbers_of(address).host + ": " + text_of(errno);
@@ -1170,7 +1177,7 @@ private:
                 if (errno == EINTR) continue;
                 // The system has no room for another: it is asked again later.
                 if (!would_wait(errno) && errno != ECONNABORTED) {
-                    accept_at_ = Clock::now() + options_.accept_again;
+                    accept_at_ = current_time() + options_.accept_again;
                 }
                 return;
             }
@@ -1413,7 +1420,7 @@ private:
                 // One that takes nothing of some bytes is full too.
                 if (count == 0 || would_wait(errno)) {
                     stream.blocked = true;
-                    stream.try_at = Clock::now() + options_.write_again;
+                    stream.try_at = current_time() + options_.write_again;
                     place(TcpPlace::full, stream.number);
                     break;
                 }
@@ -1433,7 +1440,7 @@ private:
         if (stream.unsent.empty() && !stream.shut && (stream.end_asked || stream.finishing)) {
             if (::shutdown(stream.socket.get(), SHUT_WR) != 0) return lost(stream, errno, true);
             stream.shut = true;
-            stream.drain_until = Clock::now() + options_.drain_time;
+            stream.drain_until = current_time() + options_.drain_time;
         }
     }
 
@@ -1465,7 +1472,7 @@ private:
 
     // What the time, the program and the system's last word allow of each stream.
     void work() {
-        const auto now = Clock::now();
+        const auto now = current_time();
         for (auto& [number, stream] : streams_) {
             advance_to(stream, now);
             if (stream.failure && nobody_receives(stream)) drop_held(stream);
@@ -1607,7 +1614,7 @@ private:
     void wait() {
         looked_.clear();
         looked_.push_back({mailbox_->descriptor(), POLLIN, 0});
-        const auto now = Clock::now();
+        const auto now = current_time();
         Time until = std::exchange(again_, false) ? now : never;
         const bool asks = now >= breaks_at_;
         if (!asks) until = std::min(until, breaks_at_);
@@ -1633,7 +1640,9 @@ private:
         }
 
         int timeout = -1;
-        if (until != never) {
+        if (until <= now) {
+            timeout = 0;
+        } else if (until != never && !options_.manual_time) {
             const auto left = std::chrono::ceil<std::chrono::milliseconds>(until - now).count();
             timeout = static_cast<int>(std::clamp<long long>(left, 0, 3'600'000));
         }
@@ -1651,7 +1660,7 @@ private:
                     if (found != streams_.end()) lost(found->second, error, false);
                 });
                 if (failed != 0) {
-                    if (std::exchange(breaks_at_, Clock::now() + options_.breaks_again) == Time::min()) {
+                    if (std::exchange(breaks_at_, current_time() + options_.breaks_again) == Time::min()) {
                         output_.log("std.socket: the system does not say which connections broke: " +
                                     text_of(failed));
                     }
