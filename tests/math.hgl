@@ -252,7 +252,7 @@ test exp_and_ln_follow_ieee {
 /**
 `normal_cdf` gives the fraction at or below a value, of the distribution with
 mean 0 and deviation 1 unless a setting says otherwise. Each setting can be
-given alone.
+given alone. A difference too large for an `f64` can still be two deviations.
 
 Rules:
     STDMATH-16, STDMATH-20
@@ -267,6 +267,9 @@ test normal_cdf_gives_the_fraction_at_or_below {
     assert normal_cdf{mean: 100.0, standard_deviation: 15.0}(130.0) =={rel: 1e-12} 0.9772498680518208
     assert normal_cdf{mean: 3.0}(5.0) =={rel: 1e-12} 0.9772498680518208
     assert normal_cdf{standard_deviation: 2.0}(4.0) =={rel: 1e-12} 0.9772498680518208
+    assert normal_cdf{mean: -1e308, standard_deviation: 1e308}(1e308) =={rel: 1e-12} 0.9772498680518208
+    assert normal_cdf{mean: 1e308, standard_deviation: 1e308}(-1e308) =={rel: 1e-12} 0.0227501319481792
+    assert normal_cdf{mean: 1e308, standard_deviation: 0.5}(1e308) == 0.5
 }
 
 /**
