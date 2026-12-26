@@ -108,28 +108,19 @@ bool in(const table::Range (&ranges)[Size], char32_t character)
     return range != nullptr && character <= range->last;
 }
 
-// Unicode's condition Final_Sigma for the sigma at [begin, end): before it a cased
-// character and then only case-ignorable ones, and after it no such sequence, read
-// the other way. A character can be both, and is then taken as cased. Each search
-// stops at the next cased character, a sigma among them, so a text is read at most
-// three times.
+// Unicode's Final_Sigma skips case-ignorable characters on both sides, even
+// those that are also cased. Each search stops at another sigma at the latest.
 bool final_sigma(std::string_view text, std::size_t begin, std::size_t end)
 {
-    bool after_cased = false;
-    while (!after_cased && begin > 0)
-    {
-        const auto character = previous(text, begin);
-        after_cased = in(table::cased, character);
-        if (!after_cased && !in(table::case_ignorable, character)) break;
-    }
-    if (!after_cased) return false;
-    while (end < text.size())
-    {
-        const auto character = next(text, end);
-        if (in(table::cased, character)) return false;
-        if (!in(table::case_ignorable, character)) break;
-    }
-    return true;
+    const auto nearest_is_cased = [text](std::size_t at, std::size_t limit, auto read) {
+        while (at != limit)
+        {
+            const auto character = read(text, at);
+            if (!in(table::case_ignorable, character)) return in(table::cased, character);
+        }
+        return false;
+    };
+    return nearest_is_cased(begin, 0, previous) && !nearest_is_cased(end, text.size(), next);
 }
 
 void append_lower(::hgraph::Str& text, char32_t character)

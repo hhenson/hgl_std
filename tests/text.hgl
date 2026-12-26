@@ -566,8 +566,13 @@ test lower_knows_a_final_sigma {
     assert lower("ΑΣ'Α") == "ασ'α"
     assert lower("Α\u{301}Σ\u{301}") == "α\u{301}ς\u{301}"
     assert lower("1Σ") == "1σ"
-    # U+02B0 is both cased and case-ignorable, and counts as cased.
-    assert lower("\u{2b0}Σ") == "\u{2b0}ς"
+    # Skip U+02B0 and U+0345 on either side even though both are cased.
+    assert lower("\u{2b0}Σ") == "\u{2b0}σ"
+    assert lower("\u{345}Σ") == "\u{345}σ"
+    assert lower("ΑΣ\u{2b0}") == "ας\u{2b0}"
+    assert lower("ΑΣ\u{345}") == "ας\u{345}"
+    assert lower("Α\u{345}Σ\u{2b0}") == "α\u{345}ς\u{2b0}"
+    assert lower("ΑΣ\u{345}Α") == "ασ\u{345}α"
 }
 
 /**
