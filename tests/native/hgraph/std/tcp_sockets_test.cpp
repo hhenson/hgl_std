@@ -639,9 +639,10 @@ public:
         return lines_with(part);
     }
     int wrote_at_now() const { return wrote_at_.empty() ? -1 : wrote_at_.back(); }  // within `until`
-    std::vector<int> wrote_at_lines() {
+    // Of all lines so far: how many have `part`, and `wrote_at_`.
+    std::pair<int, std::vector<int>> lines_and_writes(const std::string& part) {
         const std::lock_guard lock(mutex_);
-        return wrote_at_;
+        return {lines_with(part), wrote_at_};
     }
     bool was_at(TcpPlace::Kind kind, std::int64_t number) {
         const std::lock_guard lock(mutex_);
@@ -1307,6 +1308,18 @@ void searches_that_nobody_waits_for() {
     }
 }
 
+// Says when a thread that has called `on_this_thread` ends.
+struct Leaves {
+    std::shared_ptr<Signal> gone;
+    ~Leaves() {
+        if (gone) gone->say();
+    }
+    static void on_this_thread(std::shared_ptr<Signal> gone) {
+        thread_local Leaves leaves;
+        leaves.gone = std::move(gone);
+    }
+};
+
 // An address that never answers leaves time for the one behind it (STDSOCKET-7).
 void an_address_that_never_answers() {
     Peer silent;
@@ -1462,27 +1475,23 @@ void an_address_that_is_listened_at_no_longer() {
 // A name is listened at with all of its addresses that this system has, and at one that it
 // has twice once.
 void a_name_that_is_listened_at() {
-    std::int64_t port = 0;
-    {
-        Peer free;
-        port = free.port();
-    }
     TcpSocketsOptions options;
     options.search = [](const std::string&) {
         return TcpFound{{"192.0.2.1", "127.0.0.1", "::1", "127.0.0.1", "::1"}, {}};
     };
     Program program(options);
     program.start();
-    program.listen({"a.name", port});
-    CHECK(program.port() == port);
+    // The system gives each listener a port of its own, so one too many shows.
+    program.listen({"a.name", 0});
     std::vector<std::unique_ptr<Far>> fars;
-    fars.push_back(far_to(port));
+    fars.push_back(far_to(program.port()));
     const int six = ::socket(AF_INET6, SOCK_STREAM, 0);
     const bool has_six = six >= 0 && ::bind(six, Name(AF_INET6, 0).get(), Name(AF_INET6, 0).length) == 0;
     if (six >= 0) ::close(six);
-    if (has_six) fars.push_back(far_to(port, AF_INET6));
+    if (has_six) fars.push_back(far_to(program.port(1), AF_INET6));
     program.wait_there(static_cast<std::int64_t>(fars.size()));
-    CHECK((program.told(1).on == TcpAddress{"a.name", port}));
+    CHECK((program.told(1).on == TcpAddress{"a.name", 0}));
+    program.settle();
     CHECK(program.times(TcpPlace::listening) == static_cast<int>(fars.size()));
     options.search = [](const std::string&) { return TcpFound{{}, "nowhere"}; };
     Program other(options);
@@ -2474,6 +2483,53 @@ void a_stream_that_breaks_counts_while_its_bytes_wait() {
     CHECK((program.said(2) == Said{"accepted", "ok e"}));
 }
 
+// The same while the program has the last of them, in a cycle that lasts. It breaks before
+// the piece is given, or after.
+void a_stream_that_breaks_counts_while_a_piece_is_out() {
+    for (const bool before : {false, true}) {
+        TcpSocketsOptions options;
+        options.max_connections = 1;
+        Program program(options);
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        program.keep_tokens();
+        bool kept = true;
+        if (before) {
+            program.say(&TcpCommands::pause, 1);
+            program.settle();
+            send_and_leave(program, *fars[0], 1, "a");
+            fars[0]->reset();
+            program.wait_place(TcpPlace::released, 1);
+            program.settle();
+            // Other systems may drop the bytes that a reset finds unread.
+            kept = program.said(1) == Said{"accepted"};
+#ifdef __linux__
+            CHECK(kept);
+#endif
+            program.say(&TcpCommands::resume, 1);
+            if (kept) program.wait_bytes(1, 1);
+        } else {
+            CHECK(fars[0]->send("a"));
+            program.wait_bytes(1, 1);
+            fars[0]->reset();
+            program.wait_place(TcpPlace::released, 1);
+        }
+        const auto next = far_to(program.port());
+        CHECK(next->send("e"));
+        program.settle();
+        if (kept) {
+            CHECK((program.said(1) == Said{"accepted", "ok a"}));
+            CHECK(program.said(2).empty());
+        }
+        program.let_tokens_go();
+        program.wait_bytes(2, 1);
+        CHECK((program.said(2) == Said{"accepted", "ok e"}));
+        CHECK((program.said(1) == (kept ? Said{"accepted", "ok a", "err std.socket.read", "over"}
+                                        : Said{"accepted", "err std.socket.read", "over"})));
+    }
+}
+
 // After the other side's end it is a failure to write (STDSOCKET-12).
 void a_write_after_the_other_side_has_gone() {
     Program program;
@@ -2511,6 +2567,61 @@ void bytes_before_a_failure() {
     program.wait_over(1);
     CHECK(program.told(1).data == some_bytes(50'000));
     CHECK(program.said(1)[2] == "err std.socket.write");
+}
+
+// Many more of them than may be read (STDSOCKET-2). The rest stays with the system until there
+// is room, and the connection is kept for it. It goes at once where nobody will take it.
+void more_bytes_before_a_failure_than_may_be_read() {
+    constexpr std::size_t size = 2'000;
+    enum { resumes, leaves, finishes, closes, stops };
+    for (const auto then : {resumes, leaves, finishes, closes, stops}) {
+        const auto buffers = std::make_shared<Buffers>();
+        TcpSocketsOptions options;
+        options.max_connections = 1;
+        options.max_queued_bytes = 2;
+        options.max_piece = 1;
+        options.buffer = [buffers] { return std::make_unique<CountedBuffer>(buffers, 8); };
+        Program program(options);
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        program.send(1, "", true);
+        CHECK(fars[0]->read_to_end().empty());
+        program.say(&TcpCommands::pause, 1);
+        program.settle();
+        CHECK(fars[0]->send(some_bytes(size)));
+        fars[0]->end_and_leave();
+        program.settle();
+        program.send(1, "too late");
+        program.settle();
+        CHECK((program.said(1) == Said{"accepted"}));
+        CHECK(!program.was_at(TcpPlace::released, 1));
+        const auto next = far_to(program.port());
+        program.settle();
+        CHECK(program.said(2).empty());
+        if (then == resumes) program.say(&TcpCommands::resume, 1);
+        if (then == leaves) program.say(&TcpCommands::leave, 1);
+        if (then == finishes) program.say(&TcpCommands::finish, 1);
+        if (then == closes) program.say(&TcpCommands::close, 1);
+        if (then == stops) {
+            program.stop();
+            CHECK(next->read_to_end().empty());  // the listener has gone, and it with that
+        } else {
+            program.wait_over(1);
+            program.wait_there(2);
+        }
+        program.wait_place(TcpPlace::released, 1);
+        // Two that are read, and one that is kept for its memory.
+        CHECK(buffers->most <= 3);
+        const auto told = program.told(1);
+        if (then == resumes) CHECK(told.data == some_bytes(size));
+        if (then == resumes || then == leaves || then == finishes) {
+            CHECK(told.said.size() == (then == resumes ? 4u : 3u));
+            CHECK(told.said[told.said.size() - 2] == "err std.socket.write");
+        }
+        if (then == closes) CHECK((told.said == Said{"accepted", "over"}));
+        if (then == stops) CHECK((told.said == Said{"accepted"}));
+    }
 }
 
 // ---- Streams that are closed ----
@@ -2691,10 +2802,10 @@ void nothing_moves() {
     program.until([&] { return program.wrote_at_now() >= read; });
     // The rule is about time: where nothing is written, three times as long gives no other.
     CHECK(!Signal().wait_for(300ms));
-    const auto wrote = program.wrote_at_lines();
+    const auto [lines, wrote] = program.lines_and_writes("has taken nothing for");
     CHECK(wrote.size() >= 2);
     CHECK(std::adjacent_find(wrote.begin(), wrote.end(), std::greater_equal<>()) == wrote.end());
-    CHECK(program.lines("has taken nothing for") == static_cast<int>(wrote.size()));
+    CHECK(lines == static_cast<int>(wrote.size()));
     CHECK(!program.told(1).failed);
 }
 
@@ -2775,7 +2886,7 @@ void a_start_after_an_end_was_given() {
     CHECK((program.said(1) == Said{"accepted", "end", "err std.socket.write", "over"}));
 }
 
-// Holds one call of `give` back, and writes all of them down.
+// Holds one call of `give` back, and writes all of them down. It lets no token go.
 class Holds final : public TcpSocketsOutput {
 public:
     void give(TcpNews&& news) override {
@@ -2786,6 +2897,7 @@ public:
         if (news.not_listening) line += " not listening";
         if (news.over) line += " over";
         said_.push_back(line);
+        tokens_.push_back(news.token);
         changed_.notify_all();
         changed_.wait(lock, [this] { return said_.size() != holds_; });
     }
@@ -2807,6 +2919,7 @@ private:
     std::condition_variable changed_;
     std::size_t holds_ = 0;
     Said said_;
+    std::vector<std::shared_ptr<void>> tokens_;
 };
 
 // After a stop no more is given than the call that is under way, and the next start tells the
@@ -2900,6 +3013,127 @@ void a_stop_before_an_end_is_told() {
     CHECK((output.wait_for(5) == Said{"1 opened", "2 opened", "1 over", "2 std.socket.read", "2 over"}));
 }
 
+// What was sent behind the socket's last look is let go once it has stopped, though the socket
+// is there still, and a token of it too.
+void a_stop_lets_go_of_what_was_sent() {
+    Peer peer;
+    peer.listen();
+    Holds output;
+    TcpSockets sockets({}, output);
+    sockets.start();
+    TcpCommands said;
+    said.connect.push_back({{}, peer.address()});
+    said.receive.push_back(1);
+    sockets.send(std::move(said));
+    const auto far = peer.accept();
+    CHECK(far->send("a"));
+    output.wait_for(2);  // it is open, and the piece has the token
+    output.hold(3);
+    said = {};
+    for (int each = 0; each < 2; ++each) said.connect.push_back({{}, {"127.0.0.1", 0}});
+    sockets.send(std::move(said));
+    output.wait_for(3);
+    const auto gone = std::make_shared<Signal>();
+    TcpData data = data_of(some_bytes(MiB));
+    data.owner = std::shared_ptr<const void>(data.owner.get(), [gone, held = data.owner](const void*) mutable {
+        held.reset();
+        gone->say();
+    });
+    const std::weak_ptr<const void> owner = data.owner;
+    said = {};
+    said.send.push_back({1, std::move(data), false});
+    sockets.send(std::move(said));
+    said = {};
+    sockets.stop();
+    CHECK(!owner.expired());
+    output.hold(0);
+    gone->wait();
+    CHECK(owner.expired());
+}
+
+// A search that waits for a thread is not begun after a stop, though the socket's own thread is
+// held in `give` and has not heard of it. With the only thread it could hold up the next start.
+void a_stop_while_a_search_waits() {
+    const auto go = std::make_shared<Signal>();
+    const auto begun = std::make_shared<Signal>();
+    const auto gone = std::make_shared<Signal>();
+    std::mutex mutex;
+    Said hosts;
+    Holds output;
+    TcpSocketsOptions options;
+    options.max_searches = 1;
+    options.search = [&, go, begun, gone](const std::string& host) {
+        Leaves::on_this_thread(gone);
+        {
+            const std::lock_guard lock(mutex);
+            hosts.push_back(host);
+        }
+        begun->say();
+        if (host == "slow") go->wait();
+        return TcpFound{{}, "nowhere"};
+    };
+    TcpSockets sockets(options, output);
+    sockets.start();
+    TcpCommands said;
+    said.connect.push_back({{}, {"slow", 80}});
+    sockets.send(std::move(said));
+    begun->wait();
+    output.wait_for(1);
+    output.hold(2);
+    said = {};
+    said.connect.push_back({{}, {"waits", 80}});
+    sockets.send(std::move(said));
+    output.wait_for(2);
+    sockets.stop();
+    go->say();
+    gone->wait();  // it has looked for another
+    {
+        const std::lock_guard lock(mutex);
+        CHECK((hosts == Said{"slow"}));
+    }
+    output.hold(0);
+}
+
+// The same for one that the socket would only ask for after the stop, in a cycle that is under
+// way then: the next start's own search is the first.
+void a_search_that_comes_after_a_stop() {
+    Signal listening;
+    Signal stopped;
+    std::mutex mutex;
+    Said hosts;
+    Holds output;
+    TcpSocketsOptions options;
+    options.max_searches = 1;
+    options.search = [&](const std::string& host) {
+        const std::lock_guard lock(mutex);
+        hosts.push_back(host);
+        return TcpFound{{}, "nowhere"};
+    };
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind != TcpPlace::listening) return;
+        listening.say();
+        stopped.wait();
+    };
+    TcpSockets sockets(options, output);
+    sockets.start();
+    TcpCommands said;
+    said.listen.push_back({"127.0.0.1", 0});
+    said.listen.push_back({"late", 80});
+    sockets.send(std::move(said));
+    listening.wait();
+    sockets.stop();
+    stopped.say();
+    sockets.start();
+    // Both listeners of before are told as failed, each with its end.
+    output.wait_for(4);
+    said = {};
+    said.listen.push_back({"next", 80});
+    sockets.send(std::move(said));
+    output.wait_for(6);
+    const std::lock_guard lock(mutex);
+    CHECK((hosts == Said{"next"}));
+}
+
 // A start that is over before the socket has looked once tells nothing, and forgets nothing:
 // the next one tells what was open before it.
 void starts_that_follow_at_once() {
@@ -2941,6 +3175,10 @@ public:
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [this] { return got_; });
     }
+    void let_go() {
+        const std::lock_guard lock(mutex_);
+        kept_.clear();
+    }
 
 private:
     std::mutex mutex_;
@@ -2960,6 +3198,41 @@ void a_token_that_outlives_the_socket() {
     sockets.send(std::move(said));
     CHECK(peer.accept()->send("a"));
     output.wait_for_a_piece();
+}
+
+// The last bytes of a stream that broke are taken, and the next cycle connects. There is room
+// for that, also where the socket hears of both at once (STDSOCKET-28).
+void a_connection_behind_the_last_bytes_of_one_that_broke() {
+    Peer peer;
+    peer.listen();
+    Signal waits;
+    Signal go;
+    TcpSocketsOptions options;
+    options.max_connections = 1;
+    options.on_place = [&, broke = false](TcpPlace place) mutable {
+        if (place.kind == TcpPlace::released) broke = true;
+        if (place.kind != TcpPlace::waiting || !broke) return;
+        waits.say();
+        go.wait();
+    };
+    Keeps output;
+    TcpSockets sockets(options, output);
+    sockets.start();
+    TcpCommands said;
+    said.connect.push_back({{}, peer.address()});
+    said.receive.push_back(1);
+    sockets.send(std::move(said));
+    const auto far = peer.accept();
+    CHECK(far->send("a"));
+    output.wait_for_a_piece();
+    far->reset();
+    waits.wait();
+    output.let_go();
+    said = {};
+    said.connect.push_back({{}, peer.address()});
+    sockets.send(std::move(said));
+    go.say();
+    peer.accept();
 }
 
 // An output that answers from inside `give`, on the socket's own thread, as is allowed.
@@ -3285,8 +3558,10 @@ const Test tests[] = {
     TEST(a_stream_that_breaks_and_nobody_receives_it),
     TEST(a_stream_that_breaks_before_it_is_used),
     TEST(a_stream_that_breaks_counts_while_its_bytes_wait),
+    TEST(a_stream_that_breaks_counts_while_a_piece_is_out),
     TEST(a_write_after_the_other_side_has_gone),
     TEST(bytes_before_a_failure),
+    TEST(more_bytes_before_a_failure_than_may_be_read),
     TEST(a_stream_that_is_closed),
     TEST(a_stream_that_finishes),
     TEST(a_side_that_does_not_end),
@@ -3301,8 +3576,12 @@ const Test tests[] = {
     TEST(a_stop_while_something_is_given),
     TEST(a_stop_while_a_start_tells_of_the_one_before),
     TEST(a_stop_before_an_end_is_told),
+    TEST(a_stop_lets_go_of_what_was_sent),
+    TEST(a_stop_while_a_search_waits),
+    TEST(a_search_that_comes_after_a_stop),
     TEST(starts_that_follow_at_once),
     TEST(a_token_that_outlives_the_socket),
+    TEST(a_connection_behind_the_last_bytes_of_one_that_broke),
     TEST(an_answer_from_inside_give),
     TEST(answers_from_inside_give_while_it_starts_again),
     TEST(starts_in_the_middle),
