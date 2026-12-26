@@ -58,8 +58,8 @@ change together as one change. Expect no ordering across streams.
 **Reconnect.** Checkout keeps the configured locator address, provider
 name `shop`, service `price` and wanted keys such as article 3. On first
 use or session loss it asks the locator for Shop's current endpoint,
-identity and grant. If the locator is down, retry only a broken binding
-at its cached address. Require the same process, implementation and grant.
+identity and grant. During locator loss only a broken binding may retry a
+still current route. Require the same process, implementation and grant.
 Otherwise wait for discovery. In a new session ask Shop to open `price`
 and assign a channel, then request a fresh sample for every wanted key. Even
 if `ip:port:channel_id` repeats, reject old traffic. Never replay an
@@ -100,12 +100,16 @@ break signals a possible gap. Start afresh without replay.
 Each layer works and can be tested without those above it. A final part
 joins them for a process without adding rules.
 
-**Proposed.** The only dependency of `feed` and `image` is `codec`.
-Every other layer above `wire` uses only `wire`. The engine
-supplies events, monotonic time and random draws. Drain actions with
-`poll` within each turn's budget. Call `tick` at the next deadline.
-Equal inputs give equal actions. Reject malformed or excessive input
-before allocating. No layer waits for I/O, reads a clock or starts a thread.
+**Proposed.** `feed` and `image` depend only on `codec`. Other layers
+above `wire` use only `wire`. The engine supplies events, monotonic time
+and random draws. Drain `poll` within budget. Call `tick` at the next
+deadline. Equal inputs give equal actions. Reject bad input before
+allocating. No layer waits for I/O, reads a clock or starts a thread.
+
+To open a channel the binding checks service, offering, direction,
+selection and access. It asks `locator` to verify starts and grant, and
+`codec` to compare types. Only matching bindings may share plaintext
+for identical authorised content. Route and encrypt per peer.
 
 ## 1. wire · Numbers and lengths
 
@@ -134,25 +138,25 @@ then control and urgent replies, then bulk. Reserve turns for each and
 rotate peers. Bound total time and bytes including framing, decoding and
 TLS. Check between operations, save cursors and record overruns.
 
-On HGraph the `tcp_sockets` worker sends pooled bytes to the connector in
-`TcpEvent.received`. The graph takes `tcp_channel` arrivals via
-`tcp_service` and `tcp_received`. The wire protocol is the same.
+HGraph's `tcp_sockets` worker reports pieces and pressure in `TcpEvent`.
+It lacks read times and write progress. Require its native loop to stamp
+each positive read and write with session, direction, count and monotonic
+time and drive the link timers there. Neither graph arrivals nor peer
+receipts can supply those times.
 
 The loop cannot interrupt a cycle. Allow 80 ms per end for all graph work
-before servicing this connection. Even one long cycle must fit. Add 20 ms
-per end for scheduling and loop work and 50 ms transit including bytes
-ahead. From the time a heartbeat falls due until the peer observes it, allow
-**G = 100 + 50 + 100 = 250 ms**.
+between turns, including the longest cycle. Add 20 ms per end for loop
+work and scheduling and 50 ms transit including bytes ahead. From due
+heartbeat to peer observation allow **G = 100 + 50 + 100 = 250 ms**.
 
 Require **S + G < D**. Here 2 s + 250 ms < 6.25 s. Recalculate for
 longer cycles or slower links.
 
 ### HGraph today
 
-The web extension multiplexes HTTP/2 streams and limits connections per
-host and overall. Services set no count per process pair. Wiring rejects
-duplicate registrations. Discovery is research. These services have no
-live locator, provider stop timer or takeover rule.
+The web extension limits HTTP/2 connections per host and overall.
+Services have no per-pair limit. Wiring rejects duplicates. Discovery
+is research. There is no live locator, provider stop timer or takeover rule.
 
 ## 3. link · One connection per process pair
 
@@ -212,10 +216,11 @@ same two intervals for TCP, shared memory and the link to the locator.
   connection, mark it dead, then close it**, even if the socket is still
   open. Ignore all later arrivals.
 
-**Proposed.** When a connection is confirmed, start both timers on a
-monotonic clock. Count carrier reads and writes. Queued work and wakeups
-alone do not count. Process input received by the deadline before expiry.
-Recheck silence before sending a heartbeat. No echo is required.
+**Proposed.** Start both timers at confirmation. Order carrier progress
+by monotonic time before expiry at the same instant. A read by D counts
+even if the graph runs later. A queued write at S counts for nothing.
+Keep one pending heartbeat. Recheck S before its first byte and cancel
+it if another write made progress. No echo is required.
 
 Shop streaming prices needs no heartbeat. A silent Checkout still sends one.
 
@@ -232,185 +237,195 @@ choice, confirmation and stale rejection one at a time.
 ## 4. mux · Turns on one connection
 
 **Proposed.** Carry opaque bytes. L allocates odd channel ids, H even.
-Use each both ways. Never reuse 64-bit channel, attempt or request ids
-in scope. Before wrap, stop admission, drain for at most S, visibly
-break remaining bindings and renew the scope. Close follows the channel's
-earlier data. Link failure ends every channel once with a reason.
+Use each both ways, once per session. Before 64-bit exhaustion stop
+admission, drain for at most S, visibly break survivors and renew the
+session. Link failure ends each channel once with a reason.
 
-The caller reserves reply space at request admission and a whole change
-or image piece before credit. Check lengths, offsets and coverage.
-Return byte credit on checked copy and slot credit on release. A 1 MiB
-piece can cross a 64 KiB window. Read while writes stall.
+**Credit.** Offer two byte limits and a slot under a fresh number per
+channel and direction. The receiver grants or refuses on reserved control.
+Grant only after reserving both limits and the slot under local caps.
+Match fragments and responses to that offer.
+Ignore retired offers. Check length, offsets and coverage. Return window
+credit on checked copy and the slot on release. A reserved 1 MiB piece
+can cross a 64 KiB window. Read while writes stall.
 
-**Choose before encoding.** Rotate ready channels with credit and queue
-space. Ask the winner to fill at most one block, 16 KiB including headers.
-It can give less. Move it to the back even mid-message. If Checkout fills
-both image slots, skip 11 at zero credit and serve 7. Checkout keeps
-draining TCP and returning credit on 7.
+**Choose before encoding.** Rotate ready channels with credit and space.
+Ask the winner for up to 16 KiB including headers. Rotate even mid-message.
+Skip 11 at zero credit and serve 7. Report progress and release by opaque
+cursor. Receipt or departure ends a copy claim.
 
-Freeze the encoded prefix per peer. Later work stays typed with its owner.
-Share immutable plaintext only for identical authorised content, selection
-and schema. Route and encrypt per peer. Local drain frees writer space.
-Checked receipt or departure ends a copy claim. Hold loans to last use.
+**Close** follows all earlier data. **Abort** finishes committed frames,
+cancels unsent fragments and sends the channel, last committed offset and
+reason. Keep complete messages through that point. Discard partial data,
+release reservations and free pins after last use. Reserve fair control
+turns ahead of new bulk even at zero credit for abort, offer, grant,
+refusal, cancel, credit, open, close, challenge, heartbeat and one progress
+query and answer each way. Nothing overtakes committed bytes.
 
 ### TCP
 
-**Agreed.** Use `bytes` blocks and a `BufferPool` value. Pressure is a
-message. Reserve `last: true` for socket half-close.
+**Agreed.** Use `bytes` and a `BufferPool` value. Signal pressure. Only
+half-close uses `last: true`.
 
-**Proposed.** Use one ordered writer. On untrusted links use mutually
-authenticated TLS 1.3 without early data. Under proposed STDSOCKET-4–6
-and 21, `tcp_send` reports no drain. The carrier must track writes for S.
-Charge frames until cumulative peer receipts unless bounded completions
-account for downstream queues. Carry receipts even on idle heartbeats.
+**Proposed.** One ordered writer. On untrusted links use mutual TLS 1.3
+without early data. Proposed `tcp_send` lacks drain reports. Charge
+downstream queues until bounded completion or cumulative receipt, even
+on heartbeats. Rising `tcp_pressure` delays all streams. Pause before
+`max_unsent` (STDSOCKET-4–6, 21).
 
-Reserve space and turns before new bulk for heartbeats, challenges,
-credit, cancellation, open and close. Allow one progress query and reply
-each way at zero data credit. Nothing overtakes committed bytes. Cap each
-encoded queue at **84 KiB** including headers and partial writes. Four
-16 KiB bulk frames leave 4 KiB control and one 16 KiB reply. At a minimum
-drain of 4 KiB/ms that reply waits at most **68 / 4 = 17 ms** behind bulk
-and control. All 84 KiB drain within 21 ms of the 50 ms transit allowance.
+Cap each direction at **84 KiB** including headers and partial writes.
+Four 16 KiB bulk frames leave 4 KiB control and one 16 KiB urgent slot.
+At a guaranteed 4 KiB/ms, an **admitted** urgent block waits at most
+**68 / 4 = 17 ms** to start. A full queue drains in **21 ms**.
 
-A stalled socket voids that bound for all channels. Rising `tcp_pressure`
-delays incoming traffic across streams through the reporting cycle. Pause
-submissions or risk `max_unsent` failure.
+**From readiness.** Enqueue one turn per stream with credit for a block.
+Hold the next urgent slot for the oldest urgent turn.
+With K earlier urgent turns waiting allow
+**(K + 1) × (21 ms + J) + 17 ms** to first byte. Each turn may first
+drain a full queue, including a previous winner. J bounds extra time
+to reclaim the slot, schedule, encode and submit. Later arrivals cannot
+pass. With 20 such streams, K ≤ 19 gives **437 ms + 20J** for the last.
+A stall or unbounded receipt delay voids the guarantee.
 
 ### Shared memory
 
-**Proposed.** Verify host, boot, identities and permissions. Give each
-reader its own cursor and descriptors keyed by session and channel. Append
-one immutable body for fast readers with identical access, selection,
-schema and content. Isolate pages between groups and start fresh pages
-whenever membership changes.
+**Proposed.** Verify host, boot, identities and access. Share immutable
+bodies with private cursors keyed by session and channel. Isolate groups.
+Start new pages on membership change. Revoke by generation and recheck
+on wake. Retain loans until release or proven process death.
 
-Detach a slow image cursor after its frozen prefix. Retain the exact base,
-compact privately to revision R and atomically attach to the tail strictly
-after R as that change freezes. Normal readers pin every cycle until
-receipt or visibly disconnect.
-
-Publish the commit word with release, read with acquire. Only new peer
-commits on this connection restart D, including fragments, receipts and
-idle heartbeats in reserved control space. Rereading a slot adds no time.
-Check owner, generation, lengths, offsets, alignment, layout, tags and
-deltas. If stability is uncertain, copy privately and validate or refuse.
-Revoke by generation and recheck on wake. Even after timeout retain pages
-until release or proven process death.
+Publish with release, read with acquire. A new commit resets S here and
+D at the peer, even for fragments, receipts or idle heartbeats. Rereading
+a slot adds no time. Check owner, generation, range, alignment and layout.
+If unstable, copy privately and validate or refuse.
 
 ## 5. codec · Pause inside a value
 
 **Agreed.** Compare types independently of library releases. Serialise in
 blocks and resume exactly where the last block ended.
 
-**Proposed.** At open the caller matches service, offering, direction,
-selection, access, grant and starts. Compare short fingerprints of
-canonical descriptors for nested keys, inputs, results, errors and deltas.
-On a match start at once. Otherwise exchange descriptors. Compare field
-names, order, nested types, cases and codec names and byte formats.
-Refuse a mismatch with the first differing path and both types. Always
-validate the incoming bytes.
+**Proposed.** Select by type from the binding's table even inside a
+dictionary. Default unless overridden. Reject ambiguity. Compare short
+fingerprints of canonical descriptors of keys, inputs, results, errors and
+deltas. Include ordered field names, nested types, cases and codec names
+and byte formats. Start on a match. Otherwise exchange descriptors.
+Refuse with the first differing path and both types. Always validate bytes.
 
-Select by type from a caller's table, recursively even inside dictionaries.
-Use defaults unless overridden. Custom codecs obey the same bounds for
-values and deltas. Reject overrun or failure to progress. Pause even inside
-a string. Bound stack depth and partial scalar state. Remember keys and
-offsets. Stream both ways without whole-message buffers or steady-state
-allocations. Every split gives identical bytes for fixed input. Freeze a
-delta at first write. Later changes go into the next delta.
+**Three recommendations remain open on #127.** The table builder pairs
+both directions in one `codec<T>()` operator. The struct descriptor uses
+qualified name and type arguments, distinguishing `Price` from `Delay`.
+The v1 field comparison rejects even an extra optional `Quote.ask`.
+
+Before credit, bound encoded bytes and decoded space including workspace
+from type limits or size metadata, without encoding. Require this of
+custom codecs too. Reject missing bounds, overruns or zero progress.
+Save keys, offsets, bounded stack and partial scalars. Resume mid-string
+without whole buffers or steady-state allocation in either direction.
+Fixed input gives identical bytes at every split.
+
+### How producers use the codec
+
+**Proposed.** `feed` and `image` offer both bounds per cycle,
+delta or piece. Keep it typed until chosen. Recheck and freeze atomically
+at first write. If compaction exceeds either limit, write nothing, cancel,
+release and offer anew. Later changes form the next delta. On refusal
+back off within limits or visibly break.
 
 ## 6. feed · Normal subscriptions and requests
 
 **Agreed.** Preserve the path while connected. Disconnect a reader that
 falls too far behind. Start again without replay.
 
-**Proposed.** Share one copy per subscribing process. Join on the
-first local reader of a key and leave on the last. Fence sample,
-updates and leave by binding, key and join generation.
-A rapid rejoin gets a new generation. Ignore prior generations, including
-delayed leaves. A late reader samples the current valid entry once, even
-if quiet (SVC-37).
+**Proposed.** One copy per process. Join on the first local reader and
+leave on the last. Match binding, key and join generation. Ignore old
+samples, updates and leaves after rejoin. A late reader samples the
+current valid entry once, even if quiet (SVC-37).
 
-Sample and subscribe at one writer cycle boundary. On reconnect resample
-**every** wanted key at acceptance. Distinguish present with state,
-present but invalid, and explicitly absent. Clear the held 30 if article 3
-disappeared offline. On loss release only that peer's interests.
+Sample and subscribe at one writer cycle boundary. Resample **every**
+wanted key on reconnect. Distinguish present with state, invalid and
+absent. Clear 30 if article 3 disappeared. Release only the lost peer's
+interests.
 
-Preserve each writer cycle atomically across selected keys. Fragment large
-cycles and reassemble before admission. On a gap, oversize cycle that
-cannot fit or backlog overflow, break before the first undeliverable
-cycle. Never skip a committed change while connected.
+Pin each selected cycle through receipt. Reassemble it atomically. At a
+gap, impossible size or first lag limit request Abort on that channel.
+If credit stops mid-cycle, at 5 s finish the committed frame and abort.
+Drain complete earlier cycles, then break for lag. Siblings continue.
 
-IBM and MSFT start at 10 each. IBM rises to 14, then MSFT falls to 6. The
-mean goes **10 → 12 → 10**. Joining disjoint cycles hides the peak. One
-TCP read can carry both. The graph sees two changes.
+IBM and MSFT start at 10 each. IBM rises to 14, then MSFT falls to 6.
+The mean goes **10 → 12 → 10**. One read can carry both cycles. Merging
+them in the graph hides the peak.
 
 ### Request and reply
 
-**Proposed.** Map Q to local request keys. Check provider start, grant,
-session, channel and Q. Retire Q on answer, cancellation, timeout or loss.
-Never reuse it in the binding. Forward cancellation when possible.
-Loss ends an outstanding transport request once with a loss error.
+**Proposed.** Before admitting Q reserve the negotiated maximum encoded
+and decoded reply, including errors. If either end cannot guarantee
+those limits, refuse before dispatch. Map Q once to local keys. Check
+starts, grant, session, channel and Q. Never reuse Q within the binding.
 
-**Agreed (CSVC-17, 25–27, 35).** In one cycle cancellation wins over
-reply, reply over evaluation-time timeout. Several responses may be taken
-together. Deliver at most one per call per cycle. A taken response cannot
-time out while awaiting delivery.
+- A complete validated reply in its slot retires Q from transport
+  immediately. Link loss cannot replace it. Recheck the grant when
+  handing it to core. Grant retirement before then discards the reply,
+  breaks the binding and leaves the original graph deadline.
+- Cancellation or timeout retires Q. Forward cancellation if possible.
+  Refuse by key only if certainly unsent. Otherwise link loss or grant
+  retirement ends a pending transport request once with
+  `Lost(ExecutionUnknown)` and the text
+  “Connection lost. The service may have executed the request.”
+  Keep the graph deadline. Never resend. Reconcile by durable order id.
 
-**Proposed.** Give a keyed refusal only if certainly unsent. If Shop may
-have acted, let the deadline answer. Never resend automatically. Reconcile
-by durable order id.
+Once core takes the reply, a change of grant cannot retract it.
+
+**Agreed (CSVC-17, 25–27, 35–36).** Removal wins over reply, reply over
+evaluation-time timeout. Core can take several responses but delivers
+at most one per call per cycle. A taken reply cannot time out. Client
+removal drops responses still waiting.
 
 ### Reference, publication and channels
 
-**Proposed.** A `feed` shares a local endpoint. Send validity and current
-state, then ordered changes and invalidations. Resample even a quiet
-source on return. References stay local.
+**Proposed.** A `feed` shares a local endpoint. Send validity and state,
+then ordered changes and invalidations. Resample on return, even if
+quiet. References stay local.
 
-For `publish`, order each publisher's joins, changes and removals in the
-adaptor. Invalidation or departure removes the entry. On loss or overflow
-visibly break the binding, remove only that peer's entries and rejoin with
-the current values of all valid publishers. Under CSVC-43–46 the run never
-queues, refuses or collapses publications. The caller gets no receipt.
+For `publish` the adaptor orders joins, changes and removals. Invalidation
+or departure removes the entry. On a break remove only that peer's entries.
+Rejoin with all valid values. The run never queues, refuses or collapses
+publications (CSVC-43–46). No caller receipt.
 
 Channels send whole readable arguments and receive deltas. Distinguish
-directional end, application error and link loss. Bound all three ordered
+directional end, application error and link loss. Bound all three
 backlogs. Signal pressure, then break on overflow.
 
 ### Ordered breaks
 
-**Proposed.** Session loss retires all its bindings. Withdrawal or
-eviction breaks only that binding. Stop intake, discard partial deliveries
-and drain the accepted prefix of complete events. Reserve an event for
-`connected = false` in its own cycle before any new true. Keep sampled
-values for unchanged selections without ticking them.
+**Proposed.** Order data, markers and transitions per binding, one event
+per graph cycle even in a `burst`. CSVC-13 item 3 gives no order between
+status and arrivals. Local `conflate` cannot change the offering.
 
-Order markers, transitions and data in one queue per binding. CSVC-13 item
-3 gives no order between connector status and arrivals. Stage a `burst` in
-order. Give each lossless cycle and each transition its own atomic event,
-one per graph cycle. Local `conflate` cannot change the offering.
+On link loss stop intake on all bindings, drop fragments and drain
+accepted events while their grant holds. Eviction affects one binding.
+
+**Takeover or withdrawal cuts at the last graph commit.** Serialise
+grant changes with graph admission. In one step install 42 or withdrawal,
+stop 41, invalidate its cached routes and pending dials and discard queued
+41 events outside core. Recheck on delivery and retry. At every break
+reserve a separate `connected = false` cycle before any new true. Hold
+unchanged selections without ticking. Rebind and resample on a valid grant.
 
 ## What a graph sees in HGL
 
-**Proposed spelling.** Keep ordinary `T`. Read
-`service_state(shelf).connected` on the existing call or direct alias,
-following its instance and key. Reject a derived expression. For
-resultless `audit(event)` observe `service_state(audit)` at the same
-binding, type and path. Wire observers on demand. Late observers sample
-current state. Never repeat the call.
+**Proposed spelling.** Observe `service_state(shelf).connected` on the
+call or direct alias by instance and key. Reject derived expressions.
+For resultless `audit(event)` observe `service_state(audit)` at the same
+binding, type and path. Late observers sample state without a second call.
 
-Local is always up. Remote `connected` starts false and rises on binding
-acceptance. Socket status or a `tcp_connect` result cannot establish that.
-While waiting for discovery show `connected = false` and a separate
-locator wait flag. Report `pressure` independently. Latch a break reason
-(lag, withdrawal, retirement, loss or unknown) until rebind. Expose retirement
-to the provider too. A flag can tick alone. On hgraph drive data and flags
-from one adaptor event. Warn if a binding known to cause external effects
-has no observer. Its type alone cannot identify effects.
+Local is up. Remote starts false and rises only on binding acceptance.
+Show locator wait and `pressure` separately. Latch lag, withdrawal,
+retirement, loss or unknown until rebind. Show retirement to the provider.
+On HGraph one adaptor event carries data and flags. Flags can tick alone.
+Warn for known external effects without an observer.
 
 **Agreed (SVC-2).** A `feed` takes no arguments, a `subscribe` one key.
-Neither has an image option. **Proposed.** Choose the offering at wiring
-and match it at open. Pair image adaptors over either. Checkout keeps
-`price(3)` lossless.
+**Proposed.** Wire image adaptors over either. Keep `price(3)` lossless.
 
 ## 7. image · The current book
 
@@ -433,32 +448,38 @@ bid 6, C bid 4.
 | 24 | Nothing | 20 → 23 after taking 20 | None |
 | 25 | Nothing | Empty | None |
 
-Encode four common bodies and one for Screen. Retain the shape and
-membership at 20, removals and pinned changes. Apply END-5 structurally.
-Clear A's ask and remove B. Sending only 23 leaves B. Visit touched keys
-per group sharing a selection and base. Changes may span the book.
+Share four bodies. For Screen alone detach after 20, keep that exact
+base and compact touched keys privately. Clear A's ask and remove B
+(END-5). Sending only 23 leaves B. As 20 → 23 freezes, reattach
+atomically to the shared stream after 23. The image layer chooses
+the cut on either carrier.
 
 ### From image to updates
 
 **Proposed.** Begin names binding, selection, source generation and image.
-Track the last key. Sample each key as reached. Pin a key's value at
-its first byte. Record later changes behind the cursor, including inserts
-and removals, even while that value is paused. Keep at most one pending
-structural change per key. Cancel a new key removed before first send.
+Count N selected keys at Begin. Visit at most N in key order. Stop earlier
+at exhaustion. Pin each value at first write. Track changes behind the
+cursor even mid-value, one structural correction per key. Cancel new
+keys removed before sending.
 
-At a cycle boundary after the walk, seal all corrections through revision
-80 and subscribe beyond 80 atomically. Send those corrections as numbered
-pieces before End(80). Check identity, generation, selection, image,
-revision and full piece coverage against End's count. The result must be
-the actual book at 80. If 81 raises IBM and 82 removes B, apply **End(80),
-then 80 → 82 once**. Require the exact last applied base.
+At the next cycle boundary pin the unvisited suffix and corrections
+through revision R and subscribe beyond R atomically. Send the sealed
+pieces before End(R). For example, start with 1 and 2. Send 1, replace
+1 with 3. Send 2, replace 2 with 4. Stop at two visits. Remove 1 and 2
+and add 3 and 4 before End. Further churn cannot extend the walk.
+To avoid endless offers on a changing key use a stable upper bound
+for each initial piece or decline the load at admission.
 
-Ignore retired traffic and proven duplicate deliveries. A gap, 81 → 82
-against 80, bad End or expiry breaks the binding. Mark stale, keep partial
-data incomplete, free transfer buffers, reject late End and reload.
-Compact eligible updates before encoding and before connector admission.
-Never cross markers, freshness changes or generations. Fragment a 2 MiB
-delta and apply it atomically or explicitly re-image.
+Check identity, generation, selection, image, revision and numbered
+coverage against End's count. For R = 80 deliver the book at 80. If 81 raises
+IBM and 82 removes B, apply **End(80), then 80 → 82 once**. Require
+the exact last base. Compact before encoding and connector admission.
+Never cross markers, freshness changes or generations.
+
+Ignore retired traffic and proven duplicates. A gap, 81 → 82 against 80
+or bad End breaks the binding. Mark stale, retain incomplete state, free
+transfer buffers, reject late End and reload. Fragment a 2 MiB delta
+and apply atomically or explicitly re-image.
 
 ### Image state and recovery
 
@@ -483,47 +504,44 @@ The result of the original call remains `T`.
 | Link loss or eviction | false | true | — | Hold |
 
 **Proposed.** Flags are valid from lookup. A dash preserves the field.
-Deliver source status before Begin. Until the first End `initialising`
-stays true. Latch local loss and upstream stale separately. Only Begin
-clears local loss and adopts the source's freshness. Only a fresh Begin
-ends upstream stale. Neither a live status, End nor a queued 80 → 82
-clears it. Retire the old image at Begin. Loss mid-load leaves it
-incomplete. An empty book finishes valid with End alone. A missing key
+Only Begin clears local loss. Only a fresh Begin clears upstream stale.
+Status, End and queued updates cannot clear it. Loss mid-load leaves
+`initialising` true. End alone completes an empty book. A missing key
 finishes invalid with `initialising = false`.
 
 ### Finishing a large load
 
-**Proposed.** Reserve snapshot and catch-up space. Time the entire load
-from first Begin using admitted size, rate and slack. Only new checked
-coverage resets idle time. Resets never extend the total. On expiry or
-excess resets report failure and stagger retries. At 1 MiB/s a 10 MiB
-image would never finish under the five-second lossless limit.
+**Proposed.** Allow 5 s from acceptance to Begin or explicit
+“no image yet”. Only the latter permits a connected wait. A later
+promise starts 5 s to Begin. Fresh status commits to Begin. Neither
+repeated status nor sibling traffic can cancel or extend this timer.
+
+Reserve snapshot and catch-up space. From first Begin limit total time
+by size, rate and slack across resets. Only new checked coverage resets
+idle time. On expiry or excess resets break, mark stale, free buffers
+and stagger retries.
 
 ### The republishing server
 
-**Agreed.** Publish directly or through a cache. Link loss affects one
-client. Re-image on return. Publisher loss makes all attached clients
-stale while connected. Reload the server completely, then reset each
-client with a full image.
+**Agreed.** Serve directly or via a cache. Re-image a returning client
+alone. Publisher loss makes all clients stale while connected. Reload
+the cache completely, then reset each client with a full image.
 
 **Proposed.** Register the cache alone. Subscribe once upstream. Share
-frozen pieces with independent cursors, preserving generation and revision.
-Screen disconnects, then the publisher dies. Till stays connected but
-stale. Screen can return to a complete stale cache and stay stale through
-End. Without a complete cache wait. Never finish an incomplete source.
+frozen pieces with private cursors. Screen leaves, then the publisher
+dies. Till stays connected but stale. Screen may return to a complete
+stale copy and stay stale through End. A cold cache says “no image yet”.
 
-### What the screen and quoter see
-
-Even in one burst give Begin its own cycle (END-4). Stage pieces, holding
-the last for End. Commit flags with data. Raw `map` children restart even
-for equal keys (MAP-7). Quote only a valid price with
+**In the graph.** Even in a burst give Begin its own cycle (END-4).
+Commit flags with data and the last piece with End. Raw `map` children
+restart even for equal keys (MAP-7). Quote a valid price only while
 `book.connected && !book.stale && !book.initialising`. Withdraw on a flag alone.
 
-A screen holds IBM 10 and OLD 4. After Begin, IBM 10 ticks anew, then
-MSFT 21 arrives with End. The optional `last_complete_image(book)` keeps
-IBM's child, drops OLD and adds MSFT together at End, then follows
-updates. Apply removals and unset fields structurally. Whole reads of
-partial entries can fail (END-8). Preserve the original flags.
+Start with IBM 10 and OLD 4. After Begin, IBM 10 ticks anew.
+MSFT 21 arrives with End. The optional
+`last_complete_image(book)` keeps IBM's child, drops OLD and adds MSFT
+at End, then follows updates. Apply removals and unset fields structurally.
+Whole reads can fail (END-8). Preserve the flags.
 
 ## 8. locator · Registration and takeover
 
@@ -531,71 +549,72 @@ partial entries can fail (END-8). Preserve the original flags.
 heartbeat. Success rejects the claimant. Failure allows takeover without
 waiting for expiry.
 
-**Proposed.** Register fresh process and implementation start identities.
-Separate listen and advertised addresses. Include dial direction, carriers
-and a direct route. Return one provider in a list with role, selection,
-optional zone and owner number (a rising 64-bit grant).
+**Proposed.** Register fresh process and implementation starts, listen and
+advertised addresses, dial direction and carriers. List one provider
+with route, role, selection, optional zone and rising 64-bit grant.
 
-Serialise claims by name. B wants `shop`, held by A under grant 41.
+Serialise claims by name. B wants `shop`, held by A under 41.
 
-1. Challenge A directly over an authenticated path. Match a fresh nonce,
-   name, both starts and 41. Only the serving graph can answer. Traffic
-   and heartbeats cannot answer for it.
-2. A timely answer rejects B as a duplicate. Retry after withdrawal or
-   evidence of loss. On failure replace **only** 41 with 42 for B. Recheck
-   if the holder changed. C waits and challenges the winner.
-3. Commit record, counter and result for B's attempt id atomically before
-   replying. A retry gets that decision. Recheck before activation or
-   renewal. A lost reply for 42 cannot revive it after 43.
+1. Challenge A directly. Authenticate nonce, name, both starts and 41.
+   Only its serving graph can answer. A heartbeat cannot.
+2. Timely answer rejects B as duplicate. Retry after withdrawal or
+   evidence of loss. On failure replace only 41 with 42. Recheck on change.
+   C waits and challenges the winner.
+3. Durably commit counter, current grant with both starts or withdrawal
+   per name, watch revision and decision together before replying.
+   Recheck before activation or renewal.
 
-Allow two warm 2G rounds. Retry at 500 ms. On the locator's monotonic
-clock process timely replies before expiry. At 900 ms A wins, at 1,100 ms
-it is late. Add cold setup and retransmission allowances. Overruns risk
-false takeover.
+Allow two warm 2G rounds. Retry at 500 ms. Count replies through expiry
+on the locator clock. At 900 ms A wins, at 1,100 ms it is late. Add cold
+setup and retransmission time or risk false takeover.
+
+**Lost reply.** Scope attempts by name, both claimant starts and issued
+epoch across reconnects. Bound active scopes. Allow one claim at a
+time with increasing sequence. Save inputs and decision. Replay only
+an exact retry. Reject conflicts and old numbers. On acknowledgement
+keep only the sequence floor until durable epoch revocation. Replaying
+42 cannot displace 43.
 
 ### When the locator disappears
 
 **Agreed.** Keep services and existing connections running. There is no
-self-stop option. New registrations and lookups wait. Show the wait in
-service state without failing the graph. On return each process registers
-again automatically with its original identity and owner number.
+self-stop option. New registrations and lookups wait visibly. Each
+process registers again automatically with its identity and grant.
 
-**Proposed.** Stagger reports over 0–2 s using caller randomness. Retry
-unconfirmed reports. On restart collect for 20 s before granting any
-name to a new owner. Rebuild the live directory from verified reports.
-Keep durable grant history. Silence cannot prove death.
+**Proposed.** Stagger reports randomly over 0–2 s. Retry until confirmed.
+Collect for 20 s before granting new ownership. Even during collection
+publish only reports matching the durable current grant and both starts.
+Reject retired, withdrawn, unissued or mismatched claims. If 41 alone
+returns after 42, publish neither. Tell 41 to end only that service.
+On a new claim challenge even a silent holder. Repeat interrupted checks.
 
-For one name keep the highest valid grant, even on a late report. Check
-both starts. Reject conflicting identities for one grant. Tell the loser
-to end only this service. Receivers reject older grants on every delivery.
-Watch changes once in order from lookup. Refresh on gaps and return.
-Rebind on change. Fresh claims still challenge the recorded incumbent.
+On missing or rolled-back history suspend publication and grants.
+Fence old authorities, holders and retries. Recover a higher range
+outside restored storage. Never wrap.
 
-Repeat unfinished checks. On storage loss or rollback fence old
-authorities, reject old attempts and reserve a higher grant range
-outside restored storage. Never wrap a grant.
-Reconcile or fence holders before resuming. Time alone cannot do this.
+**Watch.** Snapshot and subscribe at one revision. Retain bounded changes.
+Retry even the last until acknowledged. Apply once in order before
+acknowledging. Acknowledge duplicates again. Require the current revision
+on traffic or idle heartbeats within D. On any gap, overflow, restart
+or expiry show watch loss and resnapshot. Keep services running. Test
+41 → 42 → 43 losing 42 and 43 separately.
 
-### Orders during a partition
-
-A may still serve isolated clients after B wins. For strict effects check
-the grant and commit in one transaction serialised with grant changes,
-or make every destination durably reject 41 and earlier before activating
-42. The highest number seen still admits A before B's first order. Finish
-interrupted fences on recovery. Refuse unverifiable commits. Deduplicate
-by durable order id across takeovers.
+**Orders during a partition.** A may still serve isolated clients. For
+strict effects check and commit atomically with grant changes or durably
+fence 41 and earlier at every destination before activating 42. A local
+maximum misses A before B's first order. Finish interrupted fences.
+Refuse unverifiable commits. Deduplicate by durable order id.
 
 ## Limits and admission
 
-**Proposed, unmeasured.** Charge each peer for socket and TLS buffers,
-partial writes, typed queues, pins, snapshots, assembly and active or
-retired views. Count shared storage once globally. The 64 MiB ceiling
-times 32 peers could mean **2 GiB**. All must fit in **256 MiB**.
+**Proposed, unmeasured.** Charge socket and TLS buffers, partial writes,
+typed queues, pins, snapshots, assembly and active or retired views.
+Count shared storage once globally. 32 × 64 MiB could reach **2 GiB**.
+All must fit in **256 MiB**.
 
-Reserve control, replies and existing commitments first. Grant credit in
-rotation within both caps. At capacity withhold new credit and refuse new
-work until space returns. Return credit within reservations. Visibly
-break a lossless binding if its next cycle cannot be retained.
+Reserve control, replies and existing commitments first. Rotate grants
+within both caps. At capacity refuse new work, return existing credit
+and visibly break a feed if its next cycle cannot fit.
 
 | Setting | Trial value | Action |
 | --- | --- | --- |
@@ -606,9 +625,9 @@ break a lossless binding if its next cycle cannot be retained.
 | Turn | 1 ms across peers | Read, encode and write up to 64 KiB each. Reserve 4 KiB per stage for control. |
 | Bulk | 4 frames or 64 KiB | Stop at either limit per direction. Rotate at 16 KiB including headers. |
 | Reserved | 8 controls and 1 reply | Give control 4 KiB and reply 16 KiB. Total 84 KiB per direction. |
-| Window | 64 KiB, 2 slots per stream | Reserve actual sizes. Image pieces up to 1 MiB. |
-| Lossless | 4,096 cycles, 16 MiB or 5 s | Break at first limit. Time the oldest pending cycle. |
-| Image | 16 MiB each for snapshot and catch-up | At 1 MiB per second allow 16 s plus 5 s grace. Abort on 5 s idle or third reset. |
+| Window | 64 KiB, 2 slots per stream | Reserve both bounds. Image pieces up to 1 MiB. |
+| Lossless | 4,096 cycles, 16 MiB or 5 s | Abort at first limit. Time the oldest pending cycle. |
+| Image | 16 MiB each for snapshot and catch-up | At 1 MiB/s allow 16 s plus 5 s grace. Abort at 5 s idle or third reset. |
 | Dial (T) | 3 s through confirmation | Include setup. Duplicates never extend T. |
 | Retry | Random 250 ms to 500 ms | Double upper limit to 8 s. At most two concurrent reloads. |
 | Locator | Collect for 20 s | Spread registrations over 0–2 s before granting new ownership. |
@@ -624,27 +643,30 @@ deadline or decline the load before Begin.
 
 ### Trial on one connection
 
-**Proposed.** Compare our framing with threaded Zenoh as a benchmark only.
-Use one direct TCP connection, identical messages, credit and graph work.
-Run on loopback. Repeat over a real link between two machines with and
-without controlled packet loss. Before running either carrier, record the
-loss profile and a numerical reply deadline per link.
+**Proposed.** In virtual time run 20 small streams every few ms together,
+then staggered, below capacity. Add one then two 64 MiB sources at
+4 KiB/ms. Check each wait against K and J with the urgent slot occupied.
+Require intact transfers and equal spare shares within one block.
+
+Benchmark against threaded Zenoh on direct TCP with identical messages,
+credit and graph work. Run on loopback and two machines over a real link
+with and without controlled packet loss. Fix loss profile and numerical
+reply deadline per link beforehand.
 
 Send 10,000 numbered 64-byte deltas per second and eight 16 KiB image
-frames, one piece each. Compare immediate release with holding both slots
-for one second in every case. Keep draining TCP. During the hold frame
-three must wait while replies progress. Check order and final revision.
+pieces. Compare immediate release with holding both slots for 1 s in
+every case. Drain TCP. Piece three must wait while replies progress.
+Check order and revision.
 
-From frame two schedule one 32-byte order per ms, one outstanding. Use
-the caller's monotonic clock from scheduled issue until its graph sees
-the echo. In each condition require at least **99.9%** on time over 100
-one-second windows (99,900 of 100,000). Count skipped, unanswered and late
-orders as misses. Rank missing replies last. Report p99.9, misses, threads
-and allocations.
+From piece two schedule one 32-byte order per ms, one outstanding. Time
+from scheduled issue to graph echo on the caller's monotonic clock.
+Require at least **99.9%** on time in each condition over 100 one-second
+windows (99,900 of 100,000). Count skipped, unanswered and late as misses.
+Rank missing replies last. Report p99.9, misses, threads and allocations.
 
-Repeat our run with established mutual TLS. Report the p99.9 change and
-extra loop CPU µs per 16 KiB encrypted and decrypted separately. At 64 KiB
-each way, eight units share 1 ms, just 125 µs each before other work.
+Repeat with mutual TLS. Report p99.9 change and extra loop CPU µs per
+16 KiB each way separately. At 64 KiB each way, eight units share 1 ms,
+125 µs each before other work.
 
 ## Contract boundaries
 
