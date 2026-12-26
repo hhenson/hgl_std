@@ -2,7 +2,18 @@
 module std.text
 
 errors {
-    /** The separator is empty (STDTEXT-4). */
+    /**
+    The separator passed to `split` is empty.
+
+    Examples:
+        ~~~hgl
+        const fn split_at(text: str, separator: str) -> list<str> => split(text, separator)
+        assert raises("std.text.separator") { split_at("abc", "") }
+        ~~~
+
+    Rules:
+        STD-21, STDTEXT-4
+    */
     "std.text.separator",
 }
 
@@ -14,9 +25,6 @@ back. The search starts at the left, and matches do not overlap. Text is
 matched exactly as written: no pattern, no change of case, no Unicode
 normalisation, and no quoting.
 
-On a connection `split` is its lift: it is evaluated at each tick of an input
-once all are valid, and writes the result, an equal one included.
-
 Args:
     text: The text to divide.
     separator: The text that divides it. Not empty.
@@ -25,8 +33,14 @@ Returns:
     The fields: one more than the separators found, so `[""]` for an empty
     `text`.
 
+Ticks:
+    At each tick of either input once both are valid. An equal result ticks again.
+
+Validity:
+    Both `text` and `separator` must be valid.
+
 Raises:
-    std.text.separator: `separator` is empty.
+    - `std.text.separator`: `separator` is empty.
 
 Examples:
     ~~~hgl
@@ -42,15 +56,65 @@ export const fn split(text: str, separator: str) -> list<str>
     expect separator != "" raises "std.text.separator"
     => split_text(text, separator)
 
-/** Which ends of a range are held by it (STD-38). */
+/**
+Which ends of a range to include. Pass it as the `closed` option of `slice`.
+
+Examples:
+    ~~~hgl
+    assert slice{closed: .both}("abc", 0, 1) == "ab"
+    ~~~
+
+Rules:
+    STD-38
+*/
 export enum ClosedEnds {
-    /** The range holds `begin` and not `end`. */
+    /**
+    Includes the beginning and excludes the end. This is the default.
+
+    Examples:
+        ~~~hgl
+        assert slice{closed: .begin}("abcd", 1, 2) == "b"
+        ~~~
+
+    Rules:
+        STD-38
+    */
     begin,
-    /** The range holds `end` and not `begin`. */
+    /**
+    Excludes the beginning and includes the end.
+
+    Examples:
+        ~~~hgl
+        assert slice{closed: .end}("abcd", 1, 2) == "c"
+        ~~~
+
+    Rules:
+        STD-38
+    */
     end,
-    /** The range holds both ends. */
+    /**
+    Includes both ends.
+
+    Examples:
+        ~~~hgl
+        assert slice{closed: .both}("abcd", 1, 2) == "bc"
+        ~~~
+
+    Rules:
+        STD-38
+    */
     both,
-    /** The range holds neither end. */
+    /**
+    Excludes both ends.
+
+    Examples:
+        ~~~hgl
+        assert slice{closed: .neither}("abcd", 1, 2) == ""
+        ~~~
+
+    Rules:
+        STD-38
+    */
     neither,
 }
 
@@ -66,17 +130,40 @@ Type Args:
     S: The type of the sequence. `std.text` has a candidate for `str`.
 
 Args:
-    closed: The ends that the range holds. Fixed where a graph is built.
     sequence: What the part is taken from.
     begin: The position the range begins at.
     end: The position it ends at. Null is the end of `sequence`, whatever
         `closed` says.
 
+Options:
+    - `closed`: Which ends to include. Defaults to `.begin` and is fixed
+      when the graph is built. Write `slice{closed: .both}(sequence, begin, end)`
+      to include both ends.
+
 Returns:
     The part, of the sequence's own type.
 
+Ticks:
+    For the `str` candidate, at each input tick once `sequence` and `begin`
+    are valid. An equal result ticks again.
+
+Validity:
+    The `str` candidate waits for `sequence` and `begin`. While `end` is
+    invalid it uses the default `null` and takes the rest of the text.
+    When `end` first ticks, the slice is recomputed with that value.
+
+Examples:
+    ~~~hgl
+    fn cut(line: str, begin: i64, end: i64) -> str =>
+        slice{closed: .both}(line, begin, end)
+
+    assert slice("abcdef", 2, 5) == "cde"
+    assert eval cut(line: ["abcd", _], begin: [1, _], end: [_, 2]) == ["bcd", "bc"]
+    ~~~
+
 Rules:
-    STD-17, STD-38, STD-39, STDTEXT-9, STDTEXT-10, STDTEXT-11
+    STD-17, STD-38, STD-39, STDTEXT-9, STDTEXT-10, STDTEXT-11, STDTEXT-17,
+    FN-6, FN-11
 */
 export operator slice<S>{closed: ClosedEnds = .begin}(sequence: S, begin: i64, end: i64? = null) -> S
 
@@ -84,8 +171,13 @@ export operator slice<S>{closed: ClosedEnds = .begin}(sequence: S, begin: i64, e
 The characters of a text from the position `begin` to the position `end`. A
 position counts characters, Unicode code points, and not bytes.
 
-On a connection `slice` is its lift: it is evaluated at each tick of an input
-once all are valid, and writes the result, an equal one included.
+Ticks:
+    At each input tick once `sequence` and `begin` are valid, including
+    equal results and the first tick of `end`.
+
+Validity:
+    `sequence` and `begin` must be valid. Until `end` is valid the default
+    `null` takes the rest of the text.
 
 Examples:
     ~~~hgl
@@ -95,7 +187,8 @@ Examples:
     ~~~
 
 Rules:
-    STD-37, STD-38, STD-39, STDTEXT-9, STDTEXT-10, STDTEXT-12, STDTEXT-17
+    STD-37, STD-38, STD-39, STDTEXT-9, STDTEXT-10, STDTEXT-12, STDTEXT-17,
+    FN-6, FN-11
 */
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64, end: i64? = null) -> str
     => slice_text(sequence, closed == .begin || closed == .both, closed == .end || closed == .both, begin, end)
@@ -105,10 +198,6 @@ The position of the first `sought` in `sequence`, or null where there is none.
 
 It is matched exactly as written: no pattern. In a text a position counts
 characters, and in `bytes` it counts octets.
-
-On a connection `find` is the lift of its candidates: it is evaluated at each
-tick of an input once all are valid, and writes the result, an equal one
-included.
 
 Type Args:
     S: The type of the sequence. `std.text` has candidates for `str` and
@@ -120,6 +209,13 @@ Args:
 
 Returns:
     The position at which the first match begins, counted from 0, or null.
+
+Ticks:
+    For the `str` and `bytes` candidates, at each tick of either input once
+    both are valid. An equal result ticks again.
+
+Validity:
+    Both `sequence` and `sought` must be valid for either candidate.
 
 Examples:
     ~~~hgl
@@ -174,12 +270,18 @@ impl const fn find(sequence: bytes, sought: bytes) -> i64? => find_bytes(sequenc
 /**
 True where `sought` is somewhere in `text`, matched exactly as written.
 
-On a connection `contains` is its lift: it is evaluated at each tick of an
-input once all are valid, and writes the result, an equal one included.
-
 Args:
     text: The text to search.
     sought: The text to find. An empty one is in every text.
+
+Returns:
+    True when `sought` is found, false otherwise.
+
+Ticks:
+    At each tick of either input once both are valid. An equal result ticks again.
+
+Validity:
+    Both `text` and `sought` must be valid.
 
 Examples:
     ~~~hgl
@@ -195,12 +297,18 @@ export const fn contains(text: str, sought: str) -> bool => find(text, sought) !
 /**
 True where `text` starts with `prefix`, matched exactly as written.
 
-On a connection `starts_with` is its lift: it is evaluated at each tick of an
-input once all are valid, and writes the result, an equal one included.
-
 Args:
     text: The text whose start is looked at.
     prefix: The start to look for. Every text starts with an empty one.
+
+Returns:
+    True when the start of `text` matches `prefix`, false otherwise.
+
+Ticks:
+    At each tick of either input once both are valid. An equal result ticks again.
+
+Validity:
+    Both `text` and `prefix` must be valid.
 
 Examples:
     ~~~hgl
@@ -219,14 +327,17 @@ export const fn starts_with(text: str, prefix: str) -> bool => find(text, prefix
 White space is every character with Unicode's property `White_Space`: the
 space, the tab, the line ends and the no-break space among them.
 
-On a connection `trim` is its lift: it is evaluated at each tick of its input,
-and writes the result, an equal one included.
-
 Args:
     text: The text to trim.
 
 Returns:
     The text between the ends, empty where all of `text` is white space.
+
+Ticks:
+    At each tick of `text`. An equal result ticks again.
+
+Validity:
+    `text` must be valid.
 
 Examples:
     ~~~hgl
@@ -247,14 +358,17 @@ sigma becomes `ς` at the end of a word and `σ` elsewhere. The language of the
 computer is not used. This is lower case and no case folding: `ß` stays, and
 `SS` gives `ss`.
 
-On a connection `lower` is its lift: it is evaluated at each tick of its input,
-and writes the result, an equal one included.
-
 Args:
     text: The text to change.
 
 Returns:
     The text in lower case. A character with no lower case stays.
+
+Ticks:
+    At each tick of `text`. An equal result ticks again.
+
+Validity:
+    `text` must be valid.
 
 Examples:
     ~~~hgl
