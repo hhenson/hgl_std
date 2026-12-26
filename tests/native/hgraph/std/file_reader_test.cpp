@@ -141,6 +141,19 @@ int times_open(const std::string& name) {
 
 bool is_open(const std::string& name) { return times_open(name) != 0; }
 
+int open_descriptor(const std::string& name) {
+    struct stat wanted{};
+    if (::stat(name.c_str(), &wanted) != 0) return -1;
+    for (int descriptor = 0; descriptor < 256; ++descriptor) {
+        struct stat open{};
+        if (::fstat(descriptor, &open) == 0 && open.st_dev == wanted.st_dev &&
+            open.st_ino == wanted.st_ino) {
+            return descriptor;
+        }
+    }
+    return -1;
+}
+
 std::string text_of(FileEvent event, std::uint64_t offset) {
     const char* names[] = {"absent", "opened", "end", "replaced", "rewound", "closed"};
     return names[static_cast<int>(event)] + (" " + std::to_string(offset));
@@ -269,6 +282,8 @@ void failure_to_open() {
     }
 
     // Following waits for a missing file alone: any other failure ends it.
+    CHECK((read_once(named("")).given == Given{"err std.file.open"}));
+    CHECK((follow(named(""), {}) == Given{"err std.file.open"}));
     CHECK((follow(named(folder.path.string()), {}) == Given{"err std.file.open"}));
     CHECK((follow(named(folder.file("events") + "/x"), {}) == Given{"err std.file.open"}));
 }
@@ -567,6 +582,56 @@ void follow_draining_failure_releases_replacement() {
     check_case("bcde\n", 3, 7, Given{"[connected]", "ok a", "err std.file.line_length"});
 }
 
+// Failing to fstat the open file during replacement() must report std.file.read rather
+// than skipping identity checks (hgl_std#122).
+void follow_replacement_fstat_failure() {
+    // First fstat in replacement() fails.
+    {
+        const Folder folder;
+        const std::string name = folder.file("events");
+        const std::string old = folder.file("events.1");
+        write(name, "a\n");
+        CHECK((follow(named(name),
+                      {
+                          {"opened 0"},
+                          {"end 2",
+                           [&] {
+                               const int descriptor = open_descriptor(name);
+                               CHECK(descriptor >= 0);
+                               fs::rename(name, old);
+                               fs::create_directory(name);
+                               if (descriptor >= 0) CHECK(::close(descriptor) == 0);
+                           }},
+                          {"closed 2"},
+                      }) == Given{"[connected]", "ok a", "err std.file.read"}));
+    }
+
+    // Second fstat in replacement() fails after open_name().
+    {
+        const Folder folder;
+        const std::string name = folder.file("events");
+        const std::string old = folder.file("events.1");
+        write(name, "a\n");
+        CHECK((follow(named(name),
+                      {
+                          {"opened 0"},
+                          {"end 2",
+                           [&] {
+                               fs::resize_file(name, 0);
+                               fs::rename(name, old);
+                               fs::create_directory(name);
+                           }},
+                          {"rewound 0",
+                           [&] {
+                               const int descriptor = open_descriptor(old);
+                               CHECK(descriptor >= 0);
+                               if (descriptor >= 0) CHECK(::close(descriptor) == 0);
+                           }},
+                          {"closed 0"},
+                      }) == Given{"[connected]", "ok a", "err std.file.read"}));
+    }
+}
+
 // An output with room for one line, which the test takes out one at a time. A line that
 // finds no room waits, as the connector's `send_blocking` does, until it is taken or the
 // output is closed.
@@ -716,6 +781,100 @@ void a_reader_that_never_starts() {
     CHECK(trace.given.empty());
 }
 
+// Restarting a followed reader when the file is absent resets offset to zero (hgl_std#122).
+void a_restarted_reader_waits_at_offset_zero() {
+    const Folder folder;
+    const std::string name = folder.file("events");
+    write(name, "a\n");
+
+    Signal first_closed;
+    Signal second_absent;
+    Trace trace(second_absent);
+    std::string absent_event;
+    FileReader* running = nullptr;
+
+    FileReaderOptions options = named(name);
+    options.follow = true;
+    options.look_every = std::chrono::milliseconds(0);
+    options.on_event = [&](FileEvent event, std::uint64_t offset) {
+        if (event == FileEvent::end) {
+            running->stop();
+        } else if (event == FileEvent::closed) {
+            first_closed.say();
+        } else if (event == FileEvent::absent) {
+            absent_event = text_of(event, offset);
+            running->stop();
+            second_absent.say();
+        }
+    };
+    {
+        FileReader reader(options, trace);
+        running = &reader;
+        reader.start();
+        first_closed.wait();
+        fs::remove(name);
+        reader.start();
+        second_absent.wait();
+    }
+    CHECK(absent_event == "absent 0");
+    CHECK((trace.given == Given{"[connected]", "ok a", "[connecting]"}));
+}
+
+// Stopping the reader suppresses later status calls (hgl_std#122).
+void a_stop_suppresses_later_status() {
+    // A stop from `opened` precedes `connected`.
+    {
+        const Folder folder;
+        const std::string name = folder.file("events");
+        write(name, "a\n");
+        CHECK((follow(named(name), {{"opened 0"}}) == Given{}));
+    }
+
+    // A stop while `end()` blocks precedes `not_connected` when `end()` returns.
+    {
+        const Folder folder;
+        const std::string name = folder.file("events");
+        write(name, "a\n");
+
+        Signal in_end;
+        Signal release_end;
+        class BlockInEnd : public FileOutput {
+        public:
+            BlockInEnd(Signal& entered, Signal& release) : entered_(entered), release_(release) {}
+
+            void line(std::string&& text) override { given.push_back("ok " + text); }
+            void end() override {
+                given.push_back("end");
+                entered_.say();
+                release_.wait();
+            }
+            void failed(const FileFailure& failure) override {
+                given.push_back("err " + failure.code);
+            }
+            void status(FileStatus status) override {
+                given.push_back(status == FileStatus::connecting  ? "[connecting]"
+                                : status == FileStatus::connected ? "[connected]"
+                                                                  : "[not_connected]");
+            }
+
+            Given given;
+
+        private:
+            Signal& entered_;
+            Signal& release_;
+        } output(in_end, release_end);
+
+        {
+            FileReader reader(named(name), output);
+            reader.start();
+            in_end.wait();
+            reader.stop();
+            release_end.say();
+        }
+        CHECK((output.given == Given{"[connected]", "ok a", "end"}));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -732,10 +891,13 @@ int main() {
     follow_through_two_replacements();
     follow_to_a_replacement_that_fails();
     follow_draining_failure_releases_replacement();
+    follow_replacement_fstat_failure();
     a_full_queue_drops_no_line();
     a_stop_while_a_line_waits();
     a_stop_while_the_reader_waits();
     a_failed_reader_starts_again();
+    a_restarted_reader_waits_at_offset_zero();
+    a_stop_suppresses_later_status();
     a_reader_that_never_starts();
     if (failures != 0) {
         std::fprintf(stderr, "file_reader: %d checks failed\n", failures);
