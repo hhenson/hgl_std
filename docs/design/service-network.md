@@ -251,11 +251,11 @@ Match replies and fragments to the offer. Check length, offsets and
 coverage. Return window credit on checked copy and the slot on release.
 A 1 MiB piece can cross a 64 KiB window. Read while writes stall.
 
-**Producers.** `feed` and `image` offer typed cycles, deltas or pieces with
-optional headroom. Never cancel on a value change. Preserve feed cycles.
-Merge only within both limits. Defer overflow (§7). Every Grant leads
-to a write. Recheck and freeze atomically at first write. On refusal
-back off within limits or break visibly.
+**Producers.** Offer typed cycles, pieces or deltas. Preserve whole
+`feed` cycles. For `image` offers after End see §7. Never cancel on a
+value change. Every Grant leads to a write. At first write atomically
+recheck both limits and freeze the input unless already frozen. On
+refusal back off within limits or break visibly.
 
 **Choose before encoding.** Rotate ready channels with credit and space.
 Ask the winner for up to 16 KiB including headers. Rotate even mid-message.
@@ -471,26 +471,40 @@ Remove 1 and 2, add 3 and 4 before End. Require stable bounds per initial
 piece or refuse admission.
 
 Check identity, generation, selection, image, revision and numbered
-coverage against End's count. After **End(80)**, merge 81 (raise IBM)
-and 82 (remove B) into **80 → 82** if both fit. Require the exact base.
-Compact before encoding and connector admission. Never cross markers,
-freshness changes or generations.
+coverage against End's count. Compact before encoding and connector
+admission. Never cross markers, freshness changes or generations.
 
-**After End.** Extend a live offer by whole cycles within both limits.
-On overflow pin the last fitting revision. Compact the overflowing cycle
-and its successors against that base, once per key, for the next offer.
-Charge both deltas. On Grant write even an empty delta to advance the
-revision without ticking keys.
+**After End (operator decision).** A delta is a cut from one publisher
+revision to a later one. It carries each affected key's net change.
+One offer covers one whole delta. Ask for spare room from the first
+offer, up to the stream limits.
 
-**Trial.** With 10,000 keys add a key or grow a string every 10 ms.
-Allow 5 ms each way, immediate grants and writes, ample credit. At each
-write offer the waiting delta without headroom. After startup expect one
-update per 10 ms. The oldest change waits at most two rounds (20 ms)
-to write and 25 ms to arrive.
+While the offer is open, merge whole publisher cycles as long as the
+result fits both offered limits. The first cycle that exceeds either
+closes the delta at the preceding revision. Never change a closed delta.
+Collect that cycle and its successors in the next delta, collapsing by
+key against the frozen cut.
 
-Ignore retired traffic and proven duplicates. A gap, wrong base or bad End
-breaks the binding. Mark stale, hold incomplete state, free buffers, reject
-late End and reload. Fragment a 2 MiB delta and apply atomically or re-image.
+Keep at most two deltas per reader, one offered or being written and
+one collecting. Each is at most one image. Charge both to the reader's
+memory. Reset that reader on excess.
+
+Make no offer for an empty collection. Keep its base. If the offer
+closes empty, a numbered empty delta spends the Grant and advances
+without a tick. Split large deltas into blocks. Rotate channels between
+blocks. The reader holds the parts, checks the exact base and applies
+the cut in one step at the last block.
+
+From (A,B) = (0,0), publish A=1, B=1, A=2. Cutting after the second
+or third cycle gives (1,1) or (2,1), never (2,0). Ignore retired traffic
+and proven duplicates. On a gap, wrong base or bad End break before
+applying, mark stale, hold state, free buffers, reject late End and reload.
+
+**Virtual trial.** Allow 5 ms each way, immediate grants and ample credit.
+10,000 waiting keys arrive in one delta after 15 ms plus transfer time.
+Add a key or grow a string every 10 ms. With room for the next change,
+check that the reader trails by at most two deltas. Force overflow too.
+With instant writes allow 20 ms to write plus 5 ms in transit.
 
 ### Image state and recovery
 
