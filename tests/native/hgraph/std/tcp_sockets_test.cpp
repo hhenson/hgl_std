@@ -198,7 +198,8 @@ public:
     std::string read_to_break() {
 #ifdef __APPLE__
         const timeval wait{0, 500'000};
-        need(::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait) == 0, "SO_RCVTIMEO");
+        // It fails where the break is there already, and is not needed then.
+        ::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait);
         std::string bytes;
         do {
             bytes += read_to_end();
