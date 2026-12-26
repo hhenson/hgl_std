@@ -1256,46 +1256,47 @@ void connections_that_are_refused() {
     CHECK(has(failure_of(options, {"a.name", 80}), "it broke"));
 }
 
+struct HeldSearch : Script {
+    const std::shared_ptr<Signal> begun = std::make_shared<Signal>();
+    const std::shared_ptr<Signal> go = std::make_shared<Signal>();
+
+    HeldSearch(std::chrono::microseconds timeout, std::vector<std::string> addresses) {
+        options.connect_timeout = timeout;
+        // The resolver can outlive the program and the fixture.
+        options.search = [begun = begun, go = go, addresses = std::move(addresses)](const std::string&) {
+            begun->say();
+            go->wait();
+            return TcpFound{addresses, {}};
+        };
+    }
+
+    void start(Program& program) {
+        program.start();
+        program.connect({"slow", 80});
+        begun->wait();
+    }
+};
+
 // STDSOCKET-7. The search is still running when the deadline passes.
 void a_search_deadline() {
-    Script script;
-    const auto begun = std::make_shared<Signal>();
-    const auto go = std::make_shared<Signal>();
-    script.options.connect_timeout = 1ms;
-    script.options.search = [begun, go](const std::string&) {
-        begun->say();
-        go->wait();
-        return TcpFound{{"127.0.0.1"}, {}};
-    };
+    HeldSearch script(1ms, {"127.0.0.1"});
     Program program(script.options);
-    program.start();
-    program.connect({"slow", 80});
-    begun->wait();
+    script.start(program);
     script.advance(program, 999us);
     CHECK((program.said(1) == Said{"opened"}));
     script.advance(program, 1us);
     CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
     CHECK(has(program.told(1).message, "its address was not found in time"));
-    go->say();
+    script.go->say();
 }
 
 // STDSOCKET-7. Two addresses split only what is left after the search.
 void unanswered_addresses() {
-    Script script;
-    const auto begun = std::make_shared<Signal>();
-    const auto go = std::make_shared<Signal>();
-    script.options.connect_timeout = 50ms;
-    script.options.search = [begun, go](const std::string&) {
-        begun->say();
-        go->wait();
-        return TcpFound{{"127.0.0.1", "127.0.0.2"}, {}};
-    };
+    HeldSearch script(50ms, {"127.0.0.1", "127.0.0.2"});
     Program program(script.options);
-    program.start();
-    program.connect({"two", 80});
-    begun->wait();
+    script.start(program);
     script.advance(program, 10ms);
-    go->say();
+    script.go->say();
     program.wait_place(TcpPlace::asked, 1);
     script.advance(program, 20ms - 1us);
     CHECK(program.times(TcpPlace::asked, 1) == 1);
@@ -1334,9 +1335,7 @@ void a_search_that_takes_too_long() {
     Peer peer;
     peer.listen();
     const auto go = std::make_shared<Signal>();
-    Script script;
-    auto& options = script.options;
-    options.pending_socket = {};  // the quick connection goes to the peer
+    TcpSocketsOptions options;
     options.connect_timeout = 300ms;
     options.search = [go](const std::string& host) {
         if (host == "slow") go->wait();
@@ -1351,7 +1350,8 @@ void a_search_that_takes_too_long() {
         const auto far = peer.accept();
         CHECK(far->send("a"));
         program.wait_bytes(2, 1);
-        script.advance(program, options.connect_timeout);
+        // No more commands. The socket's own poll deadline must wake it.
+        program.wait_over(1);
         CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
         CHECK(has(program.told(1).message, "its address was not found in time"));
         program.connect({"slow", peer.port()});
@@ -1512,7 +1512,7 @@ void the_time_runs_out_before_the_socket_looks() {
         if (place.kind != TcpPlace::asked) return;
         far = peer.accept();
         far->send("greeting");
-        script.micros += options.connect_timeout.count();
+        script.micros += (options.connect_timeout + 1us).count();
     };
     Program program(options);
     program.start();

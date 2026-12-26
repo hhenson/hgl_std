@@ -109,9 +109,6 @@ done < "$list"
 cat > "$out/run" <<'EOF'
 #!/bin/sh
 set -eu
-if [ "${1-}" = --socket-live ]; then
-  exec native-test-programs/bin/*-tcp_sockets_test --live < /dev/null
-fi
 for program in native-test-programs/bin/*; do
   [ -e "$program" ] || { echo "native-cpp: no native sources or tests in this tree"; break; }
   echo "native-cpp: $program"
