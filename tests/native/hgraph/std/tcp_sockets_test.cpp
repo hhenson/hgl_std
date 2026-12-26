@@ -2564,6 +2564,7 @@ public:
     void give(TcpNews&& news) override {
         TcpCommands said;
         if (news.accepted) said.receive.push_back(news.stream);
+        if (news.not_listening) said.listen.push_back(*news.not_listening);
         echo(news, said);
         sockets->send(std::move(said));
     }
@@ -2591,6 +2592,43 @@ void an_answer_from_inside_give() {
     far->reads();
     far->sends(8 * MiB);
     CHECK(far->has_all(8 * MiB));
+}
+
+// The same through starts in the middle of it, and an end there. What each start tells of the
+// one before is given at once, and the answer to it is not lost: it listens again.
+void answers_from_inside_give_while_it_starts_again() {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::deque<std::int64_t> ports;
+    TcpSocketsOptions options;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind != TcpPlace::listening) return;
+        const std::lock_guard lock(mutex);
+        ports.push_back(place.number);
+        changed.notify_all();
+    };
+    std::unique_ptr<Far> far;  // it goes on while the socket ends
+    Answers output;
+    TcpSockets sockets(options, output);
+    output.sockets = &sockets;
+    sockets.start();
+    TcpCommands said;
+    said.listen.push_back({"127.0.0.1", 0});
+    sockets.send(std::move(said));
+    for (int turn = 0; turn < 20; ++turn) {
+        std::int64_t port = 0;
+        {
+            std::unique_lock lock(mutex);
+            changed.wait(lock, [&] { return !ports.empty(); });
+            port = ports.front();
+            ports.pop_front();
+        }
+        far = far_to(port);
+        far->sends(64 * MiB);
+        CHECK(far->read(64 * KiB) == some_bytes(64 * KiB));
+        far->reads(false);
+        if (turn < 19) sockets.start();
+    }
 }
 
 // Lets go of all that comes.
@@ -2827,6 +2865,7 @@ const Test tests[] = {
     TEST(starts_that_follow_at_once),
     TEST(a_token_that_outlives_the_socket),
     TEST(an_answer_from_inside_give),
+    TEST(answers_from_inside_give_while_it_starts_again),
     TEST(starts_in_the_middle),
     TEST(a_socket_that_never_starts),
     TEST(stops_in_the_middle),

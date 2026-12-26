@@ -610,11 +610,15 @@ public:
           carried_(carried),
           mailbox_(std::make_shared<Mailbox>(options.max_unsent)),
           searches_(std::make_shared<Searches>(options.search, options.max_searches)),
-          dropped_(options.plain_buffer),
-          thread_([this] { run(); }) {}
-    ~Run() {
+          dropped_(options.plain_buffer) {}
+
+    // The thread may call `TcpSockets::send`, which reads `run_`. So `run_` is written before
+    // `begin`, and changed only after `end`.
+    void begin() { thread_ = std::thread([this] { run(); }); }
+    // Waits for the thread. What it still sends is dropped.
+    void end() {
         stop();
-        thread_.join();
+        if (thread_.joinable()) thread_.join();
     }
 
     void send(TcpCommands&& commands) { mailbox_->send(std::move(commands)); }
@@ -1541,13 +1545,15 @@ private:
     std::vector<Stream*> streams_looked_;
     std::vector<const Listener*> listeners_looked_;
 
-    std::thread thread_;  // last: it uses all of the above
+    std::thread thread_;  // from `begin` to `end`: it uses all of the above
 };
 
 TcpSockets::TcpSockets(TcpSocketsOptions options, TcpSocketsOutput& output)
     : options_(std::move(options)), output_(output), carried_(std::make_unique<Carried>()) {}
 
-TcpSockets::~TcpSockets() = default;
+TcpSockets::~TcpSockets() {
+    if (run_) run_->end();
+}
 
 std::optional<std::string> TcpSockets::refusal(const TcpSocketsOptions& options) {
     if (options.pressure_low_mark < 0) return "pressure_low_mark is below zero";
@@ -1561,8 +1567,15 @@ std::optional<std::string> TcpSockets::refusal(const TcpSocketsOptions& options)
 }
 
 void TcpSockets::start() {
+    if (run_) run_->end();
     run_.reset();
     run_ = std::make_unique<Run>(options_, output_, *carried_);
+    try {
+        run_->begin();
+    } catch (...) {
+        run_.reset();  // nothing would take what is sent
+        throw;
+    }
 }
 
 void TcpSockets::send(TcpCommands commands) {

@@ -111,8 +111,9 @@ struct TcpNews {
 class TcpSocketsOutput {
 public:
     virtual ~TcpSocketsOutput() = default;
-    // Waits until there is room, or until the output is closed. It may call `send`, but not
-    // while another thread is in `start`.
+    // Waits until there is room, or until the output is closed. It may call `send` at any
+    // time. That does nothing once a `stop`, the next `start` or the destructor ends the
+    // start that this news is of.
     virtual void give(TcpNews&& news) = 0;
     virtual void log(const std::string& line) = 0;
 };
@@ -184,7 +185,7 @@ public:
     static std::optional<std::string> refusal(const TcpSocketsOptions& options);
 
     // `start`, `send` and `stop` are called one at a time, on any thread, and never wait for
-    // the network.
+    // the network. Only a `send` from inside `give` may come beside another call.
 
     // Also after a `stop`. What was open before is then told as broken, and what listened
     // as failed. It waits for the thread of the start before, as the destructor does. Throws
