@@ -353,7 +353,8 @@ public:
 
     void listen(int waiting = 64) { need(::listen(socket_, waiting) == 0, "tcp_sockets: listen"); }
     int port() const { return ntohs(reinterpret_cast<const sockaddr_in&>(name_.address).sin_port); }
-    TcpAddress address() const { return {"127.0.0.1", port()}; }
+    const std::string& host() const { return host_; }
+    TcpAddress address() const { return {host_, port()}; }
 
     std::unique_ptr<Far> accept() {
         const int socket = ::accept(socket_, nullptr, nullptr);
@@ -361,32 +362,41 @@ public:
         return std::make_unique<Far>(socket);
     }
 
-    // Listens with a short queue and fills it, so that the next connection is not answered.
-    // How many it takes is the system's affair (zero would be its default on macOS). An
-    // answer on this machine is there at once, so the first connection without one after
-    // 200 ms found the queue full.
+    // Has the next connection to `address()` not answered. Linux leaves one waiting that finds
+    // the queue full: this fills it. macOS resets such a connection at once, but gives the
+    // addresses beside 127.0.0.1 to nobody, and lets a connection to them wait. An answer on
+    // this machine is there at once, so 200 ms without one are enough to tell.
     void never_answers() {
+#ifdef __APPLE__
+        host_ = "127.0.0.2";
+        reinterpret_cast<sockaddr_in&>(name_.address).sin_addr.s_addr = htonl(INADDR_LOOPBACK + 1);
+        need(!answers(), "tcp_sockets: 127.0.0.2 answers");
+#else
         listen(1);
-        for (bool answered = true; answered;) {
-            need(filling_.size() < 64, "tcp_sockets: a queue that does not fill");
-            const int socket = new_socket();
-            filling_.push_back(socket);
-            need(::fcntl(socket, F_SETFL, O_NONBLOCK) == 0, "tcp_sockets: fcntl");
-            if (::connect(socket, name_.get(), name_.length) == 0) continue;
-            need(errno == EINPROGRESS, "tcp_sockets: connect");
-            pollfd waiting{socket, POLLOUT, 0};
-            int count = 0;
-            do {
-                count = ::poll(&waiting, 1, 200);
-            } while (count < 0 && errno == EINTR);
-            need(count >= 0, "tcp_sockets: poll");
-            answered = count == 1;
-        }
+        while (answers()) need(filling_.size() < 64, "tcp_sockets: a queue that does not fill");
+#endif
     }
 
 private:
+    // Whether a new connection, which stays open, is answered.
+    bool answers() {
+        const int socket = new_socket();
+        filling_.push_back(socket);
+        need(::fcntl(socket, F_SETFL, O_NONBLOCK) == 0, "tcp_sockets: fcntl");
+        if (::connect(socket, name_.get(), name_.length) == 0) return true;
+        need(errno == EINPROGRESS, "tcp_sockets: connect");
+        pollfd waiting{socket, POLLOUT, 0};
+        int count = 0;
+        do {
+            count = ::poll(&waiting, 1, 200);
+        } while (count < 0 && errno == EINTR);
+        need(count >= 0, "tcp_sockets: poll");
+        return count == 1;
+    }
+
     int socket_;
     Name name_;
+    std::string host_ = "127.0.0.1";
     std::vector<int> filling_;
 };
 
@@ -1183,7 +1193,7 @@ void an_address_that_never_answers() {
     Name name(AF_INET6, silent.port());
     if (::bind(socket, name.get(), name.length) == 0 && ::listen(socket, 8) == 0) {
         options.connect_timeout = 2s;
-        options.search = [](const std::string&) { return TcpFound{{"127.0.0.1", "::1"}, {}}; };
+        options.search = [&](const std::string&) { return TcpFound{{silent.host(), "::1"}, {}}; };
         Program program(options);
         program.start();
         program.connect({"a.name", silent.port()});
