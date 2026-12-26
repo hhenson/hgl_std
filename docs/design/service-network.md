@@ -320,17 +320,22 @@ number and paired functions for resumable encoding and decoding. `via`
 builds that value from two ordinary conversions, such as `Price` to `i64`
 ticks and back.
 
+**Agreed.** A struct's serialised type description includes its qualified
+name (module and type). At channel open, `shop.Price` matches neither
+`market.Price` nor `shop.Delay`, even with identical fields and codecs.
+
 **Proposed.** Select by type from the binding's table even inside a
-dictionary. Default unless overridden. Reject ambiguity. Compare short
-fingerprints of canonical descriptors of keys, inputs, results, errors and
-deltas. Include ordered field names, nested types, cases and codec names
-and byte formats. Start on a match. Otherwise exchange descriptors.
+dictionary. Default unless overridden. Reject ambiguity. The struct
+codec writes the name in the descriptor and omits it from each value.
+
+Compare short fingerprints of canonical descriptors for keys, inputs,
+results, errors and deltas. Include qualified names, type arguments,
+ordered field names, nested types, cases, codec names and byte formats.
+Start on a match. Otherwise exchange descriptors.
 Refuse with the first differing path and both types. Always validate bytes.
 
-**Two recommendations remain open in this draft (#127).** The struct
-descriptor uses qualified name and type arguments, distinguishing
-`Price` from `Delay`.
-The v1 field comparison rejects even an extra optional `Quote.ask`.
+**Proposed field rule for v1 (#127).** Require identical fields on both
+sides. Reject even an extra optional `Quote.ask`.
 
 Before credit, bound encoded bytes and decoded space including workspace
 from type limits or size metadata, without encoding. Require this of
