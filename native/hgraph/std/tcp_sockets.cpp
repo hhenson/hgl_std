@@ -6,6 +6,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -411,6 +412,23 @@ struct Answer {
     TcpFound found;
 };
 
+// A queue can hold several values of nearly SIZE_MAX shared bytes. Keep the carry so
+// subtracting a write cannot bring an overflowing count below either pressure mark.
+struct Unsent {
+    std::size_t low = 0;
+    std::size_t carries = 0;
+
+    void operator+=(std::size_t bytes) {
+        low += bytes;
+        if (low < bytes) ++carries;
+    }
+    void operator-=(std::size_t bytes) {
+        if (low < bytes) --carries;
+        low -= bytes;
+    }
+    std::size_t size() const { return carries ? std::numeric_limits<std::size_t>::max() : low; }
+};
+
 // All that has come since the last look. It is taken as one, so whoever sees that a cycle
 // has ended has all that the program said in it. One is of one start, and its tokens hold
 // it: one that is let go later changes nothing of the next start.
@@ -471,9 +489,8 @@ public:
                 cycle.weighed.push_back({});  // `Run::send` counts it
                 continue;
             }
-            std::size_t size = 0;
-            for (const auto block : each.data.blocks) size += block.size();
-            const auto before = waited.emplace(each.stream, gauge->second.unsent).first->second;
+            const auto size = each.data.size;
+            const auto before = waited.emplace(each.stream, gauge->second.unsent.size()).first->second;
             cycle.weighed.push_back({true, size > 0 && before >= max_unsent_ && gauge->second.told});
             gauge->second.unsent += size;
         }
@@ -537,7 +554,7 @@ public:
 
 private:
     struct Gauge {
-        std::size_t unsent = 0;   // sent by the program, and not with the system yet
+        Unsent unsent;           // sent by the program, and not with the system yet
         std::uint64_t word = 0;
         bool told = false;        // `word` is a `true`, and a cycle that had it has ended
     };
@@ -579,8 +596,18 @@ private:
 // One value to write, and how much of it is with the system.
 struct Writing {
     TcpData data;
+    TcpBlocks part{};
+    std::size_t next = 0;  // first byte after this range
     std::size_t block = 0;
     std::size_t at = 0;
+
+    void prepare(std::size_t limit) {
+        if (block < part.blocks.size()) return;
+        const auto end = next + std::min(limit, data.size - next);
+        part = data.range(next, end);
+        next = end;
+        block = 0;
+    }
 };
 
 struct Stream {
@@ -624,7 +651,7 @@ struct Stream {
 
     // What goes.
     std::deque<Writing> unsent;
-    std::size_t unsent_bytes = 0;
+    Unsent unsent_bytes;
     bool blocked = false;    // the system took no more
     bool end_asked = false;  // the program has sent its end
     bool finishing = false;  // the program has no more to do with it
@@ -875,8 +902,7 @@ private:
     void send(Stream& stream, TcpSend&& what, Cycle::Weighed weighed) {
         stream.used = true;
         if (stream.failure) return;
-        std::size_t size = 0;
-        for (const auto block : what.data.blocks) size += block.size();
+        const auto size = what.data.size;
         if (size > 0 && stream.end_asked) {
             fail(stream, {"std.socket.write", "bytes were sent to " + stream.place + " after the end"});
             return;
@@ -1203,7 +1229,7 @@ private:
         stream.held.clear();
         count_no_more(stream);
         stream.unsent.clear();
-        stream.unsent_bytes = 0;
+        stream.unsent_bytes = {};
         mailbox_->close(stream.number);
         news_of_the_end(stream.number);
     }
@@ -1230,7 +1256,7 @@ private:
         }
         stream.failure = std::move(what);
         stream.unsent.clear();
-        stream.unsent_bytes = 0;
+        stream.unsent_bytes = {};
         mailbox_->close(stream.number);
         take_arrived(stream);
     }
@@ -1364,17 +1390,19 @@ private:
         while (!stream.unsent.empty() && !stream.blocked && wrote < options_.turn_bytes) {
             blocks_.clear();
             std::size_t asked = 0;
-            for (const auto& each : stream.unsent) {
+            const auto limit = options_.turn_bytes - wrote;
+            for (auto& each : stream.unsent) {
+                each.prepare(limit - asked);
                 std::size_t at = each.at;
-                for (std::size_t block = each.block; block < each.data.blocks.size(); ++block) {
-                    if (blocks_.size() == options_.write_blocks) break;
-                    const auto bytes = each.data.blocks[block].substr(std::exchange(at, 0));
+                for (std::size_t block = each.block; block < each.part.blocks.size(); ++block) {
+                    if (blocks_.size() == options_.write_blocks || asked == limit) break;
+                    const auto bytes = each.part.blocks[block].substr(std::exchange(at, 0), limit - asked);
                     // `sendmsg` only reads them.
                     if (bytes.empty()) continue;
                     blocks_.push_back({const_cast<char*>(bytes.data()), bytes.size()});
                     asked += bytes.size();
                 }
-                if (blocks_.size() == options_.write_blocks) break;
+                if (each.next < each.data.size || blocks_.size() == options_.write_blocks || asked == limit) break;
             }
             msghdr message{};
             message.msg_iov = blocks_.data();
@@ -1413,8 +1441,8 @@ private:
     static void advance(Stream& stream, std::size_t count) {
         while (!stream.unsent.empty()) {
             Writing& first = stream.unsent.front();
-            while (first.block < first.data.blocks.size()) {
-                const auto left = first.data.blocks[first.block].size() - first.at;
+            while (first.block < first.part.blocks.size()) {
+                const auto left = first.part.blocks[first.block].size() - first.at;
                 if (count < left) {
                     first.at += count;
                     return;
@@ -1423,6 +1451,7 @@ private:
                 ++first.block;
                 first.at = 0;
             }
+            if (first.next < first.data.size) return;
             stream.unsent.pop_front();
         }
     }
@@ -1485,7 +1514,7 @@ private:
                 write(stream);
                 if (stream.phase == Stream::Phase::up && now >= stream.moved + options_.no_progress) {
                     output_.log("std.socket: " + stream.place + " takes nothing, and " +
-                                std::to_string(stream.unsent_bytes) + " bytes for it are dropped");
+                                std::to_string(stream.unsent_bytes.size()) + " bytes for it are dropped");
                     release(stream, true);
                     end(stream);
                     return;
@@ -1495,7 +1524,7 @@ private:
                 output_.log("std.socket: " + stream.place + " has taken nothing for " +
                             std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
                                                options_.notice_after).count()) +
-                            " seconds, and " + std::to_string(stream.unsent_bytes) + " bytes wait for it");
+                            " seconds, and " + std::to_string(stream.unsent_bytes.size()) + " bytes wait for it");
             }
         }
         if (stream.phase == Stream::Phase::up && !stream.shut) write(stream);
@@ -1507,9 +1536,10 @@ private:
 
     void press(Stream& stream) {
         if (stream.over || (stream.failure && gives_the_failure(stream))) return;
-        const bool pressed = stream.unsent_bytes > static_cast<std::size_t>(options_.pressure_low_mark) &&
+        const auto waiting = stream.unsent_bytes.size();
+        const bool pressed = waiting > static_cast<std::size_t>(options_.pressure_low_mark) &&
                              (stream.pressed ||
-                              stream.unsent_bytes >= static_cast<std::size_t>(options_.pressure_high_mark));
+                              waiting >= static_cast<std::size_t>(options_.pressure_high_mark));
         if (pressed == stream.pressed) return;
         stream.pressed = pressed;
         const std::uint64_t word = pressed ? ++last_word_ : 0;
