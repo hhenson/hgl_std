@@ -186,23 +186,26 @@ Bind the exchange to both starts, L's increasing session number and the
 dial. H closes no healthy rival on its own. Application data follows
 confirmation on x in stream order. Never deliver across a missing step.
 
-On error or deadline, disable data, mark retired and close. Ignore stale
-steps and timers. Each end allows T from dial or accept until its own
-confirmation, then D of silence. While needed, permitted diallers retry
-after a random wait with fresh dial ids. See settings below.
+Each end allows T from dial or accept through its own confirmation, then D of
+silence. On failure or expiry stop use, mark dead and close. Ignore stale
+steps, writes and timers. While needed, permitted diallers retry after
+a random wait with fresh dial ids.
 
 | Interruption | Action |
 | --- | --- |
-| L dies before Choose or after it | H retires on known failure or by T if pending, D if open. A restarted L has a new identity. |
+| L dies before or after Choose | H retires on known failure or by T if pending, D if open. |
 | x fails before confirmation | Each retires on error or timeout. Retry from scratch. Never promote y. |
-| Confirm or Confirmed lost | Repeat answers to duplicates. The pending end expires at T. An open end retires on close, replacement or D. |
+| Confirm or Confirmed lost | Answer duplicates. Retire by T if pending, on close, replacement or D if open. |
 | y closes slowly or a third dial arrives | L rejects extras once pinned. H follows L. Discard losers locally by T without delaying x. |
-| Either end restarts | Retire the old pair on verified change. Start afresh. Reject old traffic. Wait for discovery if identity cannot be verified. |
-| Only one end declares 2 dead | Its authenticated retry names 2. The other immediately retires exactly 2. A late retry for 2 cannot kill 3. |
+| Either end restarts | Verify the new identity or wait for discovery. Retire the old pair, reject its traffic and start afresh. |
+| L loses 2 while H still uses 1 | L's retry names 2. H retires 1 even if it missed 2. Keep any newer choice and its deadline, pending or live. |
 
-L retires any earlier session before Choose. H does likewise before
-Accept. Neither reopens retired numbers. Thus the two ends cannot send
-data on different connections, even if Confirmed is lost.
+For the current pair of starts, a retry naming n proves retirement through n.
+Retire those sessions on the first authenticated open or close, even after T.
+Refuse the expired dial. Never reopen a retired session.
+
+L retires earlier sessions before Choose, H before Accept. Even if Confirmed
+is lost, the two ends cannot send data on different connections.
 
 ### Heartbeats only in silence
 
