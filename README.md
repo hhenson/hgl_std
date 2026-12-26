@@ -4,7 +4,43 @@ Optional HGL library contracts, implementations, and tests, built on the
 mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
-Start with [runnable stream examples](spec/runnable-examples.md) for
+[Release 2026.12.2](docs/releases/2026.12.2.md) adds TCP connections and
+byte searches. It requires HGL compiler 2026.12.15 or later, as recorded
+in [the library manifest](hgl.toml).
+
+## Find a separator in TCP data
+
+Add the dependency to your project's `hgl.toml` and run `hgl fetch`.
+
+```toml
+[dependencies]
+std = "2026.12.2"
+```
+
+Save this test as `tests/separator.hgl` in a project with `tests = ["tests"]`.
+It makes one TCP piece locally, so it needs no live peer.
+
+```hgl
+module examples.separator
+
+use std.socket::{TcpPiece}
+use std.text::{find}
+
+test separator_position {
+    let piece = TcpPiece(data: convert<bytes>("é=7"))
+    assert find(piece.data, convert<bytes>("=")) == 2
+    assert find("é=7", "=") == 1
+    assert find(piece.data, convert<bytes>(",")) == null
+}
+```
+
+Run `hgl test --target hgraph` from the project root. The first `=` follows
+two UTF-8 bytes but only one character. A missing separator gives `null`.
+For live connections, see the [echo server and client](spec/socket.md).
+
+## Library and tests
+
+See the [runnable stream examples](spec/runnable-examples.md) for
 `std.stream.cumulative_sum` and `std.stream.sample`.
 
 Read the [foundation charter](spec/foundation.md). The
@@ -40,13 +76,8 @@ all the other integration tests, through `scripts/socket-live`, which plays that
 side. The step `socket-peer` runs the page's echo server and echo client against
 real peers.
 
-`std.testing` is for a program's own tests: `tick_values`, `tick_times` and
-`tick_offsets` read a trace.
-
-A project names the library in its `hgl.toml` as `std = "RELEASE"`; until the
-first release, as `std = { git = "https://github.com/hhenson/hgl_std", rev = "COMMIT" }`.
-`compiler` in this repository's [`hgl.toml`](hgl.toml) is the compiler release the library was
-built on, and its minimum (STD-24, FND-12).
+Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`
+and `tick_offsets` read a trace.
 
 `std.math` has `clip`, which keeps a value between two limits, and `exp`, `ln`
 and `normal_cdf`, over natives of its own.
@@ -57,10 +88,11 @@ and `normal_cdf`, over natives of its own.
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.
 
-[`std.socket`](spec/socket.md) has TCP connections, as many as a program likes,
-that it opens with `tcp_connect` or that come in at `tcp_listen`. Each is a
-`TcpStream`: `tcp_received`, `tcp_send`, `tcp_pressure`, `tcp_pause` and
-`tcp_close` take one. `tcp_service` serves them over a channel.
+[`std.socket`](spec/socket.md) opens connections with `tcp_connect` and
+accepts them with `tcp_listen`. Pass a `TcpStream` to `tcp_received`,
+`tcp_pressure` or `tcp_close`. For `tcp_send` and `tcp_pause`, supply the
+stream in a `TcpOutput` or `TcpPause`, respectively. Bind `tcp_service` and
+`tcp_sockets` for live TCP.
 
 The C++ of `std.math`, `std.text`, `std.file` and `std.socket`, under
 `native/`, is built with every program that has the library in its build,
