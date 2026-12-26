@@ -1,6 +1,7 @@
 #include "std/tcp_sockets.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -18,6 +19,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#endif
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -272,6 +276,65 @@ private:
     std::unique_ptr<char[]> data_;
 };
 
+// How the socket hears that a connection breaks of which it asks nothing else, as while the
+// stream is paused.
+#ifdef __APPLE__
+// `poll` does not tell of it while bytes are unread. A queue of the kernel does: its
+// descriptor is readable while there is something to take. Each connection is watched from
+// when it is up until it is closed, which takes it out of the queue.
+class Breaks {
+public:
+    static constexpr bool told_by_poll = false;
+
+    Breaks() : queue_(::kqueue()) {
+        if (!queue_) throw std::system_error(errno, std::generic_category(), "std.socket: no queue");
+        ::fcntl(queue_.get(), F_SETFD, FD_CLOEXEC);
+    }
+
+    int descriptor() const { return queue_.get(); }
+
+    // The filter tells of the break, and of room to write, which nobody asks for here: the
+    // mark, which no buffer reaches, has it do so only when all that was written has gone.
+    // It says nothing of the other side's end.
+    void watch(int socket, std::int64_t stream) {
+        struct kevent wanted;
+        EV_SET(&wanted, socket, EVFILT_WRITE, EV_ADD | EV_CLEAR, NOTE_LOWAT, 1 << 30,
+               reinterpret_cast<void*>(static_cast<std::intptr_t>(stream)));
+        ::kevent(queue_.get(), &wanted, 1, nullptr, 0, nullptr);
+    }
+
+    // `told(stream, error)` for each that broke. What does not fit now is there next time.
+    template <typename Told>
+    void take(Told&& told) {
+        std::array<struct kevent, 64> events;
+        const timespec at_once{};
+        const int count = ::kevent(queue_.get(), nullptr, 0, events.data(),
+                                   static_cast<int>(events.size()), &at_once);
+        for (int at = 0; at < count; ++at) {
+            const auto& event = events[static_cast<std::size_t>(at)];
+            // With no error it is this side that has ended.
+            if ((event.flags & EV_EOF) == 0 || event.fflags == 0) continue;
+            told(static_cast<std::int64_t>(reinterpret_cast<std::intptr_t>(event.udata)),
+                 static_cast<int>(event.fflags));
+        }
+    }
+
+private:
+    Descriptor queue_;
+};
+#else
+// `poll` tells of it unasked (`Stream::quiet`).
+class Breaks {
+public:
+    static constexpr bool told_by_poll = true;
+
+    int descriptor() const { return -1; }  // `poll` passes over it
+    void watch(int, std::int64_t) {}
+    template <typename Told>
+    void take(Told&&) {}
+};
+#endif
+
 // ---- What other threads leave for the socket's ----
 
 // What the program said in one cycle.
@@ -513,12 +576,9 @@ struct Stream {
     bool noticed = false;    // the log says that nothing moves
     Time drain_until;
 
-    // The system tells of an end that is no break, and would go on telling: it is not asked
-    // for a break again until the stream reads. macOS tells so of the other side's end alone,
-    // Linux once both sides have ended. What breaks behind such an end is found by the next
-    // read or write. So a paused stream is told of it once it is resumed, behind the bytes,
-    // and as a failure to read, with no end before it: on Linux too, where it is found at
-    // once. On macOS a stream whose end was given is told only when it writes.
+    // Where `poll` tells of a break (`Breaks`), it also tells that both sides have ended, and
+    // would go on telling: it is not asked again until the stream reads. What breaks behind
+    // that is found by the next read.
     bool quiet = false;
 };
 
@@ -856,6 +916,7 @@ private:
             return false;
         }
         stream.phase = Stream::Phase::up;
+        breaks_.watch(stream.socket.get(), stream.number);
         begin_to_wait(stream);
         if (broken) lost(stream, error, false);
         return true;
@@ -959,6 +1020,7 @@ private:
             set_up(accepted.get());
             stream.socket = std::move(accepted);
             stream.phase = Stream::Phase::up;
+            breaks_.watch(stream.socket.get(), stream.number);
         }
     }
 
@@ -1344,6 +1406,8 @@ private:
     void wait() {
         looked_.clear();
         looked_.push_back({mailbox_->descriptor(), POLLIN, 0});
+        looked_.push_back({breaks_.descriptor(), POLLIN, 0});
+        const std::size_t first = looked_.size();
         const auto now = Clock::now();
         Time until = std::exchange(again_, false) ? now : never;
         for (auto& [number, stream] : streams_) {
@@ -1375,10 +1439,17 @@ private:
         // After a signal nothing is known of any.
         if (count > 0) {
             for (std::size_t at = 0; at < streams_looked_.size(); ++at) {
-                if (const short seen = looked_[at + 1].revents; seen != 0) see(*streams_looked_[at], seen);
+                if (const short seen = looked_[first + at].revents; seen != 0) see(*streams_looked_[at], seen);
+            }
+            // One that was closed just now is told of no more.
+            if (looked_[first - 1].revents != 0) {
+                breaks_.take([this](std::int64_t number, int error) {
+                    const auto found = streams_.find(number);
+                    if (found != streams_.end()) lost(found->second, error, false);
+                });
             }
             for (std::size_t at = 0; at < listeners_looked_.size(); ++at) {
-                const pollfd& looked = looked_[at + 1 + streams_looked_.size()];
+                const pollfd& looked = looked_[first + streams_looked_.size() + at];
                 if (looked.revents != 0) accept(*listeners_looked_[at], looked.fd);
             }
         }
@@ -1387,9 +1458,8 @@ private:
     }
 
     // The events of `poll` that a stream waits for. `breaks`: that the connection breaks, and
-    // nothing else. Linux tells of that unasked. macOS does not with no events asked for, and
-    // with POLLHUP it tells of the other side's end too (`Stream::quiet`).
-    enum class Looking : int { no = -1, breaks = POLLHUP };
+    // nothing else, where `poll` tells of that.
+    enum class Looking : int { no = -1, breaks = 0 };
 
     static void sooner(Time& until, Time than) { until = std::min(until, than); }
 
@@ -1418,7 +1488,7 @@ private:
         }
         if (stream.over) sooner(until, stream.drain_until);
         if (events != 0) return static_cast<Looking>(events);
-        return stream.quiet ? Looking::no : Looking::breaks;
+        return Breaks::told_by_poll && !stream.quiet ? Looking::breaks : Looking::no;
     }
 
     // What the system told of one stream.
@@ -1437,7 +1507,7 @@ private:
             if (comes || broken) read(stream);
         } else if ((comes || broken) && looks(stream)) {
             look(stream);
-        } else if (broken) {
+        } else if (broken && Breaks::told_by_poll) {
             if (const int error = socket_error(stream.socket.get()); error != 0) {
                 lost(stream, error, false);
             } else {
@@ -1451,6 +1521,7 @@ private:
     Carried& carried_;
     const std::shared_ptr<Mailbox> mailbox_;
     const std::shared_ptr<Searches> searches_;
+    Breaks breaks_;
 
     std::map<std::int64_t, Stream> streams_;
     std::vector<Listener> listeners_;

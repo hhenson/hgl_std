@@ -188,7 +188,7 @@ public:
 
     // Also after a `stop`. What was open before is then told as broken, and what listened
     // as failed. It waits for the thread of the start before, as the destructor does. Throws
-    // `std::system_error` where the system has no pipe or thread for it.
+    // `std::system_error` where the system has no pipe, queue or thread for it.
     void start();
     // What the program says in one cycle (STDSOCKET-5 counts from its call). It does nothing
     // before a `start` and after a `stop`.

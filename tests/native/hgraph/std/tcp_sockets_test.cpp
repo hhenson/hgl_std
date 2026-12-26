@@ -2054,9 +2054,38 @@ void a_near_side_that_breaks_while_it_is_paused() {
     }
 }
 
-// The other side ends while the stream is paused, behind bytes. The system tells of that
-// again and again, macOS at once and Linux once this side has ended too. It is no failure,
-// and the socket does not go round for it.
+// The same where this side has ended before, which the system may tell of as it tells of a
+// break.
+void a_side_that_breaks_after_this_one_has_ended() {
+    for (const bool bytes : {false, true}) {
+        Program program;
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        program.say(&TcpCommands::pause, 1);
+        program.send(1, "", true);
+        CHECK(fars[0]->read_to_end().empty());
+        program.settle();
+        if (bytes) send_and_leave(program, *fars[0], 1, "abc");
+        fars[0]->reset();
+        program.wait_place(TcpPlace::released, 1);
+        program.settle();
+        if (bytes) program.say(&TcpCommands::resume, 1);
+        program.wait_over(1);
+        const Said said = program.said(1);
+        bool right = said == (bytes ? Said{"accepted", "ok abc", "err std.socket.read", "over"}
+                                    : Said{"accepted", "err std.socket.read", "over"});
+#ifndef __linux__
+        // Other systems may drop the bytes that a reset finds unread.
+        right = right || said == Said{"accepted", "err std.socket.read", "over"};
+#endif
+        CHECK(right);
+    }
+}
+
+// The other side ends while the stream is paused, behind bytes. Linux tells of that again
+// and again once this side has ended too. It is no failure, and the socket does not go
+// round for it.
 void a_side_that_ends_while_it_is_paused() {
     for (const bool both : {false, true}) {
         Program program;
@@ -2088,10 +2117,9 @@ void a_side_that_ends_while_it_is_paused() {
     }
 }
 
-// It ends and then breaks, all while the stream is paused. Linux finds that at once and
-// macOS once it reads again: the program sees no difference. Bytes were before it, so
-// nothing comes until the stream is resumed (STDSOCKET-22). Then it is told as broken, and
-// of the end before that nothing is said.
+// It ends and then breaks, all while the stream is paused. The socket finds that at once.
+// Bytes were before it, so nothing comes until the stream is resumed (STDSOCKET-22). Then it
+// is told as broken, and of the end before that nothing is said.
 void a_side_that_ends_and_then_breaks_while_it_is_paused() {
     Program program;
     program.start();
@@ -2103,11 +2131,8 @@ void a_side_that_ends_and_then_breaks_while_it_is_paused() {
     fars[0]->end();
     wait_for_the_network(program, *fars[1], 2);
     fars[0]->reset();
-    wait_for_the_network(program, *fars[1], 2);
-#ifdef __linux__
     program.wait_place(TcpPlace::released, 1);
     program.settle();
-#endif
     CHECK((program.said(1) == Said{"accepted"}));
     program.say(&TcpCommands::resume, 1);
     program.wait_over(1);
@@ -2118,6 +2143,50 @@ void a_side_that_ends_and_then_breaks_while_it_is_paused() {
     right = right || said == Said{"accepted", "err std.socket.read", "over"};
 #endif
     CHECK(right);
+}
+
+#ifdef __linux__
+// Both sides have ended, and what this one wrote is still on its way when the other breaks.
+// The socket has ceased to ask by then, so it hears of that when the stream reads again. It
+// is told as broken, and not as ended: bytes were lost. Only here, since how much a system
+// takes, and whether it tells of such a break, is its own.
+void a_side_that_breaks_after_both_have_ended() {
+    Program program;
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 2);
+    program.say(&TcpCommands::pause, 1);
+    program.settle();
+    send_and_leave(program, *fars[0], 1, "abc");
+    fars[0]->end();
+    wait_for_the_network(program, *fars[1], 2);
+    program.send(1, some_bytes(512 * KiB), true);
+    program.settle();
+    CHECK(program.times(TcpPlace::full, 1) == 0);
+    fars[0]->reset();
+    wait_for_the_network(program, *fars[1], 2);
+    program.say(&TcpCommands::resume, 1);
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"accepted", "ok abc", "err std.socket.read", "over"}));
+}
+#endif
+
+// A break behind an end that was given is told at once, though the program writes nothing.
+// It is a failure to write (STDSOCKET-12).
+void a_side_that_breaks_after_its_end_was_given() {
+    for (const bool paused : {false, true}) {
+        Program program;
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        fars[0]->end();
+        program.until([&] { return program.of(1).ended; });
+        if (paused) program.say(&TcpCommands::pause, 1);
+        program.settle();
+        fars[0]->reset();
+        program.wait_over(1);
+        CHECK((program.said(1) == Said{"accepted", "end", "err std.socket.write", "over"}));
+    }
 }
 
 // A stream breaks behind bytes that nobody receives. A program that sends on it, or that
@@ -2720,6 +2789,11 @@ const Test tests[] = {
     TEST(a_near_side_that_breaks_while_it_is_paused),
     TEST(a_side_that_ends_while_it_is_paused),
     TEST(a_side_that_ends_and_then_breaks_while_it_is_paused),
+    TEST(a_side_that_breaks_after_its_end_was_given),
+#ifdef __linux__
+    TEST(a_side_that_breaks_after_both_have_ended),
+#endif
+    TEST(a_side_that_breaks_after_this_one_has_ended),
     TEST(a_stream_that_breaks_and_nobody_receives_it),
     TEST(a_stream_that_breaks_before_it_is_used),
     TEST(a_write_after_the_other_side_has_gone),
