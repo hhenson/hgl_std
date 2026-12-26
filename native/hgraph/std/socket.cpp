@@ -15,7 +15,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <utility>
 
 namespace hgl_native::std_hgl::socket_hgl::n_
@@ -65,16 +64,6 @@ private:
 ::hgl_std::TcpAddress address_of(const TcpAddress_hgl& address) { return {address.host_hgl, address.port_hgl}; }
 TcpAddress_hgl address_of(::hgl_std::TcpAddress&& address) { return {::std::move(address.host), address.port}; }
 
-// Shares the blocks of `bytes`, and copies none.
-::hgl_std::TcpData data_of(const ::hglrt::bytes& bytes)
-{
-    auto held = ::std::make_shared<const ::hglrt::bytes>(bytes);
-    ::hgl_std::TcpData data;
-    held->each_block([&data](::std::string_view block) { data.blocks.push_back(block); });
-    data.owner = ::std::move(held);
-    return data;
-}
-
 ::hgl_std::TcpCommands commands_of(const TcpCommands_hgl& given)
 {
     ::hgl_std::TcpCommands said;
@@ -90,7 +79,7 @@ TcpAddress_hgl address_of(::hgl_std::TcpAddress&& address) { return {::std::move
     said.resume.assign(given.resume_hgl.begin(), given.resume_hgl.end());
     for (const auto& each : given.send_hgl)
     {
-        said.send.push_back({each.stream_hgl, data_of(each.data_hgl), each.last_hgl});
+        said.send.push_back({each.stream_hgl, ::hgl_std::TcpData::share(each.data_hgl), each.last_hgl});
     }
     said.finish.assign(given.finish_hgl.begin(), given.finish_hgl.end());
     said.close.assign(given.close_hgl.begin(), given.close_hgl.end());

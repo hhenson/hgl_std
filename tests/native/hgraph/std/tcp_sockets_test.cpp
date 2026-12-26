@@ -137,13 +137,41 @@ std::string some_bytes(std::size_t size) {
     return bytes;
 }
 
-TcpData data_of(std::vector<std::string> blocks) {
+// The same operations on held test buffers as on the provider's bytes.
+struct Bytes : TcpBlocks {
+    std::size_t size() const {
+        std::size_t total = 0;
+        for (auto block : blocks) total += block.size();
+        return total;
+    }
+    std::optional<std::string_view> one_block() const {
+        if (blocks.size() == 1) return blocks.front();
+        return {};
+    }
+    void each_block(auto read) const {
+        for (auto block : blocks) read(block);
+    }
+    Bytes slice(std::size_t begin, std::size_t end) const {
+        Bytes part;
+        part.owner = owner;
+        for (auto block : blocks) {
+            if (begin < block.size()) part.blocks.push_back(block.substr(begin, end - begin));
+            if (end <= block.size()) break;
+            begin -= std::min(begin, block.size());
+            end -= block.size();
+        }
+        return part;
+    }
+};
+
+Bytes bytes_of(std::vector<std::string> blocks) {
     auto held = std::make_shared<const std::vector<std::string>>(std::move(blocks));
-    TcpData data;
+    Bytes data;
     for (const auto& block : *held) data.blocks.push_back(block);
     data.owner = std::move(held);
     return data;
 }
+TcpData data_of(std::vector<std::string> blocks) { return TcpData::share(bytes_of(std::move(blocks))); }
 TcpData data_of(std::string bytes) { return data_of(std::vector{std::move(bytes)}); }
 
 // ---- The other side ----
@@ -931,11 +959,13 @@ TcpSend sent_on(TcpNews& news, std::int64_t to, int times = 1) {
     send.stream = to;
     if (news.piece) {
         auto held = std::make_shared<TcpPiece>(std::move(*news.piece));
+        Bytes data;
         for (int time = 0; time < times; ++time) {
-            for (const auto& block : held->blocks) send.data.blocks.emplace_back(block.buffer->data(), block.size);
+            for (const auto& block : held->blocks) data.blocks.emplace_back(block.buffer->data(), block.size);
         }
         send.last = held->last;
-        send.data.owner = std::move(held);
+        data.owner = std::move(held);
+        send.data = TcpData::share(data);
     }
     // One that breaks ends what it is passed on to.
     if (news.failure) send.last = true;
@@ -1996,6 +2026,102 @@ void a_publisher_that_leaves_values_out() { a_publisher(true); }
 void a_publisher_that_ignores_the_pressure() { a_publisher(false); }
 
 // ---- What waits to be written ----
+
+// One shared byte repeated as many times as needed. Count every range allocated and
+// every entry it puts in the vector of block views. A bad request fails without an OOM.
+struct Repeated {
+    struct Counts {
+        std::atomic<int> probes{0};
+        std::atomic<int> ranges{0};
+        std::atomic<int> views{0};
+    };
+    std::size_t length;
+    Counts& counts;
+    char byte = 'x';
+
+    std::size_t size() const { return length; }
+    std::optional<std::string_view> one_block() const {
+        ++counts.probes;
+        return {};
+    }
+    Repeated slice(std::size_t begin, std::size_t end) const {
+        CHECK(begin < end && end <= length);
+        ++counts.ranges;
+        return {end - begin, counts};
+    }
+    void each_block(auto read) const {
+        CHECK(length <= 5);
+        if (length > 5) return;
+        for (std::size_t i = 0; i < length; ++i) {
+            ++counts.views;
+            read(std::string_view(&byte, 1));
+        }
+    }
+};
+
+// STDSOCKET-4, STDSOCKET-5: a long value passes. Only one turn's views are needed
+// at a time, even with fewer slots in sendmsg and another value in the same cycle.
+void bounded_send_blocks() {
+    Repeated::Counts counts;
+    TcpSocketsOptions options;
+    options.pressure_low_mark = 0;
+    options.pressure_high_mark = options.max_unsent = 1;
+    options.turn_bytes = 5;
+    options.write_blocks = 2;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    TcpCommands said;
+    said.send.push_back({1, TcpData::share(Repeated{13, counts}), false});
+    said.send.push_back({1, data_of("end"), true});
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
+    program.ask(std::move(said));
+    CHECK(far->read_to_end() == "xxxxxxxxxxxxxend");
+    CHECK(counts.ranges == 3 && counts.views == 13);
+}
+
+// Hold the search so no write can drain the queue. The two values together would
+// wrap a size_t. After pressure is delivered, an end still passes and a write after
+// it takes precedence over the limit (STDSOCKET-5, STDSOCKET-10, STDSOCKET-12).
+void no_blocks_for_rejected_or_dropped_sends() {
+    Repeated::Counts counts;
+    const auto huge = TcpData::share(Repeated{std::numeric_limits<std::size_t>::max(), counts});
+    const auto go = std::make_shared<Signal>();
+    TcpSocketsOptions options;
+    options.search = [go](const std::string&) {
+        go->wait();
+        return TcpFound{{}, "cancelled"};
+    };
+    Program program(options);
+    program.start();
+    for (std::int64_t stream : {1, 2}) {
+        program.connect({"held", 80});
+        program.wait_there(stream);
+        TcpCommands said;
+        said.send.push_back({stream, huge, false});
+        said.send.push_back({stream, data_of("a"), false});
+        program.ask(std::move(said));
+        program.settle();
+        CHECK((program.said(stream) == Said{"opened", "true"}));
+        TcpCommands more;
+        if (stream == 2) more.send.push_back({stream, {}, true});
+        more.send.push_back({stream, huge, false});
+        more.send.push_back({stream, huge, false});  // after failure
+        program.ask(std::move(more));
+        program.settle();
+        const auto error = stream == 1 ? "err std.socket.unsent_limit" : "err std.socket.write";
+        CHECK((program.said(stream) == Said{"opened", "true", error, "false", "over"}));
+    }
+    TcpCommands late;
+    late.send.push_back({1, huge, false});  // already over
+    program.ask(std::move(late));
+    program.settle();
+    program.stop();
+    go->say();
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
+}
 
 // What a cycle sends itself does not count (STDSOCKET-5), and an end never fails this way.
 void values_longer_than_the_limit() {
@@ -3086,18 +3212,24 @@ void a_stop_lets_go_of_what_was_sent() {
     sockets.send(std::move(said));
     output.wait_for(3);
     const auto gone = std::make_shared<Signal>();
-    TcpData data = data_of(some_bytes(MiB));
+    Bytes data = bytes_of({some_bytes(MiB)});
     data.owner = std::shared_ptr<const void>(data.owner.get(), [gone, held = data.owner](const void*) mutable {
         held.reset();
         gone->say();
     });
     const std::weak_ptr<const void> owner = data.owner;
     said = {};
-    said.send.push_back({1, std::move(data), false});
+    said.send.push_back({1, TcpData::share(data), false});
+    data = {};
     sockets.send(std::move(said));
     said = {};
     sockets.stop();
     CHECK(!owner.expired());
+    Repeated::Counts counts;
+    TcpCommands stopped;
+    stopped.send.push_back({1, TcpData::share(Repeated{13, counts}), false});
+    sockets.send(std::move(stopped));
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
     output.hold(0);
     gone->wait();
     CHECK(owner.expired());
@@ -3590,6 +3722,8 @@ const Test tests[] = {
     TEST(an_echo_beside_pressure_that_comes_and_goes),
     TEST(a_publisher_that_leaves_values_out),
     TEST(a_publisher_that_ignores_the_pressure),
+    TEST(bounded_send_blocks),
+    TEST(no_blocks_for_rejected_or_dropped_sends),
     TEST(values_longer_than_the_limit),
     TEST(a_value_behind_one_longer_than_the_limit),
     TEST(the_marks),
