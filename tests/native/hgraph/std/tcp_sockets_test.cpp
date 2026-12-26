@@ -79,6 +79,18 @@ void need(bool done, const char* what) {
     std::exit(1);
 }
 
+#ifdef __APPLE__
+// Whether a call failed because this program may not use the address. A sandbox on macOS may
+// allow those of localhost alone, and answers EPERM for all others. What needs an address that
+// nobody has is left out there, and a line says so.
+bool is_left_out(int error, const std::string& what) {
+    if (error != EPERM) return false;
+    std::printf("tcp_sockets: %s: left out, as the system does not permit it: %s\n", now_running, what.c_str());
+    std::fflush(stdout);
+    return true;
+}
+#endif
+
 // Something one thread waits for and another says.
 class Signal {
 public:
@@ -394,8 +406,9 @@ public:
     // the queue full: this fills it. An answer on this machine is there at once, so 200 ms
     // without one are enough to tell. macOS resets such a connection at once, but lets one
     // wait that asks an address behind 127.0.0.1 which no interface has: nobody can answer
-    // there. It gives them to nobody by itself, but a user can.
-    void never_answers() {
+    // there. It gives them to nobody by itself, but a user can. False where macOS does not
+    // permit such an address: what needs it is left out.
+    [[nodiscard]] bool never_answers() {
 #ifdef __APPLE__
         ifaddrs* first = nullptr;
         need(::getifaddrs(&first) == 0, "tcp_sockets: getifaddrs");
@@ -410,9 +423,16 @@ public:
         need(nobody < INADDR_LOOPBACK + 254, "tcp_sockets: every address of 127.0.0 is taken");
         host_ = "127.0.0." + std::to_string(nobody - INADDR_LOOPBACK + 1);
         reinterpret_cast<sockaddr_in&>(name_.address).sin_addr.s_addr = htonl(nobody);
+        const int socket = new_socket();
+        need(::fcntl(socket, F_SETFL, O_NONBLOCK) == 0, "tcp_sockets: fcntl");
+        const int error = ::connect(socket, name_.get(), name_.length) == 0 ? 0 : errno;
+        const bool left_out = is_left_out(error, "a connection to " + host_);
+        ::close(socket);
+        return !left_out;
 #else
         listen(1);
         while (answers()) need(filling_.size() < 64, "tcp_sockets: a queue that does not fill");
+        return true;
 #endif
     }
 
@@ -1323,7 +1343,7 @@ struct Leaves {
 // An address that never answers leaves time for the one behind it (STDSOCKET-7).
 void an_address_that_never_answers() {
     Peer silent;
-    silent.never_answers();
+    if (!silent.never_answers()) return;
     TcpSocketsOptions options;
     options.connect_timeout = 300ms;
     CHECK(has(failure_of(options, silent.address()), "did not answer in time"));
@@ -1472,13 +1492,28 @@ void an_address_that_is_listened_at_no_longer() {
     CHECK((program.said(2) == Said{"accepted"}));
 }
 
+// Whether a program may ask to listen at 192.0.2.1, which no system has.
+bool may_ask_for_what_nobody_has() {
+#ifdef __APPLE__
+    Name name(AF_INET, 0);
+    reinterpret_cast<sockaddr_in&>(name.address).sin_addr.s_addr = htonl(0xC0000201);
+    const int socket = new_socket();
+    const int error = ::bind(socket, name.get(), name.length) == 0 ? 0 : errno;
+    const bool left_out = is_left_out(error, "a listener at 192.0.2.1");
+    ::close(socket);
+    return !left_out;
+#else
+    return true;
+#endif
+}
+
 // A name is listened at with all of its addresses that this system has, and at one that it
 // has twice once.
 void a_name_that_is_listened_at() {
+    std::vector<std::string> addresses{"127.0.0.1", "::1", "127.0.0.1", "::1"};
+    if (may_ask_for_what_nobody_has()) addresses.insert(addresses.begin(), "192.0.2.1");
     TcpSocketsOptions options;
-    options.search = [](const std::string&) {
-        return TcpFound{{"192.0.2.1", "127.0.0.1", "::1", "127.0.0.1", "::1"}, {}};
-    };
+    options.search = [addresses](const std::string&) { return TcpFound{addresses, {}}; };
     Program program(options);
     program.start();
     // The system gives each listener a port of its own, so one too many shows.
@@ -1499,6 +1534,23 @@ void a_name_that_is_listened_at() {
     other.listen({"a.name", 0});
     other.wait_over(1);
     CHECK(has(other.told(1).message, "nowhere"));
+}
+
+// Where this system has an address of a name and does not give it, the program is told, and
+// the name is listened at with none of the others (STDSOCKET-18).
+void a_name_with_an_address_that_is_refused() {
+    Peer taken;
+    taken.listen();
+    TcpSocketsOptions options;
+    options.search = [](const std::string&) { return TcpFound{{"::1", "127.0.0.1"}, {}}; };
+    Program program(options);
+    program.start();
+    program.listen({"a.name", taken.port()});
+    program.wait_over(1);
+    CHECK((program.said(1) == Said{"not listening", "err std.socket.listen", "over"}));
+    CHECK(has(program.told(1).message, "127.0.0.1: "));
+    program.settle();
+    CHECK(program.times(TcpPlace::listening) == 0);
 }
 
 // One that goes while its name is looked for is not opened after all.
@@ -1998,7 +2050,7 @@ void a_value_behind_one_longer_than_the_limit() {
 // The marks, to the byte, before there is a connection to write to (STDSOCKET-21).
 void the_marks() {
     Peer peer;
-    peer.never_answers();
+    if (!peer.never_answers()) return;
     TcpSocketsOptions options;
     options.pressure_high_mark = 10;
     options.pressure_low_mark = 4;
@@ -2642,7 +2694,7 @@ void a_stream_that_is_closed() {
 
     // Also before it is up: nothing more is asked for.
     Peer peer;
-    peer.never_answers();
+    if (!peer.never_answers()) return;
     program.connect(peer.address());
     program.wait_there(2);
     program.say(&TcpCommands::close, 2);
@@ -3361,8 +3413,9 @@ void a_socket_that_never_starts() {
 // program takes nothing.
 void stops_in_the_middle() {
     Peer silent;
-    silent.never_answers();
+    const bool is_silent = silent.never_answers();
     for (int kind = 0; kind < 4; ++kind) {
+        if (kind == 0 && !is_silent) continue;
         Program program({}, [](TcpNews&, TcpCommands&) {});
         program.max_pending = kind == 3 ? 1 : 10'000;
         program.start();
@@ -3510,6 +3563,7 @@ const Test tests[] = {
     TEST(a_port_that_becomes_free),
     TEST(an_address_that_is_listened_at_no_longer),
     TEST(a_name_that_is_listened_at),
+    TEST(a_name_with_an_address_that_is_refused),
     TEST(a_listener_that_goes_during_the_search),
     TEST(as_many_connections_as_may_be),
     TEST(many_that_are_refused),
