@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -606,29 +607,93 @@ void follow_replacement_fstat_failure() {
                       }) == Given{"[connected]", "ok a", "err std.file.read"}));
     }
 
-    // Second fstat in replacement() fails after open_name().
+    // Second fstat in replacement() fails after open_name() opens a valid regular
+    // replacement. Keeping a lower placeholder fd open until rewound ensures open_name()
+    // takes the placeholder's slot instead of reusing the closed old descriptor, so the
+    // second fstat fails with EBADF while next.file is live.
     {
         const Folder folder;
         const std::string name = folder.file("events");
         const std::string old = folder.file("events.1");
         write(name, "a\n");
-        CHECK((follow(named(name),
-                      {
-                          {"opened 0"},
-                          {"end 2",
-                           [&] {
-                               fs::resize_file(name, 0);
-                               fs::rename(name, old);
-                               fs::create_directory(name);
-                           }},
-                          {"rewound 0",
-                           [&] {
-                               const int descriptor = open_descriptor(old);
-                               CHECK(descriptor >= 0);
-                               if (descriptor >= 0) CHECK(::close(descriptor) == 0);
-                           }},
-                          {"closed 0"},
-                      }) == Given{"[connected]", "ok a", "err std.file.read"}));
+
+        int placeholder = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        CHECK(placeholder >= 0);
+
+        Signal over;
+        class CheckClosed : public Trace {
+        public:
+            CheckClosed(Signal& last, const std::string& old_file, const std::string& next_file)
+                : Trace(last), old_(old_file), next_(next_file) {}
+
+            void failed(const FileFailure& failure) override {
+                old_open = is_open(old_);
+                next_open = is_open(next_);
+                Trace::failed(failure);
+            }
+
+            bool old_open = true;
+            bool next_open = true;
+
+        private:
+            const std::string& old_;
+            const std::string& next_;
+        } trace(over, old, name);
+
+        FileReaderOptions options = named(name);
+        options.follow = true;
+        options.look_every = std::chrono::milliseconds(0);
+        bool closed_saw_both_closed = false;
+        bool descriptors_ordered = false;
+        bool stopped = false;
+        int step = 0;
+        FileReader* running = nullptr;
+        options.on_event = [&](FileEvent event, std::uint64_t offset) {
+            if (stopped) return;
+            const std::string what = text_of(event, offset);
+            if (step == 0 && what == "opened 0") {
+                ++step;
+                return;
+            }
+            if (step == 1 && what == "end 2") {
+                fs::resize_file(name, 0);
+                fs::rename(name, old);
+                write(name, "new\n");
+                ++step;
+                return;
+            }
+            if (step == 2 && what == "rewound 0") {
+                const int descriptor = open_descriptor(old);
+                descriptors_ordered = placeholder >= 0 && descriptor > placeholder;
+                if (placeholder >= 0) ::close(std::exchange(placeholder, -1));
+                if (descriptor >= 0) ::close(descriptor);
+                ++step;
+                return;
+            }
+            if (step == 3 && what == "closed 0") {
+                closed_saw_both_closed = !is_open(old) && !is_open(name);
+                ++step;
+                return;
+            }
+            stopped = true;
+            running->stop();
+            over.say();
+        };
+        {
+            FileReader reader(options, trace);
+            running = &reader;
+            reader.start();
+            over.wait();
+        }
+        if (placeholder >= 0) ::close(placeholder);
+        CHECK(step == 4);
+        CHECK(descriptors_ordered);
+        CHECK(closed_saw_both_closed);
+        CHECK(!trace.old_open);
+        CHECK(!trace.next_open);
+        CHECK((trace.given == Given{"[connected]", "ok a", "err std.file.read"}));
+        CHECK(!is_open(old));
+        CHECK(!is_open(name));
     }
 }
 
