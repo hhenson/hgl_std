@@ -1,6 +1,50 @@
 module std.file part native
 
-/** Reads the file `file_name`, and follows it with `follow: true`. */
+/**
+Reads a UTF-8 file from byte zero and delivers its lines to `file_input`.
+
+Options:
+    - `file_name`: The file to open. Required.
+    - `follow`: Defaults to `false`, which reads once. With `true`, wait for
+      the name to exist and then for complete lines. Follow replacements by
+      name and restart at byte zero after an observed truncation. Discard an
+      unfinished line on replacement or truncation.
+    - `max_line_length`: Maximum bytes per line, excluding LF and any CR
+      immediately before it. Defaults to 1,048,576. A negative limit counts as zero.
+
+Returns:
+    Lines as `ok(text)`, then `ok(null)` in read-once mode or one `err(e)`
+    on failure. A followed file publishes a line once its LF arrives.
+
+Ticks:
+    Once per line, including repeats, and once for an EOF or a failure.
+    The reader waits for queue space when the consumer falls behind.
+
+Validity:
+    Admitted in real time. The channel result is valid from the first
+    delivered value. A failure ends the reader and sets terminal status.
+
+Examples:
+    This application needs a real-time run and a local UTF-8 file named
+    `events.txt`.
+
+    ~~~hgl no-run
+    application examples.read_events
+
+    use std.file::{file_lines, file_reader, file_service}
+
+    fn read_events() -> result<str?, error> => file_lines()
+
+    inject run_config{length: 5s}
+    bind file_service
+    bind file_reader{file_name: "events.txt"}
+    run read_events()
+    ~~~
+
+Rules:
+    STDFILE-1, STDFILE-2, STDFILE-3, STDFILE-4, STDFILE-5, STDFILE-6,
+    STDFILE-7, STDFILE-8, STDFILE-9, STDFILE-10, STDFILE-11, STDFILE-12, STDFILE-13
+*/
 export native adaptor file_reader{
     file_name: str, follow: bool = false, max_line_length: i64 = 1_048_576,
 } serves file_input

@@ -2,92 +2,609 @@
 module std.socket
 
 errors {
-    /** No connection was made (STDSOCKET-7, STDSOCKET-28). */
+    /**
+    No connection was made before the connect timeout, or the connection limit was reached.
+
+    Examples:
+        ~~~hgl
+        let failed = error(code: "std.socket.connect", message: "connection refused")
+        assert failed.code == "std.socket.connect"
+        ~~~
+
+    Rules:
+        STD-21, STDSOCKET-7, STDSOCKET-28
+    */
     "std.socket.connect",
-    /** The address cannot be listened at (STDSOCKET-18). */
+    /**
+    The address cannot be listened at.
+
+    Examples:
+        ~~~hgl
+        let failed = error(code: "std.socket.listen", message: "address already in use")
+        assert failed.code == "std.socket.listen"
+        ~~~
+
+    Rules:
+        STD-21, STDSOCKET-18
+    */
     "std.socket.listen",
-    /** The connection broke, or the other host no longer answered, before the other side's end (STDSOCKET-12, STDSOCKET-16). */
+    /**
+    The connection broke or the other host stopped answering before the peer's end.
+
+    Examples:
+        ~~~hgl
+        let failed = error(code: "std.socket.read", message: "connection reset")
+        assert failed.code == "std.socket.read"
+        ~~~
+
+    Rules:
+        STD-21, STDSOCKET-12, STDSOCKET-16
+    */
     "std.socket.read",
-    /** A write failed, bytes were sent after the end (STDSOCKET-10), or, after the other side's end, the connection broke or the other host no longer answered (STDSOCKET-16). */
+    /**
+    A write failed, bytes were sent after the local end, or the connection
+    broke or stopped answering after the peer's end.
+
+    Examples:
+        ~~~hgl
+        let failed = error(code: "std.socket.write", message: "send after end")
+        assert failed.code == "std.socket.write"
+        ~~~
+
+    Rules:
+        STD-21, STDSOCKET-10, STDSOCKET-12, STDSOCKET-16
+    */
     "std.socket.write",
-    /** Too many bytes wait to be written (STDSOCKET-5). */
+    /**
+    The program continued to send after being told about pressure, with
+    at least `max_unsent` bytes already queued at the start of the cycle.
+
+    Examples:
+        ~~~hgl
+        let failed = error(code: "std.socket.unsent_limit", message: "send queue full")
+        assert failed.code == "std.socket.unsent_limit"
+        ~~~
+
+    Rules:
+        STD-21, STDSOCKET-5
+    */
     "std.socket.unsent_limit",
-    /** The stream was over before anything received it (STDSOCKET-20). */
+    /**
+    The stream was over before anything received it.
+
+    Examples:
+        ~~~hgl
+        let failed = error(code: "std.socket.closed", message: "stream already closed")
+        assert failed.code == "std.socket.closed"
+        ~~~
+
+    Rules:
+        STD-21, STDSOCKET-20
+    */
     "std.socket.closed",
 }
 
-/** Another host, or this one, and a port of it. */
+/**
+A host and port to connect to or listen on.
+
+Examples:
+    ~~~hgl
+    let local = TcpAddress(host: "127.0.0.1", port: 9000)
+    assert local.port == 9000
+    ~~~
+
+Rules:
+    STDSOCKET-7, STDSOCKET-17, STDSOCKET-18
+*/
 export struct TcpAddress {
+    /** Host name or address. */
     host: str
+    /** TCP port. */
     port: i64
 }
 
-/** The connections that come in at an address (STDSOCKET-18). */
+/**
+The incoming connections that are still open at one listening address.
+
+Examples:
+    ~~~hgl
+    let listener = TcpListener(streams: {:},
+        failure: error(code: "std.socket.listen", message: "address in use"))
+    assert len(listener.streams) == 0 && listener.failure.code == "std.socket.listen"
+    ~~~
+
+Rules:
+    STDSOCKET-17, STDSOCKET-18, STDSOCKET-19
+*/
 export struct TcpListener {
-    /** Those that are not over. A key is a number that says nothing. */
+    /** Active streams keyed by opaque numbers. Empty on listen failure. */
     streams: dict<i64, TcpStream>
     /** Why the address cannot be listened at. */
     failure: error
 }
 
-/** One piece of what comes on a stream (STDSOCKET-1). */
+/**
+One piece of a stream's incoming bytes, possibly carrying its peer's end.
+
+Examples:
+    ~~~hgl
+    let end = TcpPiece(last: true)
+    assert end.last && len(end.data) == 0
+    ~~~
+
+Rules:
+    STDSOCKET-1, STDSOCKET-9
+*/
 export struct TcpPiece {
+    /** Bytes in arrival order. A piece boundary can fall inside a message or character. */
     data: bytes = convert<bytes>("")
     /** `true` is the other side's end: no bytes follow (STDSOCKET-9). */
     last: bool = false
 }
 
-/** One piece to send on a stream (STDSOCKET-3). */
+/**
+Bytes to send on a stream and an optional end of the local side.
+
+Examples:
+    ~~~hgl
+    let peer = TcpAddress(host: "127.0.0.1", port: 9000)
+    let output = TcpOutput(stream: tcp_stream(1, peer), data: convert<bytes>("bye"), last: true)
+    assert len(output.data) == 3 && output.last
+    ~~~
+
+Rules:
+    STDSOCKET-3, STDSOCKET-4, STDSOCKET-10
+*/
 export struct TcpOutput {
+    /** The connection to write to. */
     stream: TcpStream
+    /** Bytes to write, empty by default. Equal data ticks send again. */
     data: bytes = convert<bytes>("")
     /** `true` ends the program's side, after these bytes (STDSOCKET-10). */
     last: bool = false
 }
 
-/** Whether the program wants no more of a stream for now (STDSOCKET-22). */
+/**
+One caller's request to pause or resume receiving on a stream.
+
+Examples:
+    ~~~hgl
+    let stream = tcp_stream(1, TcpAddress(host: "127.0.0.1", port: 9000))
+    let hold = TcpPause(stream: stream, paused: true)
+    assert hold.stream == stream && hold.paused
+    ~~~
+
+Rules:
+    STDSOCKET-22
+*/
 export struct TcpPause {
+    /** The connection whose receive side is affected. */
     stream: TcpStream
+    /** True pauses receiving. False withdraws this caller's pause. */
     paused: bool
 }
 
-/** Opens a connection at each tick of `to`, and answers at once with its stream (STDSOCKET-7). */
+/**
+Opens a fresh connection at each tick of `to` and answers with its stream
+before the connection is up. The stream never reconnects by itself.
+
+Args:
+    to: The whole peer address.
+
+Options:
+    - `path`: Selects the binding. Omit it for the default binding.
+    - `timeout`: Positive request timeout, fixed at graph construction.
+      Defaults to 30s. The native adaptor's `connect_timeout` limits dialing.
+
+Returns:
+    A response with the original address in `.request` and a stream in a
+    successful `.outcome`. Dialing failures arrive on `tcp_received`.
+
+Ticks:
+    Once per reply to a tick of `to`, including repeated addresses, while
+    the caller and run remain active.
+
+Validity:
+    The request needs a valid `to`. The response is valid on its first reply.
+
+Examples:
+    ~~~hgl
+    fn open_requested(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) && len(commands.connect) > 0 {
+            return delta<dict<i64, TcpEvent>>(updated:
+                [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+        }
+    }
+    adaptor scripted_open serves tcp_channel {
+        tcp_channel = open_requested(tcp_channel.send)
+    }
+    fn host_of(stream: TcpStream) -> str {
+        when modified(stream) { return stream.peer.host }
+    }
+    fn peer_host(to: atomic<TcpAddress>) -> str => host_of(ok_value(tcp_connect(to).outcome))
+    const fn hosts(seen: list<tuple<datetime, str>>) -> list<str> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_open
+    assert hosts(eval peer_host(to: [0us: TcpAddress(host: "example.test", port: 9000)])) ==
+        ["example.test"]
+    ~~~
+
+Rules:
+    STDSOCKET-7, STDSOCKET-8, STDSOCKET-17, STDSOCKET-28, SVC-6, SVC-7
+*/
 export request tcp_connect{timeout: duration = 30s}(to: atomic<TcpAddress>) -> response<atomic<TcpAddress>, TcpStream>
 
-/** The connections that come in at `on`, for as long as something calls it (STDSOCKET-18). */
+/**
+Listens at `on` while it has a caller and tracks the connections that arrive.
+
+Args:
+    on: The whole local address to listen at.
+
+Returns:
+    A `TcpListener` whose `streams` gains incoming connections and loses
+    closed ones. A failed listen ticks `failure` with `std.socket.listen`.
+
+Ticks:
+    As connections arrive and end, or when the listen fails.
+
+Validity:
+    The subscription needs a valid address. Read `streams` and `failure`
+    independently as their updates arrive.
+
+Examples:
+    ~~~hgl
+    fn accept_one(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) && len(commands.listen) > 0 {
+            let peer = TcpAddress(host: "127.0.0.1", port: 49152)
+            return delta<dict<i64, TcpEvent>>(updated:
+                [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)])
+        }
+    }
+    adaptor scripted_listen serves tcp_channel {
+        tcp_channel = accept_one(tcp_channel.send)
+    }
+    fn connections(on: atomic<TcpAddress>) -> i64 => len(tcp_listen(on).streams)
+    const fn counts(seen: list<tuple<datetime, i64>>) -> list<i64> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_listen
+    assert counts(eval connections(on: [0us: TcpAddress(host: "127.0.0.1", port: 9000)])) == [1]
+    ~~~
+
+Rules:
+    STDSOCKET-18, STDSOCKET-19, STDSOCKET-25, SVC-5
+*/
 export subscribe tcp_listen(on: atomic<TcpAddress>) -> TcpListener
 
-/** What the other side sends, a piece at a time, or one failure (STDSOCKET-1, STDSOCKET-12). */
+/**
+Receives a stream's bytes in order. Piece sizes and boundaries can vary.
+
+Args:
+    stream: The connection to receive from.
+
+Returns:
+    `ok(TcpPiece)` with incoming bytes and the peer's end, or one final
+    `err(e)` after earlier bytes. A peer's end still permits local sends.
+
+Ticks:
+    For each piece, including both fields, and for a failure. The peer's
+    end ticks once, with the final bytes or on an empty piece. Only a
+    failure can follow. A second reader first gets the latest piece.
+
+Validity:
+    A valid stream starts the subscription. Its result is valid from the
+    first piece or error. A stream that ended before any reader gives
+    `std.socket.closed`.
+
+Examples:
+    ~~~hgl
+    fn peer_end(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) {
+            if len(commands.connect) > 0 {
+                return delta<dict<i64, TcpEvent>>(updated:
+                    [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+            }
+            if has(commands.receive, 1) {
+                return delta<dict<i64, TcpEvent>>(updated:
+                    [1: delta<TcpEvent>(received: ok(TcpPiece(data: convert<bytes>("bye"), last: true)))])
+            }
+        }
+    }
+    adaptor scripted_peer serves tcp_channel {
+        tcp_channel = peer_end(tcp_channel.send)
+    }
+    fn received_last(to: atomic<TcpAddress>) -> bool {
+        let stream = ok_value(tcp_connect(to).outcome)
+        return ok_value(tcp_received(stream)).last
+    }
+    const fn ends(seen: list<tuple<datetime, bool>>) -> list<bool> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_peer
+    assert ends(eval received_last(to: [0us: TcpAddress(host: "example.test", port: 9000)])) == [true]
+    ~~~
+
+Rules:
+    STDSOCKET-1, STDSOCKET-2, STDSOCKET-9, STDSOCKET-12, STDSOCKET-19,
+    STDSOCKET-20, SVC-5, SVC-37
+*/
 export subscribe tcp_received(stream: TcpStream) -> result<TcpPiece, error>
 
-/** Whether the other side is behind (STDSOCKET-21). */
+/**
+Whether the stream's outgoing queue is under pressure.
+
+Args:
+    stream: The connection to watch.
+
+Returns:
+    True at the high mark and false at the low mark, initially and when
+    the stream ends. Watching alone does not keep the stream open.
+
+Ticks:
+    On the initial state and when pressure changes. A pressure rise is
+    delivered before any more pieces on any stream.
+
+Validity:
+    Needs a valid stream. The result becomes valid when its pressure state
+    is delivered.
+
+Examples:
+    ~~~hgl
+    fn open_with_pressure(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) && len(commands.connect) > 0 {
+            return delta<dict<i64, TcpEvent>>(updated:
+                [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+        }
+    }
+    adaptor scripted_pressure serves tcp_channel {
+        tcp_channel = open_with_pressure(tcp_channel.send)
+    }
+    fn behind(to: atomic<TcpAddress>) -> bool => tcp_pressure(ok_value(tcp_connect(to).outcome))
+    const fn pressures_seen(seen: list<tuple<datetime, bool>>) -> list<bool> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_pressure
+    assert pressures_seen(eval behind(to: [0us: TcpAddress(host: "example.test", port: 9000)])) ==
+        [false]
+    ~~~
+
+Rules:
+    STDSOCKET-21, STDSOCKET-25, SVC-5
+*/
 export subscribe tcp_pressure(stream: TcpStream) -> bool
 
-/** Sends each tick of `data` once, and ends the program's side with `last: true` (STDSOCKET-3, STDSOCKET-10). */
+/**
+Queues bytes to send and optionally ends the local side after queued writes.
+
+Args:
+    output: The stream, bytes and end flag to publish.
+
+Ticks:
+    Each tick of `data` sends once, including equal bytes. A tick of
+    `last` to true can send the end by itself. A new stream alone sends
+    nothing. Sending has no reply.
+
+Validity:
+    `stream`, `data` and `last` must all be valid before the first send.
+    Only the most recent data is used if it ticks before the other fields
+    arrive. Later bytes sent after the end fail the stream.
+
+Examples:
+    The scripted channel echoes a send so it can be checked without TCP.
+
+    ~~~hgl
+    fn echo_send(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) {
+            if len(commands.connect) > 0 {
+                return delta<dict<i64, TcpEvent>>(updated:
+                    [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+            }
+            if len(commands.send) > 0 {
+                let sent = commands.send[0]
+                if len(sent.data) > 0 || sent.last {
+                    return delta<dict<i64, TcpEvent>>(updated:
+                        [sent.stream: delta<TcpEvent>(received: ok(TcpPiece(data: sent.data, last: sent.last)))])
+                }
+            }
+        }
+    }
+    adaptor scripted_echo serves tcp_channel {
+        tcp_channel = echo_send(tcp_channel.send)
+    }
+    fn send_bye(to: atomic<TcpAddress>) -> str {
+        let stream = ok_value(tcp_connect(to).outcome)
+        tcp_send(TcpOutput(stream: stream, data: convert<bytes>("bye"), last: true))
+        return convert<str>(ok_value(tcp_received(stream)).data, invalid: .fail)
+    }
+    const fn replies(seen: list<tuple<datetime, str>>) -> list<str> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_echo
+    assert replies(eval send_bye(to: [0us: TcpAddress(host: "peer", port: 9000)])) == ["bye"]
+    ~~~
+
+Rules:
+    STDSOCKET-3, STDSOCKET-4, STDSOCKET-5, STDSOCKET-6, STDSOCKET-10, SVC-8
+*/
 export publish tcp_send(output: TcpOutput)
 
-/** Holds a stream back while any caller says so (STDSOCKET-22). */
+/**
+Holds back received bytes while any caller keeps the stream paused.
+
+Args:
+    pause: The stream and this caller's pause flag.
+
+Ticks:
+    A valid true takes effect in the publishing cycle. A false or a caller
+    leaving withdraws that caller's pause. An end or error with no preceding
+    bytes still arrives while paused.
+
+Validity:
+    Both `stream` and `paused` must be valid to hold back the stream.
+
+Examples:
+    The scripted channel publishes a piece only once it sees a resume.
+
+    ~~~hgl
+    fn after_resume(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) {
+            if len(commands.connect) > 0 {
+                return delta<dict<i64, TcpEvent>>(updated:
+                    [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+            }
+            if has(commands.resume, 1) {
+                return delta<dict<i64, TcpEvent>>(updated:
+                    [1: delta<TcpEvent>(received: ok(TcpPiece(data: convert<bytes>("ready"))))])
+            }
+        }
+    }
+    adaptor scripted_resume serves tcp_channel {
+        tcp_channel = after_resume(tcp_channel.send)
+    }
+    fn read_when_ready(to: atomic<TcpAddress>, hold: bool) -> str {
+        let stream = ok_value(tcp_connect(to).outcome)
+        tcp_pause(TcpPause(stream: stream, paused: hold))
+        return convert<str>(ok_value(tcp_received(stream)).data, invalid: .fail)
+    }
+    const fn messages(seen: list<tuple<datetime, str>>) -> list<str> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_resume
+    assert messages(eval read_when_ready(to: [0us: TcpAddress(host: "peer", port: 9000)],
+        hold: [0us: true, 10us: false])) == ["ready"]
+    ~~~
+
+Rules:
+    STDSOCKET-22, STDSOCKET-25, SVC-8
+*/
 export publish tcp_pause(pause: TcpPause)
 
-/** Closes both ways at once. Bytes not yet written are lost (STDSOCKET-26). */
+/**
+Closes both directions immediately and discards queued writes.
+
+Args:
+    stream: The connection to close.
+
+Ticks:
+    Each valid tick asks to close the named stream. There is no reply.
+
+Validity:
+    Needs a valid stream. Closing a stream that is already over has no effect.
+
+Examples:
+    The scripted listener removes the accepted connection when it receives
+    the close command.
+
+    ~~~hgl
+    fn accept_and_close(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) {
+            if len(commands.listen) > 0 {
+                let peer = TcpAddress(host: "peer", port: 49152)
+                return delta<dict<i64, TcpEvent>>(updated:
+                    [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)])
+            }
+            if has(commands.close, 1) {
+                return delta<dict<i64, TcpEvent>>(removed: {1,})
+            }
+        }
+    }
+    adaptor scripted_close serves tcp_channel {
+        tcp_channel = accept_and_close(tcp_channel.send)
+    }
+    fn refuse(stream: TcpStream) { tcp_close(stream) }
+    fn listen_and_refuse(on: atomic<TcpAddress>) -> i64 {
+        let streams = tcp_listen(on).streams
+        map(refuse, streams)
+        return len(streams)
+    }
+    const fn counts(seen: list<tuple<datetime, i64>>) -> list<i64> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_close
+    assert counts(eval listen_and_refuse(on: [0us: TcpAddress(host: "127.0.0.1", port: 9000)])) == [1, 0]
+    ~~~
+
+Rules:
+    STDSOCKET-19, STDSOCKET-26, STDSOCKET-29, SVC-8
+*/
 export publish tcp_close(stream: TcpStream)
 
-/** A connection to open, with the key of its request. */
+/**
+A request to open a connection. Return it in `TcpEvent.opened` to
+correlate the stream with the caller's request.
+
+Examples:
+    ~~~hgl
+    fn opened_command(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(commands) && len(commands.connect) > 0 {
+            let request = commands.connect[0]
+            return delta<dict<i64, TcpEvent>>(updated:
+                [1: delta<TcpEvent>(opened: TcpConnect(key: request.key, to: request.to), pressure: false)])
+        }
+    }
+    adaptor scripted_connection serves tcp_channel {
+        tcp_channel = opened_command(tcp_channel.send)
+    }
+    fn port_of(stream: TcpStream) -> i64 {
+        when modified(stream) { return stream.peer.port }
+    }
+    fn opened_port(to: atomic<TcpAddress>) -> i64 => port_of(ok_value(tcp_connect(to).outcome))
+    const fn ports(seen: list<tuple<datetime, i64>>) -> list<i64> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_connection
+    assert ports(eval opened_port(to: [0us: TcpAddress(host: "peer", port: 9000)])) == [9000]
+    ~~~
+
+Rules:
+    STDSOCKET-7, STDSOCKET-29, CSVC-6
+*/
 export struct TcpConnect {
+    /** The requestor ID and request ID assigned to this request. */
     key: tuple<requestor_id, request_id>
+    /** The peer address to connect to. */
     to: TcpAddress
 }
 
-/** A connection that came in: its other side, and the address it came in on. */
+/**
+An accepted connection's peer and the address it came in on.
+
+Examples:
+    ~~~hgl
+    let accepted = TcpAccepted(peer: TcpAddress(host: "127.0.0.1", port: 49152),
+        on: TcpAddress(host: "127.0.0.1", port: 9000))
+    assert accepted.peer.port == 49152 && accepted.on.port == 9000
+    ~~~
+
+Rules:
+    STDSOCKET-17, STDSOCKET-18, STDSOCKET-29
+*/
 export struct TcpAccepted {
+    /** Address of the remote endpoint. */
     peer: TcpAddress
+    /** Local listening address that accepted it. */
     on: TcpAddress
 }
 
-/** A `TcpOutput`, with a number for its stream. */
+/**
+One send command, addressed by the channel's stream number.
+
+Examples:
+    ~~~hgl
+    let end = TcpSend(stream: 1, data: convert<bytes>(""), last: true)
+    assert end.stream == 1 && len(end.data) == 0 && end.last
+    ~~~
+
+Rules:
+    STDSOCKET-3, STDSOCKET-4, STDSOCKET-10, STDSOCKET-29
+*/
 export struct TcpSend {
+    /** The channel's number for the stream. */
     stream: i64
+    /** Bytes to write. Empty bytes with `last: false` register a sender. */
     data: bytes
+    /** True ends the local side once its queued bytes are written. */
     last: bool
 }
 
@@ -95,10 +612,25 @@ export struct TcpSend {
 What the program sends in one cycle. The socket does it in the order of the
 fields. An `i64` is a stream's number. The socket ignores the number of a stream
 that is over.
+
+Examples:
+    ~~~hgl
+    let commands = TcpCommands(listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
+        unlisten: [], connect: [], receive: {,}, leave: {,}, pause: {,}, resume: {,},
+        send: [], finish: {,}, close: {,})
+    assert commands.listen[0].port == 9000 && len(commands.connect) == 0
+    ~~~
+
+Rules:
+    STDSOCKET-3, STDSOCKET-7, STDSOCKET-18, STDSOCKET-19, STDSOCKET-22,
+    STDSOCKET-25, STDSOCKET-26, STDSOCKET-29
 */
 export struct TcpCommands {
+    /** Addresses to start listening on. */
     listen: list<TcpAddress>
+    /** Addresses to stop listening on. */
     unlisten: list<TcpAddress>
+    /** Requests to open outgoing connections. */
     connect: list<TcpConnect>
     /** Something receives them from now on. */
     receive: set<i64>
@@ -106,6 +638,7 @@ export struct TcpCommands {
     leave: set<i64>
     /** Not read, until `resume` names them. */
     pause: set<i64>
+    /** Streams that can be read again. */
     resume: set<i64>
     /** One with no bytes and no end says that something sends on its stream from now on. */
     send: list<TcpSend>
@@ -115,18 +648,95 @@ export struct TcpCommands {
     close: set<i64>
 }
 
-/** What comes back, for one stream (STDSOCKET-29). */
+/**
+The fields published for one stream in a channel update.
+
+Ticks:
+    Opening or accepting a stream ticks the corresponding field and
+    `pressure: false`. Later updates carry incoming pieces, failure or
+    pressure changes. The channel removes the key after the final event.
+
+Validity:
+    Each field becomes valid when supplied. A listen failure has its own
+    channel key with `not_listening` and an error in `received`.
+
+Examples:
+    ~~~hgl
+    fn failed_listen(send: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(send) && len(send.listen) > 0 {
+            let failed = error(code: "std.socket.listen", message: "address in use")
+            return delta<dict<i64, TcpEvent>>(updated:
+                [1: delta<TcpEvent>(not_listening: send.listen[0], received: err(failed))])
+        }
+    }
+    adaptor scripted_failure serves tcp_channel {
+        tcp_channel = failed_listen(tcp_channel.send)
+    }
+    fn listen_failure(on: atomic<TcpAddress>) -> str? => tcp_listen(on).failure.code
+    const fn codes(seen: list<tuple<datetime, str?>>) -> list<str?> => [for item in seen: item[1]]
+
+    bind tcp_service
+    bind scripted_failure
+    assert codes(eval listen_failure(on: [0us: TcpAddress(host: "127.0.0.1", port: 9000)])) ==
+        ["std.socket.listen"]
+    ~~~
+
+Rules:
+    STDSOCKET-1, STDSOCKET-12, STDSOCKET-18, STDSOCKET-21, STDSOCKET-29
+*/
 export struct TcpEvent {
     /** Answers a `connect`, with its address and key. */
     opened: atomic<TcpConnect>
-    /** Came in. */
+    /** A stream accepted at a listening address. */
     accepted: atomic<TcpAccepted>
     /** No stream: this address failed, and the error is in `received`. */
     not_listening: atomic<TcpAddress>
+    /** An incoming piece or a terminal error. */
     received: result<TcpPiece, error>
     /** `true` at the high mark, `false` at the low one. */
     pressure: bool
 }
 
-/** Every connection of the run. A test binds an adaptor of its own for it. */
+/**
+Carries commands and events for every connection at a binding.
+`tcp_service` calls it. A simulation binds an HGL adaptor in place of `tcp_sockets`.
+
+Args:
+    send: One atomic batch of commands, applied in field order.
+
+Returns:
+    The event dictionary, keyed by numbers used once per run. Removal
+    of a key follows the stream's final event.
+
+Ticks:
+    When an arrival updates the dictionary or removes a key. Updates for
+    distinct streams can arrive in the same cycle.
+
+Validity:
+    Sends need a valid command batch. A stream's fields become valid as its
+    events arrive. Channel status describes the whole binding.
+
+Examples:
+    ~~~hgl
+    fn accepted_once() -> dict<i64, TcpEvent> {
+        let peer = TcpAddress(host: "peer", port: 49152)
+        let on = TcpAddress(host: "127.0.0.1", port: 9000)
+        yield 1ms: delta<dict<i64, TcpEvent>>(updated:
+            [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: on), pressure: false)])
+    }
+    adaptor scripted_channel serves tcp_channel {
+        tcp_channel = accepted_once()
+    }
+    fn incoming_count(commands: atomic<TcpCommands>) -> i64 => len(tcp_channel(commands))
+
+    bind scripted_channel
+    let listen = TcpCommands(listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
+        unlisten: [], connect: [], receive: {,}, leave: {,}, pause: {,}, resume: {,},
+        send: [], finish: {,}, close: {,})
+    assert eval incoming_count(commands: [0us: listen]) == [1.001ms: 1]
+    ~~~
+
+Rules:
+    STDSOCKET-1, STDSOCKET-13, STDSOCKET-15, STDSOCKET-29, SVC-16, CSVC-12
+*/
 export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>

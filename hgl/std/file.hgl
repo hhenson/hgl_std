@@ -1,15 +1,163 @@
 /** The lines of a file, read once or followed. */
 module std.file
 
-errors { "std.file.open", "std.file.read", "std.file.encoding", "std.file.line_length" }
+errors {
+    /**
+    The file cannot be opened, is missing without `follow`, or is not a regular file.
 
-/** The lines of a file, then `null` for its end, or one failure. */
+    Examples:
+        ~~~hgl
+        let line: result<str?, error> = err(error(code: "std.file.open", message: "cannot open events.txt"))
+        assert is_err(line) && line.error.code == "std.file.open"
+        ~~~
+
+    Rules:
+        STD-21, STDFILE-7, STDFILE-8
+    */
+    "std.file.open",
+    /**
+    A read from the open file failed.
+
+    Examples:
+        ~~~hgl
+        let line: result<str?, error> = err(error(code: "std.file.read", message: "cannot read events.txt"))
+        assert is_err(line) && line.error.code == "std.file.read"
+        ~~~
+
+    Rules:
+        STD-21, STDFILE-8
+    */
+    "std.file.read",
+    /**
+    A line is not valid UTF-8.
+
+    Examples:
+        ~~~hgl
+        let line: result<str?, error> = err(error(code: "std.file.encoding", message: "invalid UTF-8"))
+        assert is_err(line) && line.error.code == "std.file.encoding"
+        ~~~
+
+    Rules:
+        STD-21, STDFILE-8
+    */
+    "std.file.encoding",
+    /**
+    A line exceeds `max_line_length` bytes, excluding its line ending.
+
+    Examples:
+        ~~~hgl
+        let line: result<str?, error> = err(error(code: "std.file.line_length", message: "line too long"))
+        assert is_err(line) && line.error.code == "std.file.line_length"
+        ~~~
+
+    Rules:
+        STD-21, STDFILE-8
+    */
+    "std.file.line_length"
+}
+
+/**
+The lines of one file in order.
+
+Options:
+    - `path`: Selects the binding. Omit it for the default binding.
+
+Returns:
+    `ok(text)` for a line, `ok(null)` at the end of a read-once file, or
+    one final `err(e)`. A followed file is silent at its current end.
+    LF and a CR immediately before it are removed. A blank line is `ok("")`.
+
+Ticks:
+    Once per line, including repeats, followed by one tick for an end or failure.
+
+Validity:
+    The feed takes no inputs. It becomes valid at its first publication.
+    Neither an end nor a failure ends the run.
+
+Examples:
+    ~~~hgl
+    fn lines_then_end() -> result<str?, error> {
+        yield 1ms: ok("ready")
+        yield 1ms: ok(null)
+    }
+    adaptor scripted_file serves file_input {
+        file_input = lines_then_end()
+    }
+    fn read_lines() -> result<str?, error> => file_lines()
+
+    bind scripted_file
+    bind file_service
+    assert eval read_lines() == [1.001ms: ok("ready"), 2.001ms: ok(null)]
+    ~~~
+
+Rules:
+    STDFILE-1, STDFILE-2, STDFILE-3, STDFILE-4, STDFILE-8, STDFILE-9,
+    STDFILE-11, SVC-4
+*/
 export feed file_lines() -> result<str?, error>
 
-/** What the reader of a file gives. A test binds an adaptor of its own for it. */
+/**
+The reader's channel to `file_service`. In simulation bind an HGL reader.
+
+Options:
+    - `path`: Selects the channel binding. Omit it for the default binding.
+
+Returns:
+    `ok(text)` for a line, `ok(null)` for EOF in read-once mode, or `err(e)`
+    for a terminal failure. Channel status can arrive ahead of queued lines.
+
+Ticks:
+    Once per delivered line, including repeats, and once at EOF or failure.
+
+Validity:
+    The channel takes no input. Its result becomes valid when the reader's
+    first value is delivered.
+
+Examples:
+    ~~~hgl
+    fn one_line() -> result<str?, error> { yield 1ms: ok("ready") }
+    adaptor scripted_input serves file_input {
+        file_input = one_line()
+    }
+    fn read_input() -> result<str?, error> => file_input()
+
+    bind scripted_input
+    assert eval read_input() == [1.001ms: ok("ready")]
+    ~~~
+
+Rules:
+    STDFILE-1, STDFILE-3, STDFILE-4, STDFILE-8, STDFILE-12, STDFILE-13, CSVC-12
+*/
 export channel file_input() -> result<str?, error>
 
-/** Gives the lines that `file_input` receives. */
+/**
+Serves `file_lines` from `file_input` at the same binding path.
+
+Returns:
+    The reader's line, end or failure as delivered by the channel.
+
+Ticks:
+    Once for every channel publication. Changes to channel status do not tick the feed.
+
+Validity:
+    With a reader bound, the feed becomes valid at the first channel publication.
+
+Examples:
+    ~~~hgl
+    fn empty_file() -> result<str?, error> { yield 1ms: ok(null) }
+    adaptor scripted_empty serves file_input {
+        file_input = empty_file()
+    }
+    fn read_empty() -> result<str?, error> => file_lines{path: "events"}()
+
+    bind scripted_empty at "events"
+    bind file_service at "events"
+    assert eval read_empty() == [1.001ms: ok(null)]
+    ~~~
+
+Rules:
+    STDFILE-1, STDFILE-3, STDFILE-8, STDFILE-11, STDFILE-12, STDFILE-13
+*/
 export adaptor file_service serves file_lines {
     file_lines = file_input()
 }
