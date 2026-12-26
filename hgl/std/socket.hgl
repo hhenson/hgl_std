@@ -672,8 +672,14 @@ Examples:
     adaptor scripted_failure serves tcp_channel {
         tcp_channel = failed_listen(tcp_channel.send)
     }
-    fn listen_failure(on: atomic<TcpAddress>) -> str? => tcp_listen(on).failure.code
-    const fn codes(seen: list<tuple<datetime, str?>>) -> list<str?> => [for item in seen: item[1]]
+    fn code_of(failure: error) -> str {
+        when modified(failure) {
+            let code = failure.code
+            return if code == null { "" } else { code }
+        }
+    }
+    fn listen_failure(on: atomic<TcpAddress>) -> str => code_of(tcp_listen(on).failure)
+    const fn codes(seen: list<tuple<datetime, str>>) -> list<str> => [for item in seen: item[1]]
 
     bind tcp_service
     bind scripted_failure
@@ -717,23 +723,26 @@ Validity:
     events arrive. Channel status describes the whole binding.
 
 Examples:
+    The scripted channel supplies an incoming connection. `tcp_service`
+    delivers it to the listener.
+
     ~~~hgl
+    const LISTEN_AT: TcpAddress = TcpAddress(host: "127.0.0.1", port: 9000)
+
     fn accepted_once() -> dict<i64, TcpEvent> {
         let peer = TcpAddress(host: "peer", port: 49152)
-        let on = TcpAddress(host: "127.0.0.1", port: 9000)
         yield 1ms: delta<dict<i64, TcpEvent>>(updated:
-            [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: on), pressure: false)])
+            [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: LISTEN_AT), pressure: false)])
     }
     adaptor scripted_channel serves tcp_channel {
         tcp_channel = accepted_once()
     }
-    fn incoming_count(commands: atomic<TcpCommands>) -> i64 => len(tcp_channel(commands))
+    fn incoming_count() -> i64 => len(tcp_listen(LISTEN_AT).streams)
+    const fn counts(seen: list<tuple<datetime, i64>>) -> list<i64> => [for item in seen: item[1]]
 
     bind scripted_channel
-    let listen = TcpCommands(listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
-        unlisten: [], connect: [], receive: {,}, leave: {,}, pause: {,}, resume: {,},
-        send: [], finish: {,}, close: {,})
-    assert eval incoming_count(commands: [0us: listen]) == [1.001ms: 1]
+    bind tcp_service
+    assert counts(eval incoming_count()) == [1]
     ~~~
 
 Rules:

@@ -114,14 +114,17 @@ Validity:
     first value is delivered.
 
 Examples:
+    Bind the scripted reader to `file_input` and read it through `file_service`.
+
     ~~~hgl
     fn one_line() -> result<str?, error> { yield 1ms: ok("ready") }
     adaptor scripted_input serves file_input {
         file_input = one_line()
     }
-    fn read_input() -> result<str?, error> => file_input()
+    fn read_input() -> result<str?, error> => file_lines()
 
     bind scripted_input
+    bind file_service
     assert eval read_input() == [1.001ms: ok("ready")]
     ~~~
 
