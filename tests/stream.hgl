@@ -2,6 +2,8 @@ module std_tests.stream
 
 use std.stream::{cumulative_sum, sample}
 
+errors { "test.negative_addend" }
+
 enum Side { buy, sell }
 
 struct Money {
@@ -31,6 +33,13 @@ fn sampled_members(beat: bool, value: set<i64>) -> set<i64> => sample(beat, valu
 
 fn sampled_prices(beat: bool, value: dict<str, f64>) -> dict<str, f64> => sample(beat, value)
 
+# Agreed STD-34 and STDSTREAM-9, proposed STDSTREAM-11 and STDSTREAM-12.
+# Fix T to i64? so the call requires a candidate for the whole nullable value.
+fn sampled_nullable(beat: bool, value: i64?) -> i64? {
+    # expect-error(operator, "operator.no_candidate")
+    return sample<i64?>(beat, value)
+}
+
 # Rejection case, STD-34: a tuple has no candidate of `sample` yet.
 fn sampled_tuple(beat: bool, value: atomic<tuple<i64, f64>>) -> atomic<tuple<i64, f64>> {
     # expect-error(operator, "operator.no_candidate")
@@ -44,12 +53,12 @@ fn sampled_window(beat: bool, value: rolling_window<f64, 3>) -> rolling_window<f
 }
 
 /**
-The first tick of `cumulative_sum` gives the value itself, and each later one the
-sum so far; silence in `value` is silence in the result. The sum is agreed
-(STDSTREAM-5); the first value as the sum is proposed (STDSTREAM-6).
+The running sum writes only when its input ticks (agreed STDSTREAM-1 and
+STDSTREAM-5). It seeds its state with the first value and keeps it across
+silent cycles (proposed STDSTREAM-2 and STDSTREAM-6).
 
 Rules:
-    STD-34, STDSTREAM-5, STDSTREAM-6
+    STD-34, STDSTREAM-1, STDSTREAM-2, STDSTREAM-5, STDSTREAM-6
 
 Status:
     proposed
@@ -89,18 +98,48 @@ test cumulative_sum_serves_a_type_with_addition {
 }
 
 /**
-`sample` writes the value held at each tick of the trigger, and a tick of the
-value alone writes nothing. That is agreed (STDSTREAM-10); the same-cycle
-read is proposed (STDSTREAM-15).
+A negative amount seeds the sum. The same amount as a later addend fails
+the node with the code from `add_`.
+
+Status:
+    proposed
 
 Rules:
-    STD-34, STDSTREAM-10, STDSTREAM-15
+    STD-34, STDSTREAM-3, STDSTREAM-6, STDSTREAM-8
+*/
+test cumulative_sum_propagates_add_failure {
+    struct Amount { units: i64 }
+
+    impl const fn add_(lhs: Amount, rhs: Amount) -> Amount
+        expect rhs.units >= 0 raises "test.negative_addend"
+    {
+        return Amount(units: lhs.units + rhs.units)
+    }
+
+    assert eval cumulative_sum<Amount>(value: [Amount(units: -2), Amount(units: 3)]) ==
+        [Amount(units: -2), Amount(units: 1)]
+    assert raises("test.negative_addend") {
+        eval cumulative_sum<Amount>(value: [Amount(units: -2), Amount(units: -2)])
+    }
+}
+
+/**
+The scalar candidate writes at a trigger tick and stays silent on a value
+tick alone (agreed STDSTREAM-9 and STDSTREAM-10). A false tick still triggers
+a read, and a simultaneous value tick supplies the new value (proposed
+STDSTREAM-12 and STDSTREAM-15).
+
+Rules:
+    STD-34, STDSTREAM-9, STDSTREAM-10, STDSTREAM-12, STDSTREAM-15
 
 Status:
     proposed
 */
 test sample_writes_at_the_trigger {
+    fn sampled_scalar(beat: bool, value: i64) -> i64 => sample<i64>(beat, value)
+
     assert eval sampled_int(beat: [_, true, _, true], value: [5, 6, 7, _]) == [_, 6, _, 7]
+    assert eval sampled_scalar(beat: [_, false], value: [9, _]) == [_, 9]
 }
 
 /**
@@ -149,11 +188,12 @@ test sample_reads_a_struct_only_when_all_valid {
 }
 
 /**
-A fixed list is sampled where it is `all_valid`: a trigger while a position
-has no value writes nothing, and one after it is filled writes the list.
+The fixed list candidate (agreed STDSTREAM-9) waits for `all_valid`. A trigger
+while a position has no value writes nothing, and one after it is filled
+writes the list.
 
 Rules:
-    STD-34, STDSTREAM-11
+    STD-34, STDSTREAM-9, STDSTREAM-11
 
 Status:
     proposed
@@ -200,11 +240,11 @@ test sample_reads_an_enum_where_valid {
 }
 
 /**
-An unsized list is sampled where it is `valid`: the list held at the trigger
-is written whole, and a change of it alone writes nothing.
+The unsized list candidate (agreed STDSTREAM-9) reads where the list is
+`valid`. A change alone writes nothing, and the next trigger writes the list.
 
 Rules:
-    STD-34, STDSTREAM-11
+    STD-34, STDSTREAM-9, STDSTREAM-11
 
 Status:
     proposed
