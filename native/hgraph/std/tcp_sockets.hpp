@@ -200,6 +200,12 @@ struct TcpSocketsOptions {
     // How the addresses of a name are found, which may take long. None: the system's search.
     std::function<TcpFound(const std::string& host)> search;
     std::function<void(TcpPlace)> on_place;  // for tests alone
+
+    // Tests can advance time on the sending thread and send an empty cycle to wake the
+    // socket. Both threads read this clock. With it, poll never waits for time to pass.
+    std::function<std::chrono::steady_clock::time_point()> manual_time;
+    // In place of a nonblocking connect, give the socket ownership of a pending descriptor.
+    std::function<int()> pending_socket;
 };
 
 class TcpSockets {

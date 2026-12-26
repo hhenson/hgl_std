@@ -1,0 +1,9 @@
+#!/bin/sh
+# The packed runner from main runs every program without arguments.
+set -eu
+set -- native-test-programs/bin/*-tcp_sockets_test
+if [ "$#" -ne 1 ] || [ ! -x "$1" ]; then
+    echo "native-socket-live: expected one packed tcp_sockets_test" >&2
+    exit 1
+fi
+exec "$1" --live < /dev/null
