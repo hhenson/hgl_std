@@ -244,13 +244,18 @@ Use each both ways, once per session. Before 64-bit exhaustion stop
 admission, drain for at most S, visibly break survivors and renew the
 session. Link failure ends each channel once with a reason.
 
-**Credit.** Offer two byte limits and a slot under a fresh number per
-channel and direction. The receiver grants or refuses on reserved control.
-Grant only after reserving both limits and the slot under local caps.
-Match fragments and responses to that offer.
-Ignore retired offers. Check length, offsets and coverage. Return window
-credit on checked copy and the slot on release. A reserved 1 MiB piece
-can cross a 64 KiB window. Read while writes stall.
+**Credit.** Use fresh offer numbers per channel and direction. The receiver
+reserves a slot and both byte limits (encoded and decoded) under local caps
+before Grant. Grant or refuse on reserved control. Ignore retired offers.
+Match replies and fragments to the offer. Check length, offsets and
+coverage. Return window credit on checked copy and the slot on release.
+A 1 MiB piece can cross a 64 KiB window. Read while writes stall.
+
+**Producers.** `feed` and `image` offer typed cycles, deltas or pieces with
+optional headroom. Never cancel on a value change. Preserve feed cycles.
+Merge only within both limits. Defer overflow (§7). Every Grant leads
+to a write. Recheck and freeze atomically at first write. On refusal
+back off within limits or break visibly.
 
 **Choose before encoding.** Rotate ready channels with credit and space.
 Ask the winner for up to 16 KiB including headers. Rotate even mid-message.
@@ -329,12 +334,6 @@ custom codecs too. Reject missing bounds, overruns or zero progress.
 Save keys, offsets, bounded stack and partial scalars. Resume mid-string
 without whole buffers or steady-state allocation in either direction.
 Fixed input gives identical bytes at every split.
-
-**Producers.** `feed` and `image` offer both bounds per cycle,
-delta or piece. Keep it typed until chosen. Recheck and freeze atomically
-at first write. If compaction exceeds either limit, write nothing, cancel,
-release and offer anew. Later changes form the next delta. On refusal
-back off within limits or visibly break.
 
 ## 6. feed · Normal subscriptions and requests
 
@@ -454,48 +453,53 @@ bid 6, C bid 4.
 | 24 | Nothing | 20 → 23 after taking 20 | None |
 | 25 | Nothing | Empty | None |
 
-Share four bodies. For Screen alone detach after 20, keep that exact
-base and compact touched keys privately. Clear A's ask and remove B
-(END-5). Sending only 23 leaves B. As 20 → 23 freezes, reattach
-atomically to the shared stream after 23. The image layer chooses
-the cut on either carrier.
+Share four bodies. Detach Screen after 20. Compact touched keys privately
+against 20. Clear A's ask and remove B (END-5). Sending only 23 leaves B.
+As 20 → 23 freezes, rejoin atomically after 23 on either carrier.
 
 ### From image to updates
 
 **Proposed.** Begin names binding, selection, source generation and image.
-Count N selected keys at Begin. Visit at most N in key order. Stop earlier
-at exhaustion. Pin each value at first write. Track changes behind the
-cursor even mid-value, one structural correction per key. Cancel new
-keys removed before sending.
+Count N selected keys at Begin. Visit up to N in key order. Pin values at
+first write. Track changes behind the cursor even mid-value, one structural
+correction per key. Omit additions removed before sending.
 
-At the next cycle boundary pin the unvisited suffix and corrections
-through revision R and subscribe beyond R atomically. Send the sealed
-pieces before End(R). For example, start with 1 and 2. Send 1, replace
-1 with 3. Send 2, replace 2 with 4. Stop at two visits. Remove 1 and 2
-and add 3 and 4 before End. Further churn cannot extend the walk.
-To avoid endless offers on a changing key use a stable upper bound
-for each initial piece or decline the load at admission.
+At the next cycle boundary pin the unvisited suffix and corrections through
+R and subscribe beyond R atomically. Send both before End(R). Start with
+1 and 2. Send 1, replace it with 3. Send 2, replace it with 4. Stop at two.
+Remove 1 and 2, add 3 and 4 before End. Require stable bounds per initial
+piece or refuse admission.
 
 Check identity, generation, selection, image, revision and numbered
-coverage against End's count. For R = 80 deliver the book at 80. If 81 raises
-IBM and 82 removes B, apply **End(80), then 80 → 82 once**. Require
-the exact last base. Compact before encoding and connector admission.
-Never cross markers, freshness changes or generations.
+coverage against End's count. After **End(80)**, merge 81 (raise IBM)
+and 82 (remove B) into **80 → 82** if both fit. Require the exact base.
+Compact before encoding and connector admission. Never cross markers,
+freshness changes or generations.
 
-Ignore retired traffic and proven duplicates. A gap, 81 → 82 against 80
-or bad End breaks the binding. Mark stale, retain incomplete state, free
-transfer buffers, reject late End and reload. Fragment a 2 MiB delta
-and apply atomically or explicitly re-image.
+**After End.** Extend a live offer by whole cycles within both limits.
+On overflow pin the last fitting revision. Compact the overflowing cycle
+and its successors against that base, once per key, for the next offer.
+Charge both deltas. On Grant write even an empty delta to advance the
+revision without ticking keys.
+
+**Trial.** With 10,000 keys add a key or grow a string every 10 ms.
+Allow 5 ms each way, immediate grants and writes, ample credit. At each
+write offer the waiting delta without headroom. After startup expect one
+update per 10 ms. The oldest change waits at most two rounds (20 ms)
+to write and 25 ms to arrive.
+
+Ignore retired traffic and proven duplicates. A gap, wrong base or bad End
+breaks the binding. Mark stale, hold incomplete state, free buffers, reject
+late End and reload. Fragment a 2 MiB delta and apply atomically or re-image.
 
 ### Image state and recovery
 
-**Agreed.** Report publisher freshness before Begin. A stale copy remains
-readable. A fresh Begin clears stale. The image view has four fields.
+**Agreed.** Report publisher freshness before Begin. Stale copies are
+readable. A fresh Begin clears stale.
 
-**Proposed spelling.** Only an image adds `initialising` and `stale` to
-the optional state. For a whole book or one price,
-`let book = image_view(prices)` groups the endpoint and flags in a struct.
-The result of the original call remains `T`.
+**Proposed spelling.** `let book = image_view(prices)` groups a book or
+price endpoint and flags in a struct. Only images add `initialising` and
+`stale`. The call still returns `T`.
 
 | Event | connected | stale | initialising | value |
 | --- | --- | --- | --- | --- |
@@ -554,34 +558,31 @@ Whole reads can fail (END-8). Preserve the flags.
 heartbeat. Failure permits takeover.
 
 **Proposed.** Register fresh process and implementation starts, listen and
-advertised addresses, dial direction and carriers. List one provider
-with route, role, selection, optional zone and rising 64-bit grant.
+advertised addresses, dial direction and carriers. List one provider per
+name with route, role, selection, optional zone and rising 64-bit grant.
 
-1. B claims `shop`. Challenge A's serving graph. Authenticate by nonce,
-   name, both starts and grant 41.
-2. A timely reply rejects B until withdrawal or evidence of loss.
-   Silence lets B replace 41 with 42. C waits and challenges the winner.
-3. In one durable commit, verify B's epoch is still live, this exact
-   attempt and nonce are pending and A still holds 41, then store counter,
-   grant with both starts or withdrawal, watch revision and decision.
+1. B claims `shop`. Challenge A's serving graph at the address saved with
+   41, even without a route after restart. If A reports meanwhile, repeat
+   the same challenge on its session. Authenticate replies by fresh nonce,
+   name, both starts and grant. A report gives no proof and no extra time.
+2. Retry at 500 ms. Accept either reply through 1 s by locator time.
+   Extend for cold setup and retries. A reply bars B until withdrawal
+   or loss. Only silence for the full interval gives B 42. C waits to
+   challenge the winner.
+3. In one durable commit verify B's epoch is live, this exact attempt and
+   nonce are pending and A still holds 41. Store counter, decision and
+   either withdrawal or grant with both starts and challenge address.
    Only then reply. Recheck before activation or renewal.
 
-Retry at 500 ms. Count replies through 1 s on the locator clock (two warm
-2G rounds). At 900 ms A wins, at 1,100 ms it is late. Extend for cold
-setup and retransmission.
+**Lost reply.** Serialise claims per name. Bound scopes (name, both claimant starts,
+epoch) across reconnects. Save inputs and decision for exact retries.
+Reject conflicts and old numbers. Keep only the sequence floor after ACK.
 
-**Lost reply.** Serialise claims per name. Bound active scopes (name,
-both claimant starts, epoch) across reconnects. Allow one claim at a time
-in rising sequence. Save inputs and decision for exact retries. Reject
-conflicts and old numbers. After acknowledgement (ACK) keep only the
-sequence floor.
-
-Issue rising epochs with fixed expiry. Expiry or locator restart cancels
-undecided claims. Durably revoke epochs before freeing even unacknowledged
-records. Ignore old timers and replies. Require a new claim in a live epoch.
-Challenge even a silent current holder with a fresh nonce and full interval.
-Committed grants survive. Recover only the current grant by name and both
-starts without a contest. Replaying 42 cannot displace 43.
+Issue rising epochs with fixed expiry. Expiry or restart cancels pending
+claims. Durably revoke epochs before freeing even unacknowledged records.
+Ignore old replies and timers. Fresh claims need a live epoch and full
+challenge. Grants survive. Recover only the current grant by name and
+both starts without a contest.
 
 ### When the locator disappears
 
@@ -589,29 +590,30 @@ starts without a contest. Replaying 42 cannot displace 43.
 self-stop option. New registrations and lookups wait visibly. Each
 process registers again automatically with its identity and grant.
 
-**Proposed.** Randomise reports over 0–2 s. Retry until confirmed.
-Collect for 20 s before granting new ownership. Even during collection,
-routes require the durable current grant and both starts. Reject retired,
-withdrawn, unissued or mismatched grants. If 41 alone returns after 42,
-give no route. Tell 41 to end only that service.
+**Proposed.** Durably increment the locator run at every start before
+serving snapshots or watches. On missing or rolled-back history suspend
+publication and grants. Fence old authorities, holders and retries.
+Recover higher ranges outside restored storage. Never wrap.
 
-On missing or rolled-back history suspend publication and grants.
-Fence old authorities, holders and retries. Recover a higher range
-outside restored storage. Never wrap.
+Collect for 20 s before new grants. Randomise reports over 0–2 s and retry
+to ACK. Routes need a report matching the current grant and both starts.
+No fallback to challenge addresses. After 42 tell 41 to end only `shop`.
 
-**Watch.** Snapshot and subscribe at one revision. Advance it on every
-owner or route change. Send the durable grant and both starts, withdrawal
-or no prior grant, plus any route. Retire 41 on 42 or withdrawal (§6) before ACK.
+**Watch.** Snapshot and subscribe at one **(locator run, revision)**.
+Authenticate the pair on snapshots, updates, ACKs and heartbeats. Compare
+run first. Ignore earlier runs. Start each run at revision 1. Advance on
+every owner or route change. Send the durable grant and both starts,
+withdrawal or no prior grant, plus any route.
 
-At v1 (41, no route) keep the matching binding, queue and cached retry.
-New lookups wait. Even after ACK, A's report creates v2 (41, route).
-Wake each waiter once. A late v1 or its ACK cannot undo v2 or stop retries.
+After (1, 4) accept snapshot (2, 1) with 41 and no route. Keep the matching
+binding, queue and cached retry. New lookups wait. A's report at (2, 2)
+wakes each once. Late (1, 3) cannot replace its route. On 42 or withdrawal
+at any new position retire 41 before ACK (§6).
 
-Apply once in order before ACK. Retry each revision until acknowledged.
-Acknowledge duplicates again. Bound history. Require the current revision
-on traffic or idle heartbeats within D. On gap, overflow, restart or expiry
-show watch loss and resnapshot while serving. Test 41 → 42 → 43 losing 42
-and 43 separately.
+Apply once in order before ACK. Retry each position until its ACK.
+Re-ACK duplicates. Bound history. Require the current position on traffic or idle
+heartbeats within D. On gap, overflow, new run or expiry show watch loss
+and resnapshot while serving. Test 41 → 42 → 43 losing 42 and 43 separately.
 
 **Orders during a partition.** A may still serve isolated clients. For
 strict effects check and commit atomically with grant changes or durably
