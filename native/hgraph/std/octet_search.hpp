@@ -41,17 +41,23 @@ inline void OctetSearch::feed(std::string_view block) {
     if (found_) return;
     // A match that lies across a cut has at most this many octets on each side of it.
     const std::size_t most = sought_.size() - 1;
-    const std::size_t kept = tail_.size();
-    tail_ += block.substr(0, most);
-    // One that began in an earlier block comes first. None here lies in `block` alone.
-    if (const auto at = tail_.find(sought_); at != std::string::npos) {
-        found_ = before_ - kept + at;
-    } else if (const auto inside = block.find(sought_); inside != std::string_view::npos) {
+    if (const std::size_t kept = tail_.size(); kept != 0) {
+        tail_ += block.substr(0, most);
+        // One that began in an earlier block comes first. None here lies in `block` alone.
+        if (const auto at = tail_.find(sought_); at != std::string::npos) {
+            found_ = before_ - kept + at;
+            return;
+        }
+    }
+    if (const auto inside = block.find(sought_); inside != std::string_view::npos) {
         found_ = before_ + inside;
+        return;
     }
     before_ += block.size();
     if (block.size() >= most) {
         tail_ = block.substr(block.size() - most);
+    } else if (tail_.empty()) {
+        tail_ = block;
     } else if (tail_.size() > most) {
         tail_.erase(0, tail_.size() - most);
     }

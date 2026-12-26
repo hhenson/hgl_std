@@ -103,7 +103,12 @@ impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64, end:
 /**
 The position of the first `sought` in `sequence`, or null where there is none.
 
-It is matched exactly as written: no pattern.
+It is matched exactly as written: no pattern. In a text a position counts
+characters, and in `bytes` it counts octets.
+
+On a connection `find` is the lift of its candidates: it is evaluated at each
+tick of an input once all are valid, and writes the result, an equal one
+included.
 
 Type Args:
     S: The type of the sequence. `std.text` has candidates for `str` and
@@ -116,8 +121,15 @@ Args:
 Returns:
     The position at which the first match begins, counted from 0, or null.
 
+Examples:
+    ~~~hgl
+    assert find("path=a=b", "=") == 4
+    assert find("path", "=") == null
+    assert find(convert<bytes>("é=7"), convert<bytes>("=")) == 2
+    ~~~
+
 Rules:
-    STD-17, STDTEXT-12, STDTEXT-13, STDTEXT-16, STDTEXT-23
+    STD-17, STD-37, STDTEXT-12, STDTEXT-13, STDTEXT-16, STDTEXT-17, STDTEXT-23
 */
 export operator find<S>(sequence: S, sought: S) -> i64?
 
@@ -151,6 +163,7 @@ Examples:
     ~~~hgl
     assert find(convert<bytes>("é=7"), convert<bytes>("=")) == 2
     assert find(convert<bytes>("path"), convert<bytes>("=")) == null
+    assert find(convert<bytes>("GET / HTTP/1.1\r\nHost: a"), convert<bytes>("\r\n")) == 14
     ~~~
 
 Rules:

@@ -354,8 +354,7 @@ test find_gives_the_first_match {
 }
 
 /**
-In `bytes` a position counts octets, and a match is one of octets: the second
-half of a character is found too.
+In `bytes` a position counts octets, also behind characters of several octets.
 
 Status:
     proposed

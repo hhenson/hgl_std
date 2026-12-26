@@ -33,7 +33,7 @@ The [library shape](library.md) says what a module is.
 | `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `group_by`; a mean, the least and the greatest, an order, the position of a member |
 | `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | `clip`, `exp`, `ln`, `log`, `normal_cdf` |
-| `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement | Splitting, searching, changing case, trimming, taking a part |
+| `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement. `find` searches `bytes` too (STD-14). | Splitting, searching, changing case, trimming, taking a part |
 | `std.file` | Lines of a file, read once or followed. A native adaptor, by the same agreement | The lines of one named file |
 | `std.socket` | A TCP connection that reads and writes bytes. A native adaptor, by the same agreement | A client that receives and sends bytes |
 | `std.testing` | A program's tests: value functions over a trace | `tick_values`, `tick_times`, `tick_offsets` |

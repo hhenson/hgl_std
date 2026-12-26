@@ -159,7 +159,8 @@ assert key_of("path = a=b") == "path"
 
 Each native is one that STD-23 admits. The behaviour is not core's: core has
 no operation that gives a part of a text, so HGL over core cannot divide or
-search one, and the library writes no stand-in for one (STD-8).
+search one, and the library writes no stand-in for one (STD-8). Core has no
+search, of a text or of `bytes`.
 
 ```hgl
 native const fn split_text(text: str, separator: str) -> list<str>
