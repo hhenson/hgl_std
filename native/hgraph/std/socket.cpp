@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -31,7 +32,10 @@ public:
     {
         ::std::vector<::std::string> pieces;
         pieces.reserve(value.data_hgl.size());
-        for (const ::hgraph::Bytes& bytes : value.data_hgl) pieces.push_back(bytes.data);
+        for (const ::hglrt::bytes& bytes : value.data_hgl)
+        {
+            bytes.each_block([&pieces](::std::string_view block) { pieces.emplace_back(block); });
+        }
         client_.send(::std::move(pieces), value.shutdown_hgl);
     }
 
@@ -56,10 +60,10 @@ private:
 
     void received(::std::string&& bytes) override
     {
-        out_.send_blocking(::std::optional<::hgraph::Bytes>(::hgraph::Bytes{::std::move(bytes)}));
+        out_.send_blocking(::std::optional<::hglrt::bytes>(::hglrt::bytes{::std::move(bytes)}));
     }
 
-    void end() override { out_.send_blocking(::std::optional<::hgraph::Bytes>()); }
+    void end() override { out_.send_blocking(::std::optional<::hglrt::bytes>()); }
 
     // The value first: from the terminal `failed` on, an offer adds nothing (CSVC-40).
     void failed(const ::hgl_std::TcpFailure& failure) override

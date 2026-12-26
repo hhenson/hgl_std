@@ -3,10 +3,11 @@ module std_tests.source
 use std.source::{paced, every}
 use std.stream::{sample}
 
-# Rejection case, STDSOURCE-5: a signal is never a result, so there is no
-# `paced<signal>` (TYPE-12).
+# Rejection case, STDSOURCE-5: a signal is never a result (TYPE-12) and has no
+# delta (TYPE-16), so there is no `paced<signal>`.
 fn paced_signal(value: i64) -> i64 {
     # expect-error(type, "signal.position")
+    # expect-error(shape, "delta.unsupported_shape")
     return sample(paced<signal>(values: [], period: 1s), value)
 }
 
