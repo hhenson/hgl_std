@@ -2449,10 +2449,18 @@ void nothing_moves() {
     auto fars = come_in(program, 1);
     program.send(1, some_bytes(20 * MiB));
     program.wait_line("has taken nothing for");
-    CHECK(!Signal().wait_for(300ms));
-    CHECK(program.lines("has taken nothing for") == 1);
+    // The system may make its buffers larger, and take more after all: that ends the first time,
+    // and a second one begins. A line that came again and again would never leave this loop.
+    auto seen = program.lines("has taken nothing for");
+    for (int round = 0; round < 10; ++round) {
+        CHECK(!Signal().wait_for(300ms));
+        const auto now = program.lines("has taken nothing for");
+        if (now == seen) break;
+        CHECK(round < 9);
+        seen = now;
+    }
     fars[0]->read(8 * MiB);
-    program.until([&] { return program.lines_now("has taken nothing for") == 2; });
+    program.until([&] { return program.lines_now("has taken nothing for") > seen; });
     CHECK(!program.told(1).failed);
 }
 
