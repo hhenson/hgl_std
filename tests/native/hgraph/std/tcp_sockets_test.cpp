@@ -44,6 +44,7 @@
 #include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 using namespace hgl_std;
@@ -190,6 +191,22 @@ public:
             bytes += next;
             if (next.size() < period) return bytes;
         }
+    }
+    // The same, up to a break behind bytes that this side has yet to read. macOS can lose the
+    // reset of such a connection, and no system sends one twice: what this side sends then is
+    // answered with another.
+    std::string read_to_break() {
+#ifdef __APPLE__
+        const timeval wait{0, 500'000};
+        need(::setsockopt(socket_, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof wait) == 0, "SO_RCVTIMEO");
+        std::string bytes;
+        do {
+            bytes += read_to_end();
+        } while (broken_ && errno == EAGAIN && send("."));
+        return bytes;
+#else
+        return read_to_end();
+#endif
     }
     bool broken() const { return broken_; }
 
@@ -2297,7 +2314,7 @@ void a_stream_that_is_closed() {
     program.wait_over(1);
     CHECK((program.said(1) == Said{"accepted", "true", "false", "over"}));
     CHECK(program.was_at(TcpPlace::released, 1));
-    fars[0]->read_to_end();
+    fars[0]->read_to_break();
     CHECK(fars[0]->broken());
 
     // Also before it is up: nothing more is asked for.
@@ -2462,7 +2479,7 @@ void a_token_let_go_after_the_next_start() {
     CHECK((program.said(2) == Said{"accepted", "true", "err std.socket.read", "false", "over"}));
     CHECK((program.said(3) == Said{"not listening", "err std.socket.listen", "over"}));
     CHECK(has(program.told(1).message, "the socket was started again"));
-    fars[0]->read_to_end();
+    fars[0]->read_to_break();
 
     program.listen();
     std::vector<std::unique_ptr<Far>> later;
