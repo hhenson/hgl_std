@@ -479,6 +479,94 @@ void follow_to_a_replacement_that_fails() {
                                }) == Given{"[connected]", "ok a", "ok late", "err std.file.open"}));
 }
 
+// Draining a rotated file that fails must release both the old file and its replacement
+// before `failed` is given (hgl_std#122).
+void follow_draining_failure_releases_replacement() {
+    const auto check_case = [](std::string_view append_old, std::size_t max_line_length,
+                               std::uint64_t closed_offset, const Given& expected_given) {
+        const Folder folder;
+        const std::string name = folder.file("events");
+        const std::string old = folder.file("events.1");
+        write(name, "a\n");
+
+        Signal over;
+        class CheckClosed : public Trace {
+        public:
+            CheckClosed(Signal& last, const std::string& old_file, const std::string& next_file)
+                : Trace(last), old_(old_file), next_(next_file) {}
+
+            void failed(const FileFailure& failure) override {
+                old_open = is_open(old_);
+                next_open = is_open(next_);
+                Trace::failed(failure);
+            }
+
+            bool old_open = true;
+            bool next_open = true;
+
+        private:
+            const std::string& old_;
+            const std::string& next_;
+        } trace(over, old, name);
+
+        FileReaderOptions options = named(name, max_line_length);
+        options.follow = true;
+        options.look_every = std::chrono::milliseconds(0);
+        const std::string expected_closed = "closed " + std::to_string(closed_offset);
+        bool replaced_saw_both_open = false;
+        bool closed_saw_both_closed = false;
+        bool stopped = false;
+        int step = 0;
+        FileReader* running = nullptr;
+        options.on_event = [&](FileEvent event, std::uint64_t offset) {
+            if (stopped) return;
+            const std::string what = text_of(event, offset);
+            if (step == 0 && what == "opened 0") {
+                ++step;
+                return;
+            }
+            if (step == 1 && what == "end 2") {
+                fs::rename(name, old);
+                write(name, "new\n");
+                append(old, append_old);
+                ++step;
+                return;
+            }
+            if (step == 2 && what == "replaced 2") {
+                replaced_saw_both_open = is_open(old) && is_open(name);
+                ++step;
+                return;
+            }
+            if (step == 3 && what == expected_closed) {
+                closed_saw_both_closed = !is_open(old) && !is_open(name);
+                ++step;
+                return;
+            }
+            stopped = true;
+            running->stop();
+            over.say();
+        };
+        {
+            FileReader reader(options, trace);
+            running = &reader;
+            reader.start();
+            over.wait();
+        }
+        CHECK(step == 4);
+        CHECK(replaced_saw_both_open);
+        CHECK(closed_saw_both_closed);
+        CHECK(!trace.old_open);
+        CHECK(!trace.next_open);
+        CHECK(trace.given == expected_given);
+        CHECK(!is_open(old));
+        CHECK(!is_open(name));
+    };
+
+    check_case("late\n\xFF\n", 64, 9,
+               Given{"[connected]", "ok a", "ok late", "err std.file.encoding"});
+    check_case("bcde\n", 3, 7, Given{"[connected]", "ok a", "err std.file.line_length"});
+}
+
 // An output with room for one line, which the test takes out one at a time. A line that
 // finds no room waits, as the connector's `send_blocking` does, until it is taken or the
 // output is closed.
@@ -643,6 +731,7 @@ int main() {
     follow_a_file_that_is_cut_and_replaced();
     follow_through_two_replacements();
     follow_to_a_replacement_that_fails();
+    follow_draining_failure_releases_replacement();
     a_full_queue_drops_no_line();
     a_stop_while_a_line_waits();
     a_stop_while_the_reader_waits();

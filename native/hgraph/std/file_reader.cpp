@@ -74,6 +74,7 @@ struct FileReader::Run {
     LineReader lines;
     std::vector<char> buffer;
     File file;
+    File next_file;                // replacement held open while draining `file`
     std::uint64_t offset = 0;      // how far `file` has been read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
@@ -95,12 +96,13 @@ struct FileReader::Run {
     }
 
     void close() {
+        next_file = File();
         if (!file) return;
         file = File();
         event(FileEvent::closed);
     }
 
-    // The file is released before the failure is given: a reset may start the reader
+    // The files are released before the failure is given: a reset may start the reader
     // again as soon as it is.
     bool fail(const FileFailure& what) {
         close();
@@ -277,14 +279,16 @@ struct FileReader::Run {
             // name during the last read of the old one.
             Opened next = replacement();
             if (next.file || next.error) {
+                next_file = std::move(next.file);
                 event(FileEvent::replaced);
                 if (!read_to_end()) return;
                 if (next.error) {
                     fail(*next.error);
                     return;
                 }
+                File ready = std::move(next_file);
                 close();
-                begin(std::move(next.file));
+                begin(std::move(ready));
                 continue;
             }
             if (!wait()) return;
