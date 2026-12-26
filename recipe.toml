@@ -5,7 +5,7 @@ repo = "hgl_std"
 unit = "repository"
 env = { HGL_HGRAPH_REPO = "hgraph", HGL_HGRAPH_TAG_FILE = "compiler:HGRAPH_TAG", HGL_HGRAPH_SCRIPTS_TREE = "9dc9f21c11eb09ba5f0dfff0eaf0304b2d552ec9", CARGO_TERM_COLOR = "never" }
 # Files no step reads.
-inert = [".gitattributes", ".github/**", "AGENTS.md", "LICENSE", "README.md", "spec/**"]
+inert = [".gitattributes", ".github/**", "AGENTS.md", "LICENSE", "README.md", "docs/**", "spec/**"]
 
 # Only fetched when provisioning a missing SDK.
 [[source]]
@@ -16,8 +16,8 @@ sha256 = "56e05531ee8994124eeb498d0e6a5e1c3b9d4fccbecdf555fe266631368fb55f"
 [[git]]
 name = "compiler"
 repo = "hgl-compiler"
-# hgl_core's own compiler pin: main after 2026.12.14. It has `::hglrt::bytes`
-# (hgl-compiler#2823), which no release has yet.
+# Draft for 2026.12.2. When hgl-compiler tags 2026.12.15, replace the rev below
+# with that tag's full commit SHA and match HGL_HGRAPH_SCRIPTS_TREE to its scripts/.
 rev = "2ff1a212cc87dd87eff203613c92b1225d53b7c9"
 cargo = true
 
