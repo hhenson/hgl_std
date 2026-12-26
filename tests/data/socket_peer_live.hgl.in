@@ -1,13 +1,14 @@
 module std_tests.socket_peer_live
 
-use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_connect, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_sockets}
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_connect, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_sockets}
 use std.stream::{cumulative_sum}
 
 # The real sockets, in real time (hgl_std#75, hgl_std#102). No program can break a
 # connection or fall silent as a host does, so scripts/socket-live is the other side: it
 # writes this file into a copy of the project's tests/, each `$$NAME` replaced by a free
 # port, and runs all the integration tests there. A test and its peer in that script have
-# one name, but for the test with two peers.
+# one name, except that two tests share the port of `nobody_listens` and one
+# test has two peers.
 #
 # `length` ends each run, and decides something only where a test says so.
 
@@ -40,6 +41,33 @@ fn greeted(to: atomic<TcpAddress>, const last: bool) -> str {
 
 fn greets(const port: i64) -> str => greeted(peer(port), false)
 fn greets_and_ends(const port: i64) -> str => greeted(peer(port), true)
+
+# Forward tcp_service's commands to the native channel at "live". The status
+# and error here are those of the instance we call (SVC-48).
+feed socket_state() -> str
+
+adaptor watching serves tcp_channel, socket_state {
+    tcp_channel = tcp_channel{path: "live"}(tcp_channel.send)
+    socket_state = state_of(tcp_channel.status, tcp_channel.error)
+}
+
+fn state_of(status: channel_status, failure: error) -> str {
+    when modified(status, failure) && valid([]) {
+        if modified(failure) { return "|channel error" }
+        if modified(status) { return "|" + convert<str>(status) }
+    }
+}
+
+fn together(link: str, stream: str) -> str {
+    when modified(link, stream) && valid([]) {
+        var text = ""
+        if modified(link) { text = text + link }
+        if modified(stream) { text = text + stream }
+        return text
+    }
+}
+
+fn watched(const port: i64) -> str => together(socket_state(), greets(port))
 
 fn twice(const to: TcpAddress) -> atomic<TcpAddress> {
     yield 0us: to
@@ -279,6 +307,23 @@ integration_test nobody_listens {
     bind tcp_service
     bind tcp_sockets
     assert joined(run{length: 5s} greets(port: $nobody_listens)) == "|std.socket.connect"
+}
+
+/**
+The socket connects at startup and stays connected through the stream's
+failure. The port is bound but never listens, as in `nobody_listens`.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-13
+*/
+integration_test a_failed_stream_leaves_the_socket_connected {
+    bind tcp_service
+    bind watching
+    bind tcp_sockets{connect_timeout: 1s} at "live"
+    assert joined(run{length: 5s} watched(port: $nobody_listens)) == "|not_connected|connected|std.socket.connect"
 }
 
 /**
