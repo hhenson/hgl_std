@@ -197,8 +197,8 @@ header [`hgl prepare`](../native/hgraph/std/text.hpp) writes.
 
 C++ has no lower case for Unicode that is the same on every computer, so the
 provider holds [a table](../native/hgraph/std/lower_table.hpp).
-[scripts/make_lower_table.py](../scripts/make_lower_table.py) writes it from
-Unicode's own files.
+The [Unicode data test](../tests/unicode/README.md) checks the table against
+the three pinned Unicode files.
 
 ## Core boundary
 

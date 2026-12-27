@@ -68,3 +68,13 @@ time = "10m"
 parser = "lines"
 patterns = { error = ['^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
+
+[[step]]
+name = "lower-table"
+run = "scripts/check-lower-table artifacts/lower-table-program/lower-table-test"
+platforms = ["linux"]
+paths = ["native/hgraph/std/lower_table.hpp", "tests/unicode/**", "scripts/check-lower-table", "recipe.toml", "tests.toml"]
+memcap_gb = 1
+time = "2m"
+parser = "lines"
+needs = ["tool:gzip", "tool:sha256sum"]

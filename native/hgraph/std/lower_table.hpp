@@ -1,4 +1,4 @@
-// Written by scripts/make_lower_table.py from Unicode 18.0.0. Do not edit.
+// Lowercase data from Unicode 18.0.0. Verify with tests/unicode/lower_table.cpp.
 // Unicode's data is (c) Unicode, Inc., under https://www.unicode.org/license.txt.
 // SHA-256 of the files read:
 //   0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950  UnicodeData.txt
