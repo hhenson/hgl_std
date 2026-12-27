@@ -1,12 +1,9 @@
 // Tests of hgl_std::TcpSockets (hgl_std#102): the rules STDSOCKET-1 to STDSOCKET-29 of the
 // page spec/socket.md, as far as the socket keeps them.
 //
-// The other sides are the test itself, on ports of the loopback address that the system
-// picks. `Program` stands for the run: a thread of its own takes what the socket gives, a
-// cycle at a time, and it checks the order of all of it in every test.
-//
-// Nothing polls, and nothing sleeps for a thing to be done: the socket says where it is
-// (`TcpPlace`). Where a rule is about a time, the test lets that time pass, and says so.
+// With no arguments, run the scripted tests. With --live, run the tests that use loopback
+// peers or let real time pass (STD-30). A test name selects it alone.
+// `Program` takes what the socket gives on a thread of its own and checks the order.
 //
 // Build and run from the repository's top, with a C++20 compiler and nothing else:
 //   g++ -std=c++20 -I native/hgraph native/hgraph/std/tcp_sockets.cpp
@@ -26,6 +23,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -137,13 +135,41 @@ std::string some_bytes(std::size_t size) {
     return bytes;
 }
 
-TcpData data_of(std::vector<std::string> blocks) {
+// The same operations on held test buffers as on the provider's bytes.
+struct Bytes : TcpBlocks {
+    std::size_t size() const {
+        std::size_t total = 0;
+        for (auto block : blocks) total += block.size();
+        return total;
+    }
+    std::optional<std::string_view> one_block() const {
+        if (blocks.size() == 1) return blocks.front();
+        return {};
+    }
+    void each_block(auto read) const {
+        for (auto block : blocks) read(block);
+    }
+    Bytes slice(std::size_t begin, std::size_t end) const {
+        Bytes part;
+        part.owner = owner;
+        for (auto block : blocks) {
+            if (begin < block.size()) part.blocks.push_back(block.substr(begin, end - begin));
+            if (end <= block.size()) break;
+            begin -= std::min(begin, block.size());
+            end -= block.size();
+        }
+        return part;
+    }
+};
+
+Bytes bytes_of(std::vector<std::string> blocks) {
     auto held = std::make_shared<const std::vector<std::string>>(std::move(blocks));
-    TcpData data;
+    Bytes data;
     for (const auto& block : *held) data.blocks.push_back(block);
     data.owner = std::move(held);
     return data;
 }
+TcpData data_of(std::vector<std::string> blocks) { return TcpData::share(bytes_of(std::move(blocks))); }
 TcpData data_of(std::string bytes) { return data_of(std::vector{std::move(bytes)}); }
 
 // ---- The other side ----
@@ -931,11 +957,13 @@ TcpSend sent_on(TcpNews& news, std::int64_t to, int times = 1) {
     send.stream = to;
     if (news.piece) {
         auto held = std::make_shared<TcpPiece>(std::move(*news.piece));
+        Bytes data;
         for (int time = 0; time < times; ++time) {
-            for (const auto& block : held->blocks) send.data.blocks.emplace_back(block.buffer->data(), block.size);
+            for (const auto& block : held->blocks) data.blocks.emplace_back(block.buffer->data(), block.size);
         }
         send.last = held->last;
-        send.data.owner = std::move(held);
+        data.owner = std::move(held);
+        send.data = TcpData::share(data);
     }
     // One that breaks ends what it is passed on to.
     if (news.failure) send.last = true;
@@ -1167,32 +1195,118 @@ std::string failure_of(TcpSocketsOptions options, TcpAddress to) {
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
-void connections_that_are_refused() {
+void a_closed_port() {
     Peer peer;  // it does not listen
     CHECK(has(failure_of({}, peer.address()), "cannot connect to 127.0.0.1 port "));
+}
+
+// By default no connection can complete. The read end of a pipe never becomes
+// writable, and keeping the other end open keeps it from reporting a hangup.
+struct Script {
+    TcpSocketsOptions options;
+    std::atomic<std::int64_t> micros{0};
+    int ends[2];
+
+    Script() {
+        need(::pipe(ends) == 0, "tcp_sockets: pipe");
+        options.manual_time = [this] {
+            return std::chrono::steady_clock::time_point{} + std::chrono::microseconds(micros.load());
+        };
+        options.pending_socket = [this] {
+            const int fd = ::dup(ends[0]);
+            need(fd >= 0, "tcp_sockets: dup");
+            return fd;
+        };
+        options.search = [](const std::string& host) { return TcpFound{{}, host + " is nowhere"}; };
+    }
+    ~Script() {
+        ::close(ends[0]);
+        ::close(ends[1]);
+    }
+
+    void advance(Program& program, std::chrono::microseconds by) {
+        micros += by.count();
+        program.settle();  // empty cycles wake the socket and take what it gave
+    }
+};
+
+void connections_that_are_refused() {
+    Script script;
+    auto& options = script.options;
     for (const std::int64_t port : {std::int64_t{0}, std::int64_t{-1}, std::int64_t{65'536},
                                     std::numeric_limits<std::int64_t>::max()}) {
-        CHECK(has(failure_of({}, {"127.0.0.1", port}), "a port is from 1 to 65535"));
+        CHECK(has(failure_of(options, {"127.0.0.1", port}), "a port is from 1 to 65535"));
     }
-    CHECK(has(failure_of({}, {"", 80}), "no host has this name"));
-    CHECK(has(failure_of({}, {"127.0.0.1\0x"s, 80}), "no host has this name"));
+    CHECK(has(failure_of(options, {"", 80}), "no host has this name"));
+    CHECK(has(failure_of(options, {"127.0.0.1\0x"s, 80}), "no host has this name"));
 
-    peer.listen();
-    TcpSocketsOptions options;
+    const TcpAddress to{"127.0.0.1", 80};
     options.connect_timeout = 0s;
-    CHECK(has(failure_of(options, peer.address()), "connect_timeout"));
+    CHECK(has(failure_of(options, to), "connect_timeout"));
     options.connect_timeout = -1s;
-    CHECK(has(failure_of(options, peer.address()), "connect_timeout"));
-    options = {};
+    CHECK(has(failure_of(options, to), "connect_timeout"));
+    options.connect_timeout = 1s;
     options.keep_alive = 0s;
-    CHECK(has(failure_of(options, peer.address()), "keep_alive"));
-    options = {};
-    options.search = [](const std::string& host) { return TcpFound{{}, host + " is nowhere"}; };
+    CHECK(has(failure_of(options, to), "keep_alive"));
+    options.keep_alive.reset();
     CHECK(has(failure_of(options, {"a.name", 80}), "a.name is nowhere"));
     options.search = [](const std::string&) { return TcpFound{}; };
     CHECK(has(failure_of(options, {"a.name", 80}), "the host has no address"));
     options.search = [](const std::string&) -> TcpFound { throw std::runtime_error("it broke"); };
     CHECK(has(failure_of(options, {"a.name", 80}), "it broke"));
+}
+
+struct HeldSearch : Script {
+    const std::shared_ptr<Signal> begun = std::make_shared<Signal>();
+    const std::shared_ptr<Signal> go = std::make_shared<Signal>();
+
+    HeldSearch(std::chrono::microseconds timeout, std::vector<std::string> addresses) {
+        options.connect_timeout = timeout;
+        // The resolver can outlive the program and the fixture.
+        options.search = [begun = begun, go = go, addresses = std::move(addresses)](const std::string&) {
+            begun->say();
+            go->wait();
+            return TcpFound{addresses, {}};
+        };
+    }
+
+    void start(Program& program) {
+        program.start();
+        program.connect({"slow", 80});
+        begun->wait();
+    }
+};
+
+// STDSOCKET-7. The search is still running when the deadline passes.
+void a_search_deadline() {
+    HeldSearch script(1ms, {"127.0.0.1"});
+    Program program(script.options);
+    script.start(program);
+    script.advance(program, 999us);
+    CHECK((program.said(1) == Said{"opened"}));
+    script.advance(program, 1us);
+    CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
+    CHECK(has(program.told(1).message, "its address was not found in time"));
+    script.go->say();
+}
+
+// STDSOCKET-7. Two addresses split only what is left after the search.
+void unanswered_addresses() {
+    HeldSearch script(50ms, {"127.0.0.1", "127.0.0.2"});
+    Program program(script.options);
+    script.start(program);
+    script.advance(program, 10ms);
+    script.go->say();
+    program.wait_place(TcpPlace::asked, 1);
+    script.advance(program, 20ms - 1us);
+    CHECK(program.times(TcpPlace::asked, 1) == 1);
+    script.advance(program, 1us);
+    CHECK(program.times(TcpPlace::asked, 1) == 2);
+    script.advance(program, 20ms - 1us);
+    CHECK((program.said(1) == Said{"opened"}));
+    script.advance(program, 1us);
+    CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
+    CHECK(has(program.told(1).message, "127.0.0.2 did not answer in time"));
 }
 
 // The longest times do no harm, and no keep-alive neither.
@@ -1236,6 +1350,7 @@ void a_search_that_takes_too_long() {
         const auto far = peer.accept();
         CHECK(far->send("a"));
         program.wait_bytes(2, 1);
+        // No more commands. The socket's own poll deadline must wake it.
         program.wait_over(1);
         CHECK((program.said(1) == Said{"opened", "err std.socket.connect", "over"}));
         CHECK(has(program.told(1).message, "its address was not found in time"));
@@ -1388,14 +1503,16 @@ void an_address_that_refuses() {
 void the_time_runs_out_before_the_socket_looks() {
     Peer peer;
     peer.listen();
-    TcpSocketsOptions options;
+    Script script;
+    auto& options = script.options;
+    options.pending_socket = {};
     options.connect_timeout = 500ms;
     std::unique_ptr<Far> far;
     options.on_place = [&](TcpPlace place) {
         if (place.kind != TcpPlace::asked) return;
         far = peer.accept();
         far->send("greeting");
-        CHECK(!Signal().wait_for(500ms));
+        script.micros += (options.connect_timeout + 1us).count();
     };
     Program program(options);
     program.start();
@@ -1997,6 +2114,102 @@ void a_publisher_that_ignores_the_pressure() { a_publisher(false); }
 
 // ---- What waits to be written ----
 
+// One shared byte repeated as many times as needed. Count every range allocated and
+// every entry it puts in the vector of block views. A bad request fails without an OOM.
+struct Repeated {
+    struct Counts {
+        std::atomic<int> probes{0};
+        std::atomic<int> ranges{0};
+        std::atomic<int> views{0};
+    };
+    std::size_t length;
+    Counts& counts;
+    char byte = 'x';
+
+    std::size_t size() const { return length; }
+    std::optional<std::string_view> one_block() const {
+        ++counts.probes;
+        return {};
+    }
+    Repeated slice(std::size_t begin, std::size_t end) const {
+        CHECK(begin < end && end <= length);
+        ++counts.ranges;
+        return {end - begin, counts};
+    }
+    void each_block(auto read) const {
+        CHECK(length <= 5);
+        if (length > 5) return;
+        for (std::size_t i = 0; i < length; ++i) {
+            ++counts.views;
+            read(std::string_view(&byte, 1));
+        }
+    }
+};
+
+// STDSOCKET-4, STDSOCKET-5: a long value passes. Only one turn's views are needed
+// at a time, even with fewer slots in sendmsg and another value in the same cycle.
+void bounded_send_blocks() {
+    Repeated::Counts counts;
+    TcpSocketsOptions options;
+    options.pressure_low_mark = 0;
+    options.pressure_high_mark = options.max_unsent = 1;
+    options.turn_bytes = 5;
+    options.write_blocks = 2;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto far = far_to(program.port());
+    program.wait_there(1);
+    TcpCommands said;
+    said.send.push_back({1, TcpData::share(Repeated{13, counts}), false});
+    said.send.push_back({1, data_of("end"), true});
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
+    program.ask(std::move(said));
+    CHECK(far->read_to_end() == "xxxxxxxxxxxxxend");
+    CHECK(counts.ranges == 3 && counts.views == 13);
+}
+
+// Hold the search so no write can drain the queue. The two values together would
+// wrap a size_t. After pressure is delivered, an end still passes and a write after
+// it takes precedence over the limit (STDSOCKET-5, STDSOCKET-10, STDSOCKET-12).
+void no_blocks_for_rejected_or_dropped_sends() {
+    Repeated::Counts counts;
+    const auto huge = TcpData::share(Repeated{std::numeric_limits<std::size_t>::max(), counts});
+    const auto go = std::make_shared<Signal>();
+    Script script;
+    script.options.search = [go](const std::string&) {
+        go->wait();
+        return TcpFound{{}, "cancelled"};
+    };
+    Program program(script.options);
+    program.start();
+    for (std::int64_t stream : {1, 2}) {
+        program.connect({"held", 80});
+        program.wait_there(stream);
+        TcpCommands said;
+        said.send.push_back({stream, huge, false});
+        said.send.push_back({stream, data_of("a"), false});
+        program.ask(std::move(said));
+        program.settle();
+        CHECK((program.said(stream) == Said{"opened", "true"}));
+        TcpCommands more;
+        if (stream == 2) more.send.push_back({stream, {}, true});
+        more.send.push_back({stream, huge, false});
+        more.send.push_back({stream, huge, false});  // after failure
+        program.ask(std::move(more));
+        program.settle();
+        const auto error = stream == 1 ? "err std.socket.unsent_limit" : "err std.socket.write";
+        CHECK((program.said(stream) == Said{"opened", "true", error, "false", "over"}));
+    }
+    TcpCommands late;
+    late.send.push_back({1, huge, false});  // already over
+    program.ask(std::move(late));
+    program.settle();
+    program.stop();
+    go->say();
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
+}
+
 // What a cycle sends itself does not count (STDSOCKET-5), and an end never fails this way.
 void values_longer_than_the_limit() {
     const std::size_t size = 20 * MiB;
@@ -2043,21 +2256,22 @@ void a_value_behind_one_longer_than_the_limit() {
     program.wait_over(1);
     CHECK((program.said(1) == Said{"accepted", "true", "err std.socket.unsent_limit", "false", "over"}));
     CHECK(has(program.told(1).message, "8388608 bytes or more wait to be written to 127.0.0.1 port "));
-    fars[0]->reads();
-    fars[0]->wait_for_the_end();
+    // The reset can arrive behind unread bytes, as in a_stream_that_is_closed.
+    fars[0]->read_to_break();
+    CHECK(fars[0]->broken());
 }
 
 // The marks, to the byte, before there is a connection to write to (STDSOCKET-21).
 void the_marks() {
-    Peer peer;
-    if (!peer.never_answers()) return;
-    TcpSocketsOptions options;
+    Script script;
+    auto& options = script.options;
     options.pressure_high_mark = 10;
     options.pressure_low_mark = 4;
     options.max_unsent = 12;
     Program program(options);
     program.start();
-    program.connect(peer.address());
+    program.connect({"127.0.0.1", 80});
+    program.wait_place(TcpPlace::asked, 1);
     program.wait_there(1);
     program.send(1, "123456789");
     program.settle();
@@ -3086,18 +3300,24 @@ void a_stop_lets_go_of_what_was_sent() {
     sockets.send(std::move(said));
     output.wait_for(3);
     const auto gone = std::make_shared<Signal>();
-    TcpData data = data_of(some_bytes(MiB));
+    Bytes data = bytes_of({some_bytes(MiB)});
     data.owner = std::shared_ptr<const void>(data.owner.get(), [gone, held = data.owner](const void*) mutable {
         held.reset();
         gone->say();
     });
     const std::weak_ptr<const void> owner = data.owner;
     said = {};
-    said.send.push_back({1, std::move(data), false});
+    said.send.push_back({1, TcpData::share(data), false});
+    data = {};
     sockets.send(std::move(said));
     said = {};
     sockets.stop();
     CHECK(!owner.expired());
+    Repeated::Counts counts;
+    TcpCommands stopped;
+    stopped.send.push_back({1, TcpData::share(Repeated{13, counts}), false});
+    sockets.send(std::move(stopped));
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
     output.hold(0);
     gone->wait();
     CHECK(owner.expired());
@@ -3112,7 +3332,8 @@ void a_stop_while_a_search_waits() {
     std::mutex mutex;
     Said hosts;
     Holds output;
-    TcpSocketsOptions options;
+    Script script;
+    auto& options = script.options;
     options.max_searches = 1;
     options.search = [&, go, begun, gone](const std::string& host) {
         Leaves::on_this_thread(gone);
@@ -3541,7 +3762,18 @@ struct Test {
 };
 
 #define TEST(name) {#name, name}
-const Test tests[] = {
+const Test units[] = {
+    TEST(connections_that_are_refused),
+    TEST(a_search_deadline),
+    TEST(unanswered_addresses),
+    TEST(no_blocks_for_rejected_or_dropped_sends),
+    TEST(the_marks),
+    TEST(a_stop_while_a_search_waits),
+    TEST(a_socket_that_never_starts),
+    TEST(options_that_do_not_fit),
+};
+
+const Test live[] = {
     TEST(a_stream_that_the_program_opens),
     TEST(a_stream_that_comes_in),
     TEST(bytes_sent_before_the_connection),
@@ -3550,7 +3782,7 @@ const Test tests[] = {
     TEST(bytes_after_the_end),
     TEST(many_blocks_and_two_callers),
     TEST(nothing_comes_before_it_is_received),
-    TEST(connections_that_are_refused),
+    TEST(a_closed_port),
     TEST(options_at_their_ends),
     TEST(a_search_that_takes_too_long),
     TEST(more_searches_than_threads),
@@ -3590,9 +3822,9 @@ const Test tests[] = {
     TEST(an_echo_beside_pressure_that_comes_and_goes),
     TEST(a_publisher_that_leaves_values_out),
     TEST(a_publisher_that_ignores_the_pressure),
+    TEST(bounded_send_blocks),
     TEST(values_longer_than_the_limit),
     TEST(a_value_behind_one_longer_than_the_limit),
-    TEST(the_marks),
     TEST(bytes_sent_with_the_connection),
     TEST(a_program_that_takes_long),
     TEST(buffers_of_other_sizes),
@@ -3631,7 +3863,6 @@ const Test tests[] = {
     TEST(a_stop_while_a_start_tells_of_the_one_before),
     TEST(a_stop_before_an_end_is_told),
     TEST(a_stop_lets_go_of_what_was_sent),
-    TEST(a_stop_while_a_search_waits),
     TEST(a_search_that_comes_after_a_stop),
     TEST(starts_that_follow_at_once),
     TEST(a_token_that_outlives_the_socket),
@@ -3639,10 +3870,8 @@ const Test tests[] = {
     TEST(an_answer_from_inside_give),
     TEST(answers_from_inside_give_while_it_starts_again),
     TEST(starts_in_the_middle),
-    TEST(a_socket_that_never_starts),
     TEST(stops_in_the_middle),
     TEST(many_connections_that_come_and_go),
-    TEST(options_that_do_not_fit),
     TEST(the_smallest_options),
 };
 
@@ -3668,20 +3897,30 @@ void allow_open_files() {
 
 }  // namespace
 
-// With names of tests, those alone.
 int main(int count, char** names) {
-    allow_open_files();
-    std::signal(SIGALRM, hangs);
-    int ran = 0;
-    for (const auto& test : tests) {
-        const bool wanted = count < 2 || std::any_of(names + 1, names + count, [&](const char* name) {
+    const bool peers = count == 2 && std::strcmp(names[1], "--live") == 0;
+    const auto named = [&](const Test& test) {
+        return std::any_of(names + 1, names + count, [&](const char* name) {
             return std::strcmp(name, test.name) == 0;
         });
-        if (!wanted) continue;
+    };
+    int ran = 0;
+    for (const auto& test : units) {
+        if (count > 1 && !named(test)) continue;
         now_running = test.name;
-        ::alarm(120);  // far more than any of them takes
         test.run();
         ++ran;
+    }
+    if (peers || std::any_of(std::begin(live), std::end(live), named)) {
+        allow_open_files();
+        std::signal(SIGALRM, hangs);
+        for (const auto& test : live) {
+            if (!peers && !named(test)) continue;
+            now_running = test.name;
+            ::alarm(120);
+            test.run();
+            ++ran;
+        }
     }
     if (failures != 0 || ran == 0) {
         std::fprintf(stderr, "tcp_sockets: %d checks failed in %d tests\n", failures.load(), ran);

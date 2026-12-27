@@ -119,7 +119,7 @@ chmod +x "$out/run"
 tar -cf "$out.tar" -C "$HGL_AI_BUILD_DIR" native-test-programs
 '''
 platforms = ["linux"]
-paths = ["native/**", "tests/native/**", "recipe.toml", "tests.toml"]
+paths = ["native/**", "tests/native/**", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 4
 time = "10m"
 parser = "lines"

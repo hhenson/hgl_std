@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hgl_std {
@@ -46,10 +47,36 @@ struct TcpBlock {
     std::size_t size = 0;
 };
 
-// Bytes to write, which nothing changes while `owner` is held.
-struct TcpData {
+// One range to write. Its views stay valid while the range is held.
+struct TcpBlocks {
     std::vector<std::string_view> blocks;
     std::shared_ptr<const void> owner;
+};
+
+// Only the socket thread asks for blocks, once it can write. Even an accepted value can
+// have far more shared blocks than would fit in a vector (STDSOCKET-5).
+struct TcpData {
+    std::size_t size = 0;
+    std::function<TcpBlocks(std::size_t begin, std::size_t end)> range;
+
+    // Bytes is hglrt::bytes in the provider, and a counted source in tests.
+    template <class Bytes>
+    static TcpData share(const Bytes& bytes) {
+        const auto size = bytes.size();
+        if (size == 0) return {};
+        return {size, [held = std::make_shared<const Bytes>(bytes)](std::size_t begin, std::size_t end) {
+            if (const auto block = held->one_block()) {
+                return TcpBlocks{{block->substr(begin, end - begin)}, held};
+            }
+            auto part = begin == 0 && end == held->size()
+                            ? held
+                            : std::make_shared<const Bytes>(held->slice(begin, end));
+            TcpBlocks result;
+            part->each_block([&result](std::string_view block) { result.blocks.push_back(block); });
+            result.owner = std::move(part);
+            return result;
+        }};
+    }
 };
 
 // ---- What the program says ----
@@ -173,6 +200,12 @@ struct TcpSocketsOptions {
     // How the addresses of a name are found, which may take long. None: the system's search.
     std::function<TcpFound(const std::string& host)> search;
     std::function<void(TcpPlace)> on_place;  // for tests alone
+
+    // Tests can advance time on the sending thread and send an empty cycle to wake the
+    // socket. Both threads read this clock. With it, poll never waits for time to pass.
+    std::function<std::chrono::steady_clock::time_point()> manual_time;
+    // In place of a nonblocking connect, give the socket ownership of a pending descriptor.
+    std::function<int()> pending_socket;
 };
 
 class TcpSockets {

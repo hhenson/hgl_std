@@ -56,3 +56,15 @@ time = "10m"
 parser = "lines"
 patterns = { error = ['^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
+
+# Loopback peers and real deadlines (STD-30), from the same binary as native-cpp.
+[[step]]
+name = "native-socket-live"
+run = "tar -xf artifacts/native-cpp-programs/native-test-programs.tar && scripts/native-socket-live"
+platforms = ["linux"]
+paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+memcap_gb = 4
+time = "10m"
+parser = "lines"
+patterns = { error = ['^.+:\d+: \w+: failed: .+$'] }
+needs = ["tool:g++-15"]

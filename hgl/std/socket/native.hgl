@@ -1,23 +1,109 @@
 module std.socket part native
 
-/** One connection, whichever side opened it (STDSOCKET-17). */
+/**
+One TCP connection, identified by its stream number for the life of the run.
+Connections to the same peer can have distinct identities.
+
+Examples:
+    ~~~hgl
+    let peer = TcpAddress(host: "peer", port: 9000)
+    assert tcp_stream(1, peer) != tcp_stream(2, peer)
+    ~~~
+
+Rules:
+    STDSOCKET-17, STDSOCKET-29, NATIVE-6
+*/
 export native type TcpStream {
-    /** The other side. */
+    /** The remote address given to `tcp_connect` or accepted by `tcp_listen`. */
     peer: TcpAddress
 }
 
 /**
-The stream of a number, for an adaptor of this module's services and for tests.
-Streams of one number are equal, whatever their peers.
+Makes a stream handle for `tcp_service` or a test. It identifies a connection
+without opening one.
+
+Args:
+    number: The connection's number in the channel.
+    peer: The remote address to expose on the handle.
+
+Returns:
+    A stream considered equal to every handle with the same number.
+
+Ticks:
+    When lifted to connections, at each input tick once both inputs are
+    valid. An equal result ticks again.
+
+Validity:
+    Both `number` and `peer` must be valid when the function is lifted.
+
+Examples:
+    ~~~hgl
+    let peer = TcpAddress(host: "peer", port: 9000)
+    let other = TcpAddress(host: "other", port: 9001)
+    let stream = tcp_stream(1, peer)
+    assert stream.peer == peer && stream == tcp_stream(1, other)
+    ~~~
+
+Rules:
+    STDSOCKET-17, STDSOCKET-29, NATIVE-6, FN-6
 */
 export native const fn tcp_stream(number: i64, peer: TcpAddress) -> TcpStream
 
 native const fn number_of(stream: TcpStream) -> i64
 
 /**
-Every connection of the run, over TCP. In real time only (STDSOCKET-15).
-The rules that name an option are STDSOCKET-2, -5, -7, -16, -21 and -28 of the page.
-`pool` is what the bytes that arrive are read into, and `null` the run's own (CAP-9).
+Serves `tcp_channel` with real TCP connections.
+
+Options:
+    - `connect_timeout`: Time from the request tick to establish a connection,
+      including address lookup. Defaults to 30s. Zero or less fails each dial.
+    - `keep_alive`: Interval between probes of an idle peer, default 15s.
+      Null disables probing. Zero or less fails each connection.
+    - `max_connections`: Maximum open streams, default 1,000 and at least 1.
+    - `max_queued_bytes`: Bytes read per stream before reading pauses,
+      default 4,194,304 and at least 1.
+    - `pressure_high_mark`: Queued outgoing bytes per stream that turn
+      pressure on, default 4,194,304.
+    - `pressure_low_mark`: Queued outgoing bytes per stream that turn
+      pressure off, default 2,097,152.
+    - `max_unsent`: Queued outgoing byte limit checked at cycle start
+      when the program has already been told about pressure. Defaults to 8,388,608.
+    - `pool`: Buffer pool for received bytes. Null uses the run's pool.
+
+Returns:
+    Channel events for new connections, received bytes, ends, failures and
+    pressure. Closed connections are removed from the dictionary.
+
+Ticks:
+    Commands arrive in atomic batches. Channel events tick as they are
+    delivered, and a key removal follows its last event.
+
+Validity:
+    Admitted in real time. Invalid queue settings fail at run start with
+    `numeric.out_of_range`. The marks must satisfy
+    `0 <= pressure_low_mark < pressure_high_mark <= max_unsent`.
+
+Examples:
+    This application requires a real-time run and uses a local TCP port.
+    A simulation can bind a stand-in for `tcp_channel`.
+
+    ~~~hgl no-run
+    application examples.socket_listener
+
+    use std.socket::{TcpAddress, TcpListener, tcp_listen, tcp_service, tcp_sockets}
+
+    fn listen_local() -> TcpListener => tcp_listen(TcpAddress(host: "127.0.0.1", port: 9000))
+
+    inject run_config{length: 5s}
+    bind tcp_service
+    bind tcp_sockets
+    run listen_local()
+    ~~~
+
+Rules:
+    STDSOCKET-2, STDSOCKET-5, STDSOCKET-7, STDSOCKET-13, STDSOCKET-14,
+    STDSOCKET-15, STDSOCKET-16, STDSOCKET-21, STDSOCKET-24, STDSOCKET-28,
+    STDSOCKET-29, CAP-9
 */
 export native adaptor tcp_sockets{
     connect_timeout: duration = 30s,
