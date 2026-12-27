@@ -126,3 +126,12 @@ parser = "lines"
 patterns = { error = ['^.+:\d+:\d+: (fatal )?error: .+$', '^native-cpp: error: .+$'] }
 needs = ["tool:g++-15"]
 artifacts = ["$HGL_AI_BUILD_DIR/native-test-programs.tar"]
+
+[[step]]
+name = "check-python"
+run = "scripts/check-python.sh"
+platforms = ["linux"]
+memcap_gb = 1
+time = "2m"
+parser = "lines"
+needs = ["tool:git"]
