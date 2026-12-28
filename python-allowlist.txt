@@ -1,0 +1,3 @@
+# Exact tracked paths with a reason.
+scripts/socket-live # Existing peer fixture for the live HGL adaptor tests.
+scripts/socket-peer # Existing peer fixture for the documented HGL client and server.

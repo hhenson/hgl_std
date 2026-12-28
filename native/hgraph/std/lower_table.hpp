@@ -1,9 +1,7 @@
-// Written by scripts/make_lower_table.py from Unicode 18.0.0. Do not edit.
-// Unicode's data is (c) Unicode, Inc., under https://www.unicode.org/license.txt.
-// SHA-256 of the files read:
-//   0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950  UnicodeData.txt
-//   8538dea57c184f1ef3783885ea79677b10f6efa06423717157e63712f14d1ad2  SpecialCasing.txt
-//   09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9  DerivedCoreProperties.txt
+/* Unicode 18.0.0. UnicodeData.txt supplies simple lowercase mappings,
+   SpecialCasing.txt supplies unconditional full lowercase mappings, and
+   DerivedCoreProperties.txt supplies Cased and Case_Ignorable ranges.
+   Unicode data copyright Unicode, Inc. https://www.unicode.org/license.txt */
 #pragma once
 
 #include <cstdint>
