@@ -6,7 +6,7 @@ mandatory [core](https://github.com/hhenson/hgl_core) and
 
 [Release 2026.12.3](docs/releases/2026.12.3.md) requires HGL compiler
 2026.12.18 or later, as recorded in [the library manifest](hgl.toml). With
-an earlier compiler, use
+compilers 2026.12.15 to 2026.12.17, use
 [release 2026.12.2](docs/releases/2026.12.2.md).
 
 ## Find a separator in TCP data
