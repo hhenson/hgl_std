@@ -138,9 +138,9 @@ flowchart TB
 
   What a function works on is a parameter. What sets how it works is a
   configuration parameter (FN-18), written in braces:
-  `log{base: 10}(value)`, `slice{closed: .both}(text, 2, 5)`. It has a
-  default where one value is the usual one, and is of core's enum where
-  core has one for the choice. What is fixed where the graph is built is
+  `log{base: 10}(value)`. Core's `slice{closed: .both}(text, 2, 5)` is
+  another example. A configuration parameter has a default where one value
+  is the usual one, and uses the core enum where core supplies one. What is fixed where the graph is built is
   `const`.
 
   Note, not a rule: the compared libraries are Python, NumPy, pandas,
@@ -159,19 +159,17 @@ flowchart TB
 
 ## Ranges
 
+Core defines `slice` and `ClosedEnds` (IDX-10). These rules are for the
+library's own functions that take a range.
+
 - **STD-38.** Proposed. A function that takes a range names its ends
-  `begin` and `end`. It takes one setting, `closed`, of the enum
+  `begin` and `end`. It takes one setting, `closed`, of core's enum
   `ClosedEnds`: `.begin`, the default, holds `begin` and not `end`; `.end`
   holds `end` and not `begin`; `.both` holds both ends; `.neither` holds
   neither. The default is the language's own range, `begin..<end`
   (EXPR-16).
-- **STD-39.** Proposed. Where the ends are positions in a text, in bytes or
-  in a list: a position counts from 0, and one below zero counts from the
-  end. Positions are found first, and `closed` is applied to them
-  afterwards. The part of a range that lies outside adds nothing. Where no
-  position is left, the result is empty: no range fails because of its
-  ends. An `end` of null means the end of the text or list, whatever
-  `closed` says.
+- **STD-39.** Proposed. Where the ends are positions in a sequence, they are
+  found and applied as core's `slice` does (IDX-10).
 
 ## Natives
 
