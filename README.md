@@ -4,9 +4,10 @@ Optional HGL library contracts, implementations, and tests, built on the
 mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
-[Release 2026.12.2](docs/releases/2026.12.2.md) adds TCP connections and
-byte searches. It requires HGL compiler 2026.12.15 or later, as recorded
-in [the library manifest](hgl.toml).
+[Release 2026.12.3](docs/releases/2026.12.3.md) requires HGL compiler
+2026.12.18 or later, as recorded in [the library manifest](hgl.toml). With
+compilers 2026.12.15 to 2026.12.17, use
+[release 2026.12.2](docs/releases/2026.12.2.md).
 
 ## Find a separator in TCP data
 
@@ -14,7 +15,7 @@ Add the dependency to your project's `hgl.toml` and run `hgl fetch`.
 
 ```toml
 [dependencies]
-std = "2026.12.2"
+std = "2026.12.3"
 ```
 
 Save this test as `tests/separator.hgl` in a project with `tests = ["tests"]`.
@@ -82,8 +83,9 @@ and `tick_offsets` read a trace.
 `std.math` has `clip`, which keeps a value between two limits, and `exp`, `ln`
 and `normal_cdf`, over natives of its own.
 
-`std.text` has `split`, `slice`, `find`, `contains`, `starts_with`, `trim` and
-`lower`, over natives of its own. `find` searches `bytes` too.
+`std.text` has `split`, `find`, `contains`, `starts_with`, `trim` and
+`lower`, over natives of its own. `find` searches `bytes` too. Core supplies
+`slice` and `ClosedEnds`.
 
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.

@@ -1,12 +1,11 @@
 # std.text
 
-Status: STDTEXT-1 to STDTEXT-23, proposed. The names of the functions and
+Status: STDTEXT-1 to STDTEXT-8 and STDTEXT-12 to STDTEXT-23, proposed. The names of the functions and
 their natives are agreed (owner, 2026-12-22,
 [hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248),
 5 and 6). `find` for `bytes` and its native are agreed too (owner, 2026-12-24,
 [hgl_std#88, comment 161936](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88#issuecomment-161936)).
-For the setting of `slice`, see the status of the
-[library shape](library.md). The functions are declared in
+The functions are declared in
 [std.text](../hgl/std/text.hgl), their natives in
 [the part `native`](../hgl/std/text/native.hgl), and their tests are in
 [tests/text.hgl](../tests/text.hgl).
@@ -17,13 +16,11 @@ For the setting of `slice`, see the status of the
 ## What the module covers
 
 Text: what is done with a text's characters (STD-33). `find` searches `bytes`
-too, since a name has one module (STD-14).
+too, since a name has one module (STD-14). Core supplies text slicing.
 
 | Declaration | Gives |
 | --- | --- |
 | `const fn split(text: str, separator: str) -> list<str>` | The texts between the separators |
-| `operator slice<S>{closed: ClosedEnds = .begin}(sequence: S, begin: i64, end: i64? = null) -> S` | The part between two positions |
-| `enum ClosedEnds { begin, end, both, neither }` | The ends that a range holds (STD-38) |
 | `operator find<S>(sequence: S, sought: S) -> i64?` | The position of the first match, or null |
 | `const fn contains(text: str, sought: str) -> bool` | True where there is a match |
 | `const fn starts_with(text: str, prefix: str) -> bool` | True where the text starts with `prefix` |
@@ -69,30 +66,11 @@ assert split("ABC,10.5", ",") == ["ABC", "10.5"]
 assert eval fields(line: ["a,b", _, "c"]) == [["a", "b"], _, ["c"]]
 ```
 
-### slice
+### Slicing
 
-```hgl
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: str, begin: i64, end: i64? = null) -> str
-```
-
-- **STDTEXT-9.** Proposed. `slice` gives the characters of a text from the
-  position `begin` to the position `end`. Which ends it holds is STD-38, and
-  what it does at the text's edges is STD-39.
-- **STDTEXT-10.** Proposed. `closed` is fixed where a graph is built
-  (EXPR-14). `begin` and `end` may each be a connection.
-- **STDTEXT-11.** Proposed. `slice` is an operator, so that another type of
-  sequence can take the name (STD-17). `std.text` has the candidate for `str`.
-- **STDTEXT-12.** Proposed. A position in a text, here and in `find`, counts
-  characters, Unicode code points, from 0, and not bytes. A position in
-  `bytes` counts octets, from 0.
-
-| `slice` of `"abcdef"` | Result |
-| --- | --- |
-| `slice("abcdef", 2, 5)` | `"cde"` |
-| `slice{closed: .both}("abcdef", 2, 5)` | `"cdef"` |
-| `slice("abcdef", -2)` | `"ef"` |
-| `slice("abcdef", 4, 99)` | `"ef"` |
-| `slice("abcdef", 5, 2)` | `""` |
+- **STDTEXT-9.** Moved to core.
+- **STDTEXT-10.** Moved to core.
+- **STDTEXT-11.** Moved to core.
 
 ### find, contains and starts_with
 
@@ -101,6 +79,8 @@ impl const fn find(sequence: str, sought: str) -> i64?
 impl const fn find(sequence: bytes, sought: bytes) -> i64?
 ```
 
+- **STDTEXT-12.** Proposed. In text, `find` counts Unicode code points
+  from 0. In `bytes`, it counts octets from 0.
 - **STDTEXT-13.** Proposed. `find` gives the position of the first match of
   `sought` in a text or in `bytes`, or null where there is none. An empty
   `sought` is found at 0. In `bytes` a match may lie in several blocks: where
@@ -115,12 +95,12 @@ impl const fn find(sequence: bytes, sought: bytes) -> i64?
 `split` divides at every separator. To divide at the first one only:
 
 ```hgl
-use std.text::{find, slice, trim}
+use std.text::{find, trim}
 
 const fn key_of(setting: str) -> str? {
     let at = find(setting, "=")
     if at == null { return null }
-    return trim(slice(setting, 0, at))
+    return trim(setting[0:at])
 }
 
 assert key_of("path = a=b") == "path"
@@ -138,7 +118,7 @@ assert key_of("path = a=b") == "path"
 - **STDTEXT-16.** Proposed. `find`, `contains` and `starts_with` match text
   exactly as written, as STDTEXT-5 says of `split`. `find` matches `bytes`
   octet by octet.
-- **STDTEXT-17.** Proposed. On a connection `slice`, `find`, `contains`,
+- **STDTEXT-17.** Proposed. On a connection `find`, `contains`,
   `starts_with`, `trim` and `lower` are each their lift and nothing else
   (STD-19, FN-6), as STDTEXT-7 says of `split`.
 
@@ -157,14 +137,11 @@ assert key_of("path = a=b") == "path"
 
 ## Natives
 
-Each native is one that STD-23 admits. The behaviour is not core's: core has
-no operation that gives a part of a text, so HGL over core cannot divide or
-search one, and the library writes no stand-in for one (STD-8). Core has no
-search, of a text or of `bytes`.
+Each native is one that STD-23 admits. Core supplies slicing. The library
+provides splitting, search, trimming and lowercase conversion.
 
 ```hgl
 native const fn split_text(text: str, separator: str) -> list<str>
-native const fn slice_text(text: str, holds_begin: bool, holds_end: bool, begin: i64, end: i64?) -> str
 native const fn find_text(text: str, sought: str) -> i64?
 native const fn find_bytes(data: bytes, sought: bytes) -> i64?
 native const fn trim_text(text: str) -> str
@@ -174,18 +151,15 @@ native const fn lower_text(text: str) -> str
 - **STDTEXT-8.** Proposed. `split_text` is private to `std.text`. A native
   declaration takes no `expect` (FN-20), so `split` makes the check, and
   `split_text` is called with a separator that is not empty.
-- **STDTEXT-18.** Proposed. `slice_text`, `find_text`, `find_bytes`,
-  `trim_text` and `lower_text` are private to `std.text`, and do the work of
-  `slice`, `find`, `trim` and `lower`. `slice_text` is told by two flags which
-  ends the range holds, and an `end` of null is the text's end whatever they
-  say.
+- **STDTEXT-18.** Proposed. `find_text`, `find_bytes`, `trim_text` and
+  `lower_text` are private to `std.text` and do the work of `find`, `trim`
+  and `lower`.
 
 A provider supplies:
 
 | Native | As these say |
 | --- | --- |
 | `split_text` | STDTEXT-2, STDTEXT-3, STDTEXT-5, STDTEXT-6 |
-| `slice_text` | STD-39, STDTEXT-9, STDTEXT-12 |
 | `find_text` | STDTEXT-12, STDTEXT-13, STDTEXT-16 |
 | `find_bytes` | STDTEXT-12, STDTEXT-13, STDTEXT-16 |
 | `trim_text` | STDTEXT-15 |
@@ -200,6 +174,6 @@ provider holds [a table](../native/hgraph/std/lower_table.hpp).
 
 ## Core boundary
 
-Core supplies `str`, `bytes`, `list` and `join`. `split` adds the check of its
-separator, over `split_text`. `contains` and `starts_with` are HGL over
-`find`.
+Core supplies `str`, `bytes`, `list`, `join`, `slice` and `ClosedEnds`.
+`split` adds the check of its separator over `split_text`. `contains` and
+`starts_with` are HGL over `find`.
