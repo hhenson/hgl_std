@@ -32,13 +32,6 @@ STD-30 and STD-31.
 Changed by the design that the owner agreed on 2026-12-24
 ([hgl_std#88](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88)):
 STD-10 says TCP connections, not a TCP client.
-Proposed: STD-38 and STD-39. The owner asked for settings that leave each
-end of a range open or closed, closed at `begin` and open at `end` by
-default
-([comment 110487](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110487),
-[comment 110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489),
-2026-12-22). The one setting `closed` and its four values are the
-operator's, under the owner's rules (note 151131).
 
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
@@ -138,9 +131,9 @@ flowchart TB
 
   What a function works on is a parameter. What sets how it works is a
   configuration parameter (FN-18), written in braces:
-  `log{base: 10}(value)`, `slice{closed: .both}(text, 2, 5)`. It has a
-  default where one value is the usual one, and is of core's enum where
-  core has one for the choice. What is fixed where the graph is built is
+  `log{base: 10}(value)`. Core's `slice{closed: .both}(text, 2, 5)` is
+  another example. A configuration parameter has a default where one value
+  is the usual one, and uses the core enum where core supplies one. What is fixed where the graph is built is
   `const`.
 
   Note, not a rule: the compared libraries are Python, NumPy, pandas,
@@ -159,19 +152,9 @@ flowchart TB
 
 ## Ranges
 
-- **STD-38.** Proposed. A function that takes a range names its ends
-  `begin` and `end`. It takes one setting, `closed`, of the enum
-  `ClosedEnds`: `.begin`, the default, holds `begin` and not `end`; `.end`
-  holds `end` and not `begin`; `.both` holds both ends; `.neither` holds
-  neither. The default is the language's own range, `begin..<end`
-  (EXPR-16).
-- **STD-39.** Proposed. Where the ends are positions in a text, in bytes or
-  in a list: a position counts from 0, and one below zero counts from the
-  end. Positions are found first, and `closed` is applied to them
-  afterwards. The part of a range that lies outside adds nothing. Where no
-  position is left, the result is empty: no range fails because of its
-  ends. An `end` of null means the end of the text or list, whatever
-  `closed` says.
+- **STD-38.** Moved to core, which supplies `ClosedEnds` for `slice`.
+- **STD-39.** Moved to core, which defines how `slice` handles positions
+  at and beyond the ends of a sequence.
 
 ## Natives
 

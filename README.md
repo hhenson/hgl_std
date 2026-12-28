@@ -5,8 +5,9 @@ mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
 [Release 2026.12.2](docs/releases/2026.12.2.md) adds TCP connections and
-byte searches. It requires HGL compiler 2026.12.15 or later, as recorded
-in [the library manifest](hgl.toml).
+byte searches. This checkout requires HGL compiler 2026.12.18 or later, as
+recorded in [the library manifest](hgl.toml). See the
+[next release notes](docs/releases/2026.12.3.md) for the move to core slicing.
 
 ## Find a separator in TCP data
 
@@ -82,8 +83,9 @@ and `tick_offsets` read a trace.
 `std.math` has `clip`, which keeps a value between two limits, and `exp`, `ln`
 and `normal_cdf`, over natives of its own.
 
-`std.text` has `split`, `slice`, `find`, `contains`, `starts_with`, `trim` and
-`lower`, over natives of its own. `find` searches `bytes` too.
+`std.text` has `split`, `find`, `contains`, `starts_with`, `trim` and
+`lower`, over natives of its own. `find` searches `bytes` too. Core supplies
+`slice` and `ClosedEnds`.
 
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
 through a native adaptor.

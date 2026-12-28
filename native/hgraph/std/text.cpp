@@ -25,15 +25,6 @@ constexpr bool continues(char byte)
     return std::count_if(text.begin(), text.end(), [](char byte) { return !continues(byte); });
 }
 
-// The byte that is `count` characters after `from`, or the end of the text.
-std::size_t skip(std::string_view text, std::size_t from, ::hgraph::Int count)
-{
-    for (; count > 0 && from < text.size(); --count)
-        do ++from;
-        while (from < text.size() && continues(text[from]));
-    return from;
-}
-
 // The character that starts at `at`, which moves to the next one.
 char32_t next(std::string_view text, std::size_t& at)
 {
@@ -154,22 +145,6 @@ namespace hgl_native::std_hgl::text_hgl::n_
     }
     fields.push_back(text_hgl.substr(begin));
     return fields;
-}
-
-// STD-39, STDTEXT-9, STDTEXT-12.
-::hgraph::Str slice_text_hgl(const ::hgraph::Str& text_hgl, bool holds_begin_hgl, bool holds_end_hgl,
-                             ::hgraph::Int begin_hgl, ::std::optional<::hgraph::Int> end_hgl)
-{
-    const auto size = characters(text_hgl);
-    // A position past the end is the end, before one is added to it: no sum overflows.
-    const auto position = [size](::hgraph::Int given) { return std::min(given < 0 ? given + size : given, size); };
-    // The first position held, and the one after the last.
-    auto first = position(begin_hgl) + (holds_begin_hgl ? 0 : 1);
-    const auto after = end_hgl ? position(*end_hgl) + (holds_end_hgl ? 1 : 0) : size;
-    first = std::max<::hgraph::Int>(first, 0);
-    if (after <= first) return {};
-    const auto from = skip(text_hgl, 0, first);
-    return text_hgl.substr(from, skip(text_hgl, from, after - first) - from);
 }
 
 // STDTEXT-12, STDTEXT-13, STDTEXT-16.
