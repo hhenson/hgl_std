@@ -4,10 +4,10 @@ Optional HGL library contracts, implementations, and tests, built on the
 mandatory [core](https://github.com/hhenson/hgl_core) and
 [language specification](https://github.com/hhenson/hgl_spec).
 
-[Release 2026.12.2](docs/releases/2026.12.2.md) adds TCP connections and
-byte searches. This checkout requires HGL compiler 2026.12.18 or later, as
-recorded in [the library manifest](hgl.toml). See the
-[next release notes](docs/releases/2026.12.3.md) for the move to core slicing.
+[Release 2026.12.3](docs/releases/2026.12.3.md) requires HGL compiler
+2026.12.18 or later, as recorded in [the library manifest](hgl.toml). With
+an earlier compiler, use
+[release 2026.12.2](docs/releases/2026.12.2.md).
 
 ## Find a separator in TCP data
 
@@ -15,7 +15,7 @@ Add the dependency to your project's `hgl.toml` and run `hgl fetch`.
 
 ```toml
 [dependencies]
-std = "2026.12.2"
+std = "2026.12.3"
 ```
 
 Save this test as `tests/separator.hgl` in a project with `tests = ["tests"]`.

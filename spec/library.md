@@ -32,6 +32,13 @@ STD-30 and STD-31.
 Changed by the design that the owner agreed on 2026-12-24
 ([hgl_std#88](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88)):
 STD-10 says TCP connections, not a TCP client.
+Proposed: STD-38 and STD-39. The owner asked for settings that leave each
+end of a range open or closed, closed at `begin` and open at `end` by
+default
+([comment 110487](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110487),
+[comment 110489](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110489),
+2026-12-22). The one setting `closed` and its four values are the
+operator's, under the owner's rules (note 151131).
 
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
@@ -152,9 +159,17 @@ flowchart TB
 
 ## Ranges
 
-- **STD-38.** Moved to core, which supplies `ClosedEnds` for `slice`.
-- **STD-39.** Moved to core, which defines how `slice` handles positions
-  at and beyond the ends of a sequence.
+Core defines `slice` and `ClosedEnds` (IDX-10). These rules are for the
+library's own functions that take a range.
+
+- **STD-38.** Proposed. A function that takes a range names its ends
+  `begin` and `end`. It takes one setting, `closed`, of core's enum
+  `ClosedEnds`: `.begin`, the default, holds `begin` and not `end`; `.end`
+  holds `end` and not `begin`; `.both` holds both ends; `.neither` holds
+  neither. The default is the language's own range, `begin..<end`
+  (EXPR-16).
+- **STD-39.** Proposed. Where the ends are positions in a sequence, they are
+  found and applied as core's `slice` does (IDX-10).
 
 ## Natives
 

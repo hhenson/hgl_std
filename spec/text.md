@@ -1,6 +1,6 @@
 # std.text
 
-Status: STDTEXT-1 to STDTEXT-23, proposed. The names of the functions and
+Status: STDTEXT-1 to STDTEXT-8 and STDTEXT-12 to STDTEXT-23, proposed. The names of the functions and
 their natives are agreed (owner, 2026-12-22,
 [hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248),
 5 and 6). `find` for `bytes` and its native are agreed too (owner, 2026-12-24,
