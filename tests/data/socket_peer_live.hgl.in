@@ -271,7 +271,8 @@ Rules:
 */
 integration_test an_end_behind_a_backlog {
     bind tcp_service
-    bind tcp_sockets
+    # The peer sends "?" while bytes still wait. Keep pressure on until the last byte goes.
+    bind tcp_sockets{pressure_low_mark: 0}
     assert joined(run{length: 15s} hoards(
         port: $an_end_behind_a_backlog, control: $an_end_behind_a_backlog_signal)) == "|BEHIND?|FREEall|END"
 }
