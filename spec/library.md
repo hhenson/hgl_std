@@ -40,6 +40,10 @@ default
 2026-12-22). The one setting `closed` and its four values are the
 operator's, under the owner's rules (note 151131).
 
+Proposed: STD-40, under the owner's rule of 2026-12-29 that statistical
+and mathematical correctness guide the library
+([hgl_std#162](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/162)).
+
 Rule IDs of the language and of core are theirs:
 [language](https://github.com/hhenson/hgl_spec),
 [core](https://github.com/hhenson/hgl_core).
@@ -156,6 +160,22 @@ flowchart TB
   language's form (SDOC-1 to SDOC-10), written as core writes its own:
   what it gives, when it ticks, what it needs valid, the rules it rests on,
   and an example that runs.
+
+## Statistics
+
+- **STD-40.** Proposed. A statistic is defined by the quantity it estimates
+  or computes. Its contract page gives that quantity as a formula, and its
+  implementation computes the formula in a numerically stable way. Where
+  usual definitions differ, the contract takes the one that follows from
+  the stated quantity and explains the choice in one sentence. For example,
+  an exponential mean uses the weights of the discounted sum of squares it
+  minimises, so the first value gets no extra weight.
+
+  A setting is provided where two definitions answer different questions,
+  as with `ddof`. A different result from another system is no reason to
+  choose a definition or a default, or to add a setting. Expected values
+  in tests come from the formula by exact arithmetic or from an independent
+  reference, never from the code under test or an older system.
 
 ## Ranges
 
