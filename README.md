@@ -68,23 +68,10 @@ out:
 hgl test --target hgraph --integration-only
 ```
 
-Ordinary release runs and landing gates leave out `tests-live`, `socket-peer`
-and `native-socket-live`. Nightly and manually dispatched runs select those
-steps. Ordinary runs include the in-memory socket tests and the scripted
-native cases.
-
-Before landing a change to a socket provider or its live test scripts, run
-these commands from the checkout root in the Linux release environment, with
-the two build artifacts for that change and the SDK and compiler environment
-specified in [tests.toml](tests.toml).
-
-```sh
-tar -xf artifacts/compiler/std-pack.tar &&
-  scripts/socket-live &&
-  scripts/socket-peer &&
-  tar -xf artifacts/native-cpp-programs/native-test-programs.tar &&
-  scripts/native-socket-live
-```
+The release steps `tests-live`, `socket-peer` and `native-socket-live` run on
+nightly and manual dispatch, and ordinary runs report them as skipped.
+`socket-live-change` runs all three suites on Linux when a pull request changes
+one of the socket provider or live test paths listed in [tests.toml](tests.toml).
 
 `scripts/socket-live` supplies peers for `tests/data/socket_peer_live.hgl.in`
 and runs the HGL integration suite. `scripts/socket-peer` exercises the echo
