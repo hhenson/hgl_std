@@ -1,0 +1,23 @@
+name: TCP checks on macOS
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  socket-sanitizers:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run scripted and loopback cases under AddressSanitizer and ThreadSanitizer
+        env:
+          CXX: clang++
+        run: scripts/native-socket-live --sanitizers

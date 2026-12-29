@@ -10,12 +10,11 @@ written into a copy of the project, because a test takes no argument from outsid
 scripts/test-live runs there once. The HGL test checks what the program is
 given; the peer checks what the client does to the connection. Each says so itself.
 
-Nothing sleeps for a time that a check depends on. A peer waits for what it expects, up
-to LIMIT, and asks /proc/net/tcp (Linux) what the client's system has done.
+Peers wait for application messages or socket events. A second connection signals
+a pending dial, so one snapshot of the Linux TCP table can verify its state.
 """
 
 import os
-import select
 import shutil
 import signal
 import socket
@@ -25,14 +24,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 LIMIT = 45  # seconds for one step of a peer. Longer than any run, below 120s of connect_timeout
 WHOLE = 35 * 60  # for the build and every test: below the step's own time
-AFTER_PEERS = 10 * 60  # for what is left once every peer is done
-
-ESTABLISHED, SYN_SENT, CLOSE_WAIT = 0x01, 0x02, 0x08
+ESTABLISHED, SYN_SENT = 0x01, 0x02
 TCP_MD5SIG = 14  # of <linux/tcp.h>; Python has no name for it
 
 TEMPLATE = "socket_peer_live.hgl.in"
@@ -47,34 +43,20 @@ class NoClient(Exception):
     """The tests ended before a client came."""
 
 
-def sockets(port):
-    """(state, unacknowledged, unread, own port, other port) of each socket of `port`."""
-    found = []
+def connecting(port):
     for row in Path("/proc/net/tcp").read_text(encoding="ascii").splitlines()[1:]:
-        _, here, there, state, queues, *_ = row.split()
-        here, there = (int(end.split(":")[1], 16) for end in (here, there))
-        if port in (here, there):
-            unacknowledged, unread = (int(size, 16) for size in queues.split(":"))
-            found.append((int(state, 16), unacknowledged, unread, here, there))
-    return found
-
-
-def wait_until(what, condition):
-    until = time.monotonic() + LIMIT
-    while not condition():
-        if time.monotonic() > until:
-            raise Fault(f"the client did not do this in {LIMIT}s: {what}")
-        time.sleep(0.01)  # between two looks
+        _, _, there, state, *_ = row.split()
+        if int(there.split(":")[1], 16) == port and int(state, 16) == SYN_SENT:
+            return True
+    return False
 
 
 class Connection:
     """The peer's end of one connection."""
 
-    def __init__(self, accepted, port):
+    def __init__(self, accepted):
         self.socket = accepted
         self.socket.settimeout(LIMIT)
-        self.port = port
-        self.client_port = accepted.getpeername()[1]
 
     def send(self, data):
         try:
@@ -112,37 +94,11 @@ class Connection:
         except OSError as error:
             raise Fault(f"the client broke the connection before the peer ended: {error}") from error
 
-    def client(self):
-        """The client's own socket: (state, unacknowledged, unread), or None."""
-        for state, unacknowledged, unread, here, _ in sockets(self.port):
-            if here == self.client_port:
-                return state, unacknowledged, unread
-        return None
-
-    def wait_until_read(self):
-        """The client has read all that was sent. Two looks: what is acknowledged is in
-        its queue, and only then does an empty queue say that it was read."""
-
-        def acknowledged():
-            return all(
-                sent == 0 for _, sent, _, here, there in sockets(self.port)
-                if (here, there) == (self.port, self.client_port)
-            )
-
-        def read():
-            seen = self.client()
-            return seen is None or seen[2] == 0
-
-        wait_until("acknowledge what the peer sent", acknowledged)
-        wait_until("read what the peer sent", read)
-
     def vanish(self):
         """From here the peer's system answers nothing, as where its host is gone.
 
         It now expects signed segments from the client's address, and drops the client's
         without an answer (TCP_MD5SIG, Linux). That needs no special rights."""
-        # Text on its way would hold back the client's questions (STDSOCKET-16).
-        wait_until("have all that it sent acknowledged", lambda: (self.client() or (0, 0, 0))[1] == 0)
         host, port = self.socket.getpeername()
         address = struct.pack("=H", socket.AF_INET) + struct.pack("!H", port) + socket.inet_aton(host)
         key = b"key"
@@ -151,11 +107,6 @@ class Connection:
             self.socket.setsockopt(socket.IPPROTO_TCP, TCP_MD5SIG, signed)
         except OSError as error:
             raise Fault(f"this system refuses TCP_MD5SIG, so the peer cannot vanish: {error}") from error
-
-    def wait_until_given_up(self):
-        """The client's socket is gone. One that the end of the run closes is not: its
-        end stays without an answer, and its system goes on sending that."""
-        wait_until("give up the connection to a host that is gone", lambda: self.client() is None)
 
     def reset(self):
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -174,6 +125,7 @@ class Peer:
         self.listener.bind(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
         self.filler = None
+        self.marker = None
         self.thread = threading.Thread(target=self.run, daemon=True)
         if full is None:  # it never listens: a connection is refused
             return
@@ -181,7 +133,7 @@ class Peer:
         if full:
             # Linux gives no answer while the queue of a port is full.
             self.filler = socket.create_connection(("127.0.0.1", self.port))
-            select.select([self.listener], [], [])
+            self.marker = socket.create_server(("127.0.0.1", 0))
 
     def run(self):
         try:
@@ -194,21 +146,26 @@ class Peer:
         except Exception as error:  # the script's own fault, and no client's
             self.result = f"the peer itself failed: {error!r}"
 
-    def accept(self):
-        while True:
-            ready, _, _ = select.select([self.listener], [], [], 1)
-            if ready:
-                return Connection(self.listener.accept()[0], self.port)
+    def accept(self, listener=None):
+        try:
+            return Connection((listener or self.listener).accept()[0])
+        except OSError:
             if self.over.is_set():
-                raise NoClient
-
-    def connecting(self):
-        return any(state == SYN_SENT and there == self.port for state, _, _, _, there in sockets(self.port))
+                raise NoClient from None
+            raise
 
     def wait_until_connecting(self):
-        while not self.connecting():
-            if self.over.wait(0.01):
-                raise NoClient
+        signal = self.accept(self.marker)
+        signal.expect(b"hello")
+        if not connecting(self.port):
+            raise Fault("no pending connection when the program signalled its request")
+        return signal
+
+    def stop(self):
+        self.over.set()
+        for listener in (self.listener, self.marker):
+            if listener is not None and listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+                listener.shutdown(socket.SHUT_RDWR)
 
     def make_room(self):
         """Takes the connection that fills the queue. The system asks again by itself."""
@@ -227,35 +184,24 @@ def the_run_ends_while_connected(peer):
 
 
 def the_run_ends_while_connecting(peer):
-    peer.wait_until_connecting()
-    wait_until("give up its connect when the run ended", lambda: not peer.connecting())
-    peer.make_room()
-    if select.select([peer.listener], [], [], 0)[0]:
-        raise Fault("the client connected, though nothing answered it")
+    marker = peer.wait_until_connecting()
+    marker.expect_end()
+    if connecting(peer.port):
+        raise Fault("the pending connection survived the run")
 
 
 def an_end_while_connecting(peer):
-    peer.wait_until_connecting()
+    marker = peer.wait_until_connecting()
     peer.make_room()
     client = peer.accept()
     client.expect(b"hello")
     client.expect_end()
     client.send(b"answer")
     client.end()
+    marker.expect_end()
 
 
-def an_end_behind_a_backlog(peer):
-    client = peer.accept()
-
-    def blocked():
-        seen = client.client()
-        if seen is None or seen[0] != ESTABLISHED:
-            raise Fault("the client ended its side before the peer read its bytes")
-        return seen[1] > 100_000
-
-    # The peer has read nothing, so much is under way, and the most of it waits in the
-    # client's queue: the two systems hold about half of the backlog at most.
-    wait_until("send its bytes until the peer's system takes no more", blocked)
+def expect_backlog(client):
     received = bytearray()
     while part := client.receive(1 << 20, f"{len(BACKLOG) - len(received)} more bytes and the end"):
         received += part
@@ -267,6 +213,32 @@ def an_end_behind_a_backlog(peer):
         raise Fault(
             f"the client ended after {len(received)} bytes, not {len(BACKLOG)}; they differ from byte {at}"
         )
+
+
+def an_end_behind_a_backlog(peer):
+    client = peer.accept()
+    if client.socket.recv(1, socket.MSG_PEEK) != b"f":
+        raise Fault("the client did not start the backlog")
+    # Leave every byte queued. The same writer must now complete an equally
+    # large transfer started later, so it has had enough turns to finish both.
+    client.send(b"?")
+    control = peer.accept(peer.marker)
+    expect_backlog(control)
+    control.end()
+
+    # One snapshot at the control EOF. The sender calls shutdown in the turn
+    # that writes its last byte, moving out of ESTABLISHED even if the FIN
+    # itself is queued. Require pending kernel bytes and an unfinished write.
+    sender = client.socket.getpeername()[1]
+    for row in Path("/proc/net/tcp").read_text(encoding="ascii").splitlines()[1:]:
+        _, here, there, state, queues, *_ = row.split()
+        if (int(here.split(":")[1], 16), int(there.split(":")[1], 16)) == (sender, peer.port):
+            if int(state, 16) != ESTABLISHED or int(queues.split(":")[0], 16) == 0:
+                raise Fault(f"the first writer did not stall (state {state}, queues {queues})")
+            break
+    else:
+        raise Fault("the first writer disappeared before the control transfer ended")
+    expect_backlog(client)
     client.send(b"all")
     client.end()
 
@@ -301,62 +273,51 @@ def the_peer_closes(peer):
 
 def the_peer_resets(peer):
     client = peer.accept()
-    client.expect(b"hello")
     client.send(b"one")
-    client.wait_until_read()
+    client.expect(b"one")
     client.reset()
 
 
 def a_write_fails_after_the_end(peer):
     client = peer.accept()
-    client.expect(b"tick")
+    client.expect(b"hello")
     client.end()
-
-    def end_read():
-        seen = client.client()
-        if seen is None:
-            raise Fault("the client closed the connection when the peer ended")
-        return seen[0] == CLOSE_WAIT and seen[2] == 0
-
-    wait_until("read the peer's end", end_read)
-    # Its side is still open: it goes on sending. At most a few ticks were under way.
-    client.expect(b"tick" * 5)
+    client.expect(b"again")
     client.reset()
 
 
-def the_peer_vanishes(peer):
+def vanish(peer, end):
     client = peer.accept()
     client.expect(b"hello")
+    # The reply acknowledges the greeting before the peer stops answering.
     client.send(b"one")
-    client.wait_until_read()
+    if end:
+        client.end()
     client.vanish()
-    client.wait_until_given_up()
+    # Keep the silent peer alive until HGL has checked the failure.
+    peer.over.wait()
+
+
+def the_peer_vanishes(peer):
+    vanish(peer, False)
 
 
 def the_peer_vanishes_after_its_end(peer):
-    client = peer.accept()
-    client.expect(b"hello")
-    client.send(b"one")
-    client.end()
-
-    def end_read():
-        seen = client.client()
-        if seen is None:
-            raise Fault("the client closed the connection when the peer ended")
-        return seen[0] == CLOSE_WAIT and seen[2] == 0
-
-    wait_until("read the peer's end", end_read)
-    client.vanish()
-    client.wait_until_given_up()
+    vanish(peer, True)
 
 
 def nobody_answers(peer):
-    peer.wait_until_connecting()
-    wait_until("give up its connect within connect_timeout", lambda: not peer.connecting())
+    peer.wait_until_connecting().expect_end()
 
 
 def nobody_listens(peer):
-    """The port is held and never listens. Its test alone checks this one."""
+    """The port is held and never listens. Its tests check both dial and bind."""
+
+
+def a_second_connection_is_refused(peer):
+    client = peer.accept()
+    client.send(b"x")
+    client.expect_end()
 
 
 def start_peers():
@@ -367,6 +328,7 @@ def start_peers():
             an_end_behind_a_backlog,
             two_pieces_divide_a_character,
             a_second_tick_connects_again,
+            a_second_connection_is_refused,
             the_peer_closes,
             the_peer_resets,
             a_write_fails_after_the_end,
@@ -383,24 +345,9 @@ def start_peers():
         if peer.script is an_end_behind_a_backlog:
             # Fixed, or the system would let it grow to hold the whole backlog.
             peer.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 200_000)
+            peer.marker = socket.create_server(("127.0.0.1", 0))
         peer.thread.start()
     return peers
-
-
-def wait_for(tests, peers):
-    """The status of the tests, or None where they did not end in time."""
-    until = time.monotonic() + WHOLE
-    peers_done = False
-    while True:
-        try:
-            return tests.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            pass
-        if not peers_done and not any(peer.thread.is_alive() for peer in peers):
-            peers_done = True
-            until = min(until, time.monotonic() + AFTER_PEERS)
-        if time.monotonic() > until:
-            return None
 
 
 def main():
@@ -414,7 +361,10 @@ def main():
 
         peers = start_peers()
         template = string.Template((top / "tests" / "data" / TEMPLATE).read_text(encoding="utf-8"))
-        module = template.substitute({peer.name: peer.port for peer in peers})
+        ports = {peer.name: peer.port for peer in peers}
+        ports.update({peer.name + "_signal": peer.marker.getsockname()[1]
+                      for peer in peers if peer.marker is not None})
+        module = template.substitute(ports)
         (project / "tests" / "socket_peer_live.hgl").write_text(module, encoding="utf-8")
 
         # A session of its own, so that a run that hangs is ended with all it started.
@@ -425,13 +375,15 @@ def main():
             start_new_session=True,
         )
         try:
-            status = wait_for(tests, peers)
+            status = tests.wait(timeout=WHOLE)
+        except subprocess.TimeoutExpired:
+            status = None
         finally:
             if tests.poll() is None:
                 os.killpg(tests.pid, signal.SIGKILL)
                 tests.wait()
         for peer in peers:
-            peer.over.set()
+            peer.stop()
         for peer in peers:
             peer.thread.join(LIMIT + 5)
 
