@@ -123,7 +123,9 @@ fn goes_on(const port: i64) -> str {
 }
 
 fn hello_after_end(piece: TcpPiece) -> bytes {
-    when { if piece.last { return convert<bytes>("again") } }
+    when modified(piece) && valid(piece.last) {
+        if piece.last { return convert<bytes>("again") }
+    }
 }
 
 /** Open a second connection to tell the peer the first request was answered. */
@@ -149,7 +151,9 @@ fn listen_error(failure: error) -> str {
 fn occupied(const port: i64) -> str => listen_error(tcp_listen(peer(port)).failure)
 
 fn next_address(piece: TcpPiece, const port: i64) -> atomic<TcpAddress> {
-    when { if len(piece.data) > 0 { return peer(port) } }
+    when modified(piece) && valid(piece.data) {
+        if len(piece.data) > 0 { return peer(port) }
+    }
 }
 
 fn at_limit(const port: i64) -> str {
