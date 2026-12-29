@@ -68,14 +68,28 @@ out:
 hgl test --target hgraph --integration-only
 ```
 
-The tests of `std.socket` run over a network in memory,
-`tests/socket_network.hgl`. The C++ under `tcp_sockets` has tests of its own over
-real connections, `tests/native/hgraph/std/tcp_sockets_test.cpp`, which need only
-a C++20 compiler. Those that need another side in a program are in
-`tests/data/socket_peer_live.hgl.in`: the release step `tests-live` runs them with
-all the other integration tests, through `scripts/socket-live`, which plays that
-side. The step `socket-peer` runs the page's echo server and echo client against
-real peers.
+Ordinary release runs and landing gates leave out `tests-live`, `socket-peer`
+and `native-socket-live`. Nightly and manually dispatched runs select those
+steps. Ordinary runs include the in-memory socket tests and the scripted
+native cases.
+
+Before landing a change to a socket provider or its live test scripts, run
+these commands from the checkout root in the Linux release environment, with
+the two build artifacts for that change and the SDK and compiler environment
+specified in [tests.toml](tests.toml).
+
+```sh
+tar -xf artifacts/compiler/std-pack.tar &&
+  scripts/socket-live &&
+  scripts/socket-peer &&
+  tar -xf artifacts/native-cpp-programs/native-test-programs.tar &&
+  scripts/native-socket-live
+```
+
+`scripts/socket-live` supplies peers for `tests/data/socket_peer_live.hgl.in`
+and runs the HGL integration suite. `scripts/socket-peer` exercises the echo
+server and client against real peers. `scripts/native-socket-live` runs the
+loopback cases of the packed C++ test program.
 
 Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`
 and `tick_offsets` read a trace.
