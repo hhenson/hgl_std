@@ -38,17 +38,31 @@ MANIFEST = 'source = ["hgl", "app"]\n'
 ECHO_SERVER = """\
 module examples.echo_server
 
-use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpStream, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send}
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpStream, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send}
+
+/** Tell the waiting peer once, on the same true that pauses this stream. */
+fn first_pause(behind: bool, port: i64) -> atomic<TcpAddress> {
+    state told: bool = false
+    when modified(behind) && valid(port) {
+        if behind && !told {
+            told = true
+            return TcpAddress(host: "127.0.0.1", port: port)
+        }
+    }
+}
 
 /** The handler of one stream: sends back what comes, and ends when the other side ends. */
-export fn echo(stream: TcpStream) -> bool {
+export fn echo(stream: TcpStream, notice: i64) -> bool {
     let piece = ok_value(tcp_received(stream))
     tcp_send(TcpOutput(stream: stream, data: piece.data, last: piece.last))
-    tcp_pause(TcpPause(stream: stream, paused: tcp_pressure(stream)))
+    let behind = tcp_pressure(stream)
+    tcp_pause(TcpPause(stream: stream, paused: behind))
+    let marker = ok_value(tcp_connect(first_pause(behind, notice)).outcome)
+    tcp_send(TcpOutput(stream: marker, data: convert<bytes>("paused"), last: true))
     return true
 }
 
-export fn serve(const on: TcpAddress) { map(echo, tcp_listen(on).streams) }
+export fn serve(const on: TcpAddress, const notice: i64) { map(echo, tcp_listen(on).streams, notice) }
 """
 
 ECHO_CLIENT = """\
@@ -57,7 +71,7 @@ module examples.echo_client
 use examples.echo_server::{echo}
 use std.socket::{TcpAddress, tcp_connect}
 
-export fn call(to: atomic<TcpAddress>) { echo(ok_value(tcp_connect(to).outcome)) }
+export fn call(to: atomic<TcpAddress>, const notice: i64) { echo(ok_value(tcp_connect(to).outcome), notice) }
 """
 
 MODULE = """\
@@ -103,9 +117,9 @@ fn words(const to: TcpAddress) -> str {
     return either(word(first), word(visit(after(first, to))))
 }
 
-export fn all(const visits: i64, const calls: i64, const listens: i64) -> str {
-    serve(TcpAddress(host: "127.0.0.1", port: listens))
-    call(TcpAddress(host: "127.0.0.1", port: calls))
+export fn all(const visits: i64, const calls: i64, const listens: i64, const server_notice: i64, const client_notice: i64) -> str {
+    serve(TcpAddress(host: "127.0.0.1", port: listens), server_notice)
+    call(TcpAddress(host: "127.0.0.1", port: calls), client_notice)
     return words(TcpAddress(host: "127.0.0.1", port: visits))
 }
 """
@@ -121,7 +135,7 @@ inject run_config{{length: {LENGTH}}}
 bind tcp_service
 bind tcp_sockets
 
-run all(visits: 1, calls: 2, listens: 3)
+run all(visits: 1, calls: 2, listens: 3, server_notice: 4, client_notice: 5)
 """
 
 SENT = "hello gr\u00fcezi".encode()
@@ -161,41 +175,28 @@ def compare(received, sent):
         raise Fault(f"{len(received)} bytes came back, not the {len(sent)} that were sent; they differ from byte {at}")
 
 
-def echoed(connection, data, slowly=False):
-    """Sends `data` and ends its side, and all of it comes back with an end behind it.
-    `slowly`: it reads nothing until the program takes no more."""
-    begin = threading.Event()
+def echoed(connection, data, notice=None):
+    """A slow peer reads only after the HGL handler reports its first pause."""
     faults = []
 
     def send():
-        left = memoryview(data)
         try:
-            if slowly:
-                # No reader until the first write that would block. Restore
-                # the timeout before waking it, while this thread owns the socket.
-                connection.setblocking(False)
-                try:
-                    while left:
-                        left = left[connection.send(left[: 1 << 18]) :]
-                except BlockingIOError:
-                    connection.settimeout(LIMIT)
-                    begin.set()
-                else:
-                    connection.settimeout(LIMIT)
-            connection.sendall(left)
+            connection.sendall(data)
             connection.shutdown(socket.SHUT_WR)
         except OSError as error:
-            faults.append(f"the sending failed with {len(left)} bytes left: {error}")
-        if not begin.is_set():
-            faults.append(f"the program took {len(data) - len(left)} bytes from a peer that read nothing")
-            begin.set()
+            faults.append(f"the sending failed: {error}")
 
-    if not slowly:
-        begin.set()
     sender = threading.Thread(target=send, daemon=True)
     sender.start()
-    begin.wait()
     try:
+        if notice is not None:
+            # Each direction has its own listener. All other echoes are smaller
+            # than the high mark, so only this stream can trigger its notice.
+            try:
+                with accept(notice) as marker:
+                    compare(read_to_end(marker), b"paused")
+            except OSError as error:
+                raise Fault(f"no pressure signal from the echo handler: {error}") from error
         received = read_to_end(connection)
     finally:
         sender.join()  # it ends by itself: `send` keeps the connection's time
@@ -230,26 +231,27 @@ def is_visited(listener, ready):
 
 def is_called(at, ready):
     """This side ends first."""
-    listener, port = at
+    listener, port, notice = at
     with accept(listener) as connection:
-        echoed(connection, SLOWLY_ECHOED, slowly=True)
+        echoed(connection, SLOWLY_ECHOED, notice)
     ready.wait()
     with connect(port) as connection:
         echoed(connection, b"still there")
 
 
-def calls(port, ready):
+def calls(at, ready):
+    port, notice = at
     ready.wait()
     faults = []
 
-    def one(data, slowly=False):
+    def one(data, gate=None):
         try:
             with connect(port) as connection:
-                echoed(connection, data, slowly)
+                echoed(connection, data, gate)
         except (Fault, OSError) as error:
             faults.append(str(error))
 
-    several = [threading.Thread(target=one, args=(SLOWLY_ECHOED, True), daemon=True)]
+    several = [threading.Thread(target=one, args=(SLOWLY_ECHOED, notice), daemon=True)]
     several += [threading.Thread(target=one, args=(ECHOED[at:],), daemon=True) for at in range(3)]
     for each in several:
         each.start()
@@ -298,6 +300,8 @@ def main():
         tempfile.TemporaryDirectory(prefix="socket-peer-", dir=top) as directory,
         socket.create_server(("127.0.0.1", 0)) as visits,
         socket.create_server(("127.0.0.1", 0)) as called,
+        socket.create_server(("127.0.0.1", 0)) as server_notice,
+        socket.create_server(("127.0.0.1", 0)) as client_notice,
         tempfile.TemporaryFile() as output,
     ):
         project = Path(directory)
@@ -311,6 +315,7 @@ def main():
             (project / "app" / f"{name}.hgl").write_text(source, encoding="utf-8")
 
         ports = {"visits": visits.getsockname()[1], "calls": called.getsockname()[1], "listens": listens}
+        ports.update(server_notice=server_notice.getsockname()[1], client_notice=client_notice.getsockname()[1])
         # A file, and no pipe: nobody reads the output while the peers wait.
         program = subprocess.Popen(
             [str(top / "toolchain" / "bin" / "hgl"), "run", "--target", "hgraph"]
@@ -324,13 +329,13 @@ def main():
             ready = threading.Event()
             peers = [
                 Peer(is_visited, visits, ready),
-                Peer(is_called, (called, listens), ready),
-                Peer(calls, listens, ready),
+                Peer(is_called, (called, listens, client_notice), ready),
+                Peer(calls, (listens, server_notice), ready),
             ]
             status = program.wait()
             # Wake peers even if compilation failed or the program never connected.
             ready.set()
-            for listener in (visits, called):
+            for listener in (visits, called, server_notice, client_notice):
                 listener.shutdown(socket.SHUT_RDWR)
             for peer in peers:
                 peer.thread.join(LIMIT + 5)

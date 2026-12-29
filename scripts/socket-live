@@ -28,7 +28,7 @@ from pathlib import Path
 
 LIMIT = 45  # seconds for one step of a peer. Longer than any run, below 120s of connect_timeout
 WHOLE = 35 * 60  # for the build and every test: below the step's own time
-SYN_SENT = 0x02
+ESTABLISHED, SYN_SENT = 0x01, 0x02
 TCP_MD5SIG = 14  # of <linux/tcp.h>; Python has no name for it
 
 TEMPLATE = "socket_peer_live.hgl.in"
@@ -201,14 +201,7 @@ def an_end_while_connecting(peer):
     marker.expect_end()
 
 
-def an_end_behind_a_backlog(peer):
-    client = peer.accept()
-
-    # Wait for the receive queue to fill without consuming any of the backlog.
-    client.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVLOWAT, 100_000)
-    if not client.socket.recv(100_000, socket.MSG_PEEK):
-        raise Fault("the client ended without sending the backlog")
-    client.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVLOWAT, 1)
+def expect_backlog(client):
     received = bytearray()
     while part := client.receive(1 << 20, f"{len(BACKLOG) - len(received)} more bytes and the end"):
         received += part
@@ -220,6 +213,32 @@ def an_end_behind_a_backlog(peer):
         raise Fault(
             f"the client ended after {len(received)} bytes, not {len(BACKLOG)}; they differ from byte {at}"
         )
+
+
+def an_end_behind_a_backlog(peer):
+    client = peer.accept()
+    if client.socket.recv(1, socket.MSG_PEEK) != b"f":
+        raise Fault("the client did not start the backlog")
+    # Leave every byte queued. The same writer must now complete an equally
+    # large transfer started later, so it has had enough turns to finish both.
+    client.send(b"?")
+    control = peer.accept(peer.marker)
+    expect_backlog(control)
+    control.end()
+
+    # One snapshot at the control EOF. The sender calls shutdown in the turn
+    # that writes its last byte, moving out of ESTABLISHED even if the FIN
+    # itself is queued. Require pending kernel bytes and an unfinished write.
+    sender = client.socket.getpeername()[1]
+    for row in Path("/proc/net/tcp").read_text(encoding="ascii").splitlines()[1:]:
+        _, here, there, state, queues, *_ = row.split()
+        if (int(here.split(":")[1], 16), int(there.split(":")[1], 16)) == (sender, peer.port):
+            if int(state, 16) != ESTABLISHED or int(queues.split(":")[0], 16) == 0:
+                raise Fault(f"the first writer did not stall (state {state}, queues {queues})")
+            break
+    else:
+        raise Fault("the first writer disappeared before the control transfer ended")
+    expect_backlog(client)
     client.send(b"all")
     client.end()
 
@@ -326,6 +345,7 @@ def start_peers():
         if peer.script is an_end_behind_a_backlog:
             # Fixed, or the system would let it grow to hold the whole backlog.
             peer.listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 200_000)
+            peer.marker = socket.create_server(("127.0.0.1", 0))
         peer.thread.start()
     return peers
 

@@ -80,17 +80,12 @@ real peers.
 The standalone test binary runs scripted cases by default. Pass `--live` for
 loopback peers and real deadlines. The `socket-sanitizers` integration step
 runs both groups under AddressSanitizer and ThreadSanitizer separately.
-On macOS or Linux with a C++20 compiler that supports both sanitizers, the
-same checks can be run from the repository root with a temporary directory.
+The [macOS job](.github/workflows/socket-macos.yml) runs both groups with
+Apple Clang from the checkout. On macOS or Linux with a C++20 compiler that
+supports both sanitizers, run the same checks from the repository root.
 
 ```sh
-(
-    set -eu
-    out=$(mktemp -d)
-    trap 'rm -rf "$out"' EXIT
-    scripts/pack-socket-checks "$out"
-    scripts/native-socket-live "$out"
-)
+scripts/native-socket-live --sanitizers
 ```
 
 Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`

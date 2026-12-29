@@ -98,11 +98,25 @@ fn told(pressure: bool, words: str) -> str {
     }
 }
 
-/** Sends the backlog and its end, and says when the other side is behind. */
-fn hoards(const port: i64) -> str {
+/** The peer requests a second transfer after seeing the first byte.
+    Each stream has the same write budget per turn of the socket thread. */
+fn control_address(piece: TcpPiece, const port: i64) -> atomic<TcpAddress> {
+    state started: bool = false
+    when modified(piece) && valid(piece.data) {
+        if !started && len(piece.data) > 0 {
+            started = true
+            return peer(port)
+        }
+    }
+}
+
+fn hoards(const port: i64, const control: i64) -> str {
     let stream = ok_value(tcp_connect(peer(port)).outcome)
     tcp_send(TcpOutput(stream: stream, data: backlog(stream), last: true))
-    return told(tcp_pressure(stream), word(tcp_received(stream)))
+    let received = tcp_received(stream)
+    let other = ok_value(tcp_connect(control_address(ok_value(received), control)).outcome)
+    tcp_send(TcpOutput(stream: other, data: backlog(other), last: true))
+    return told(tcp_pressure(stream), word(received))
 }
 
 /** The echo proves the program took the bytes before the peer resets. */
@@ -258,7 +272,8 @@ Rules:
 integration_test an_end_behind_a_backlog {
     bind tcp_service
     bind tcp_sockets
-    assert joined(run{length: 15s} hoards(port: $an_end_behind_a_backlog)) == "|BEHIND|FREEall|END"
+    assert joined(run{length: 15s} hoards(
+        port: $an_end_behind_a_backlog, control: $an_end_behind_a_backlog_signal)) == "|BEHIND?|FREEall|END"
 }
 
 /**

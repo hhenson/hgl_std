@@ -3017,28 +3017,28 @@ void a_side_that_takes_nothing() {
     }
 }
 
-// One that takes something now and then loses nothing, however long all of it takes: each
-// byte starts the time again. The test lets half of it pass between two reads, three times.
+// STDSOCKET-27. Allow one byte per turn. Move time on the socket thread
+// after each successful write, before it can try the next byte. The whole
+// transfer exceeds the deadline, but no gap between writes reaches it.
 void a_side_that_takes_little_at_a_time() {
-    constexpr std::size_t size = 12 * MiB;
     Script clock;
     auto& options = clock.options;
     options.no_progress = 2s;
+    options.turn_bytes = 1;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind == TcpPlace::wrote) clock.micros += (options.no_progress / 2).count();
+    };
     Program program(options);
     program.start();
     program.listen();
     auto fars = come_in(program, 1);
-    program.send(1, some_bytes(size));
-    program.say(&TcpCommands::finish, 1);
-    std::string got;
-    for (int part = 0; part < 3; ++part) {
-        const int before = program.times(TcpPlace::wrote, 1);
-        got += fars[0]->read(2 * MiB);
-        clock.advance(program, 1s);
-        program.wait_place(TcpPlace::wrote, 1, before);
-    }
-    got += fars[0]->read_to_end();
-    CHECK(got == some_bytes(size));
+    TcpCommands cycle;
+    cycle.send.push_back({1, data_of("abcd"), false});
+    cycle.finish.push_back(1);
+    program.ask(std::move(cycle));
+    CHECK(fars[0]->read_to_end() == "abcd");
+    program.wait_over(1);
+    CHECK(program.times(TcpPlace::wrote, 1) == 4);
     CHECK(program.lines("dropped") == 0);
 }
 
