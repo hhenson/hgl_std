@@ -66,12 +66,6 @@ assert split("ABC,10.5", ",") == ["ABC", "10.5"]
 assert eval fields(line: ["a,b", _, "c"]) == [["a", "b"], _, ["c"]]
 ```
 
-### Slicing
-
-- **STDTEXT-9.** Moved to core.
-- **STDTEXT-10.** Moved to core.
-- **STDTEXT-11.** Moved to core.
-
 ### find, contains and starts_with
 
 ```hgl
@@ -105,6 +99,13 @@ const fn key_of(setting: str) -> str? {
 
 assert key_of("path = a=b") == "path"
 ```
+
+A socket receiver can use `find` to locate the first `\r\n\r\n` in its
+buffer even when the terminator is split between received chunks. For a
+length-prefixed message, the receiver can accumulate chunks in state, read
+the four-octet length with `convert<i64>(data[:4])`, and keep any bytes after
+the complete message for the next read. [The text tests](../tests/text.hgl)
+exercise both cases.
 
 ### trim
 
