@@ -218,6 +218,21 @@ integration_test a_long_line_ends_the_feed {
 }
 
 /**
+A negative line limit allows a blank line, then fails on a nonempty line.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-8
+*/
+integration_test a_negative_line_limit_counts_as_zero {
+    bind file_service
+    bind file_reader{file_name: "tests/data/blank_then_text.txt", max_line_length: -1}
+    assert words(run{length: 5s} first()) == ["[]", "std.file.line_length"]
+}
+
+/**
 Following, the text after the last LF waits for its LF, and no end is given.
 
 Status:

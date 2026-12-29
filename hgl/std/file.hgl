@@ -100,7 +100,8 @@ export feed file_lines() -> result<str?, error>
 The reader's channel to `file_service`. In simulation bind an HGL reader.
 
 Options:
-    - `path`: Selects the channel binding. Omit it for the default binding.
+    - `path`: Selects the channel binding. If omitted, it inherits the
+      calling adaptor's binding path.
 
 Returns:
     `ok(text)` for a line, `ok(null)` for EOF in read-once mode, or `err(e)`
@@ -129,7 +130,8 @@ Examples:
     ~~~
 
 Rules:
-    STDFILE-1, STDFILE-3, STDFILE-4, STDFILE-8, STDFILE-12, STDFILE-13, CSVC-12
+    STDFILE-1, STDFILE-3, STDFILE-4, STDFILE-8, STDFILE-12, STDFILE-13,
+    SVC-3, SVC-12, CSVC-12
 */
 export channel file_input() -> result<str?, error>
 
