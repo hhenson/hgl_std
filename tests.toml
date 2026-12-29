@@ -69,9 +69,11 @@ parser = "lines"
 patterns = { error = ['^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
 
+# std-pack supplies native/. The tester supplies tests/ and scripts/.
 [[step]]
 name = "socket-sanitizers"
-run = "tar -xf artifacts/socket-checks/socket-checks.tar && scripts/native-socket-live socket-checks"
+run = "tar -xf artifacts/compiler/std-pack.tar && scripts/native-socket-live --sanitizers"
+env = { CXX = "g++-15" }
 platforms = ["linux"]
 paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 8

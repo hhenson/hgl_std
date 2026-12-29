@@ -72,7 +72,7 @@ chmod +x "$pack/toolchain/test"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
 '''
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "recipe.toml", "tests.toml"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
@@ -136,19 +136,3 @@ memcap_gb = 1
 time = "2m"
 parser = "lines"
 needs = ["tool:git"]
-
-# Keep instrumented programs outside the directory swept by the regular runner.
-[[step]]
-name = "socket-checks"
-run = """
-set -eu
-CXX=g++-15 scripts/pack-socket-checks "$HGL_AI_BUILD_DIR/socket-checks"
-tar -cf "$HGL_AI_BUILD_DIR/socket-checks.tar" -C "$HGL_AI_BUILD_DIR" socket-checks
-"""
-platforms = ["linux"]
-paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
-memcap_gb = 4
-time = "15m"
-parser = "lines"
-needs = ["tool:g++-15"]
-artifacts = ["$HGL_AI_BUILD_DIR/socket-checks.tar"]

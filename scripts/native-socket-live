@@ -1,6 +1,12 @@
 #!/bin/sh
 # The packed runner from main runs every program without arguments.
 set -eu
+if [ "${1:-}" = --sanitizers ]; then
+    out=$(mktemp -d "$PWD/socket-checks.XXXXXXXX")
+    trap 'rm -rf "$out"' EXIT
+    scripts/pack-socket-checks "$out"
+    set -- "$out"
+fi
 if [ "$#" -eq 1 ]; then
     # Instrumented binaries also run the scripted cases under each sanitizer.
     export TSAN_OPTIONS=halt_on_error=1

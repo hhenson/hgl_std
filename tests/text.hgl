@@ -44,6 +44,25 @@ impl const fn find(sequence: Word, sought: Word) -> i64? => find(sequence.text, 
 
 const fn octets(text: str) -> bytes => convert<bytes>(text)
 
+fn first_end(before: bytes, after: bytes, left: bytes, right: bytes) -> i64? =>
+    find(sequence: before + after, sought: left + right)
+
+fn reply(chunk: bytes) -> bytes {
+    state data: bytes = convert<bytes>("")
+    when modified(chunk) {
+        let pending = data + chunk
+        if len(pending) >= 4 {
+            let size = convert<i64>(pending[:4])
+            if size >= 0 && size <= len(pending) - 4 {
+                let end = 4 + size
+                data = pending[end:]
+                return pending[4:end]
+            }
+        }
+        data = pending
+    }
+}
+
 # Rejection cases, STDTEXT-18: the natives are private.
 const fn find_unchecked(text: str) -> i64? {
     # expect-error(module, "import.private")
@@ -252,6 +271,39 @@ test find_in_bytes_counts_octets {
     assert find(octets("abc"), octets("")) == 0
     assert find(octets(""), octets("")) == 0
     assert find(octets(""), octets("a")) == null
+}
+
+/**
+The first header terminator can start in one received block and end in the
+next. The sought bytes can also span blocks.
+
+Status:
+    proposed
+
+Rules:
+    STD-32, STDTEXT-12, STDTEXT-13
+*/
+test find_in_bytes_across_blocks {
+    assert eval first_end(
+        before: [octets("é\r\n\r"), octets("é\r\n\r")],
+        after: [octets("\n\r\n\r\n"), octets("X")],
+        left: [octets("\r\n"), _], right: [octets("\r\n"), _]) == [2, null]
+}
+
+/**
+A receiver holds incoming bytes until a four-octet length and its payload are
+complete. It keeps the beginning of the next message for the following tick.
+
+Status:
+    proposed
+
+Rules:
+    STD-32
+*/
+test reply_reads_a_length_and_message_from_buffered_bytes {
+    let header = convert<bytes>{size: 4}(3)
+    assert eval reply(chunk: [header[:2], header[2:] + octets("a"),
+        octets("bc") + header + octets("d"), octets("ef")]) == [_, _, octets("abc"), octets("def")]
 }
 
 /**
