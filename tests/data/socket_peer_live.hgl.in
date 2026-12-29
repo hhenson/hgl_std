@@ -1,13 +1,13 @@
 module std_tests.socket_peer_live
 
-use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_connect, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_sockets}
+use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_sockets}
 use std.stream::{cumulative_sum}
 
 # The real sockets, in real time (hgl_std#75, hgl_std#102). No program can break a
 # connection or fall silent as a host does, so scripts/socket-live is the other side: it
 # writes this file into a copy of the project's tests/, each `$$NAME` replaced by a free
 # port, and runs all the integration tests there. A test and its peer in that script have
-# one name, except that two tests share the port of `nobody_listens` and one
+# one name, except that several tests share the port of `nobody_listens` and one
 # test has two peers.
 #
 # `length` ends each run, and decides something only where a test says so.
@@ -40,7 +40,6 @@ fn greeted(to: atomic<TcpAddress>, const last: bool) -> str {
 }
 
 fn greets(const port: i64) -> str => greeted(peer(port), false)
-fn greets_and_ends(const port: i64) -> str => greeted(peer(port), true)
 
 # Forward tcp_service's commands to the native channel at "live". The status
 # and error here are those of the instance we call (SVC-48).
@@ -99,24 +98,82 @@ fn told(pressure: bool, words: str) -> str {
     }
 }
 
-/** Sends the backlog and its end, and says when the other side is behind. */
-fn hoards(const port: i64) -> str {
+/** The peer requests a second transfer after seeing the first byte.
+    Each stream has the same write budget per turn of the socket thread. */
+fn control_address(piece: TcpPiece, const port: i64) -> atomic<TcpAddress> {
+    state started: bool = false
+    when modified(piece) && valid(piece.data) {
+        if !started && len(piece.data) > 0 {
+            started = true
+            return peer(port)
+        }
+    }
+}
+
+fn hoards(const port: i64, const control: i64) -> str {
     let stream = ok_value(tcp_connect(peer(port)).outcome)
     tcp_send(TcpOutput(stream: stream, data: backlog(stream), last: true))
-    return told(tcp_pressure(stream), word(tcp_received(stream)))
+    let received = tcp_received(stream)
+    let other = ok_value(tcp_connect(control_address(ok_value(received), control)).outcome)
+    tcp_send(TcpOutput(stream: other, data: backlog(other), last: true))
+    return told(tcp_pressure(stream), word(received))
 }
 
-fn ticks() -> str {
-    while { yield 100ms: "tick" }
+/** The echo proves the program took the bytes before the peer resets. */
+fn before_reset(const port: i64) -> str {
+    let stream = ok_value(tcp_connect(peer(port)).outcome)
+    let received = tcp_received(stream)
+    tcp_send(TcpOutput(stream: stream, data: ok_value(received).data))
+    return word(received)
 }
 
-const fn octets(text: str) -> bytes => convert<bytes>(text)
-
-/** Sends until the stream fails. */
+/** Write only after the program has received the other side's end. */
 fn goes_on(const port: i64) -> str {
     let stream = ok_value(tcp_connect(peer(port)).outcome)
-    tcp_send(TcpOutput(stream: stream, data: octets(ticks())))
+    let received = tcp_received(stream)
+    tcp_send(TcpOutput(stream: stream, data: hello(stream)))
+    tcp_send(TcpOutput(stream: stream, data: hello_after_end(ok_value(received))))
+    return word(received)
+}
+
+fn hello_after_end(piece: TcpPiece) -> bytes {
+    when modified(piece) && valid(piece.last) {
+        if piece.last { return convert<bytes>("again") }
+    }
+}
+
+/** Open a second connection to tell the peer the first request was answered. */
+fn marker(stream: TcpStream, const port: i64) -> atomic<TcpAddress> {
+    when modified(stream) { return peer(port) }
+}
+
+fn pending(const port: i64, const signal_port: i64, const last: bool) -> str {
+    let stream = ok_value(tcp_connect(peer(port)).outcome)
+    tcp_send(TcpOutput(stream: stream, data: hello(stream), last: last))
+    let other = ok_value(tcp_connect(marker(stream, signal_port)).outcome)
+    tcp_send(TcpOutput(stream: other, data: hello(other)))
     return word(tcp_received(stream))
+}
+
+fn listen_error(failure: error) -> str {
+    when modified(failure) {
+        let code = failure.code
+        return if code == null { "" } else { code }
+    }
+}
+
+fn occupied(const port: i64) -> str => listen_error(tcp_listen(peer(port)).failure)
+
+fn next_address(piece: TcpPiece, const port: i64) -> atomic<TcpAddress> {
+    when modified(piece) && valid(piece.data) {
+        if len(piece.data) > 0 { return peer(port) }
+    }
+}
+
+fn at_limit(const port: i64) -> str {
+    let first = ok_value(tcp_connect(peer(port)).outcome)
+    let another = next_address(ok_value(tcp_received(first)), port)
+    return greeted(another, true)
 }
 
 /** `|END` for the end, and `|` and its code for a failure. Bytes give nothing. */
@@ -180,7 +237,8 @@ Rules:
 integration_test the_run_ends_while_connecting {
     bind tcp_service
     bind tcp_sockets{connect_timeout: 120s}
-    assert joined(run{length: 3s} greets(port: $the_run_ends_while_connecting)) == ""
+    assert joined(run{length: 3s} pending(
+        port: $the_run_ends_while_connecting, signal_port: $the_run_ends_while_connecting_signal, last: false)) == ""
 }
 
 /**
@@ -196,7 +254,8 @@ Rules:
 integration_test an_end_while_connecting {
     bind tcp_service
     bind tcp_sockets
-    assert joined(run{length: 15s} greets_and_ends(port: $an_end_while_connecting)) == "answer|END"
+    assert joined(run{length: 15s} pending(
+        port: $an_end_while_connecting, signal_port: $an_end_while_connecting_signal, last: true)) == "answer|END"
 }
 
 /**
@@ -212,8 +271,10 @@ Rules:
 */
 integration_test an_end_behind_a_backlog {
     bind tcp_service
-    bind tcp_sockets
-    assert joined(run{length: 15s} hoards(port: $an_end_behind_a_backlog)) == "|BEHIND|FREEall|END"
+    # The peer sends "?" while bytes still wait. Keep pressure on until the last byte goes.
+    bind tcp_sockets{pressure_low_mark: 0}
+    assert joined(run{length: 15s} hoards(
+        port: $an_end_behind_a_backlog, control: $an_end_behind_a_backlog_signal)) == "|BEHIND?|FREEall|END"
 }
 
 /**
@@ -276,7 +337,7 @@ Rules:
 integration_test the_peer_resets {
     bind tcp_service
     bind tcp_sockets
-    assert joined(run{length: 5s} greets(port: $the_peer_resets)) == "one|std.socket.read"
+    assert joined(run{length: 5s} before_reset(port: $the_peer_resets)) == "one|std.socket.read"
 }
 
 /**
@@ -339,7 +400,8 @@ Rules:
 integration_test nobody_answers {
     bind tcp_service
     bind tcp_sockets{connect_timeout: 1s}
-    assert joined(run{length: 5s} greets(port: $nobody_answers)) == "|std.socket.connect"
+    assert joined(run{length: 5s} pending(
+        port: $nobody_answers, signal_port: $nobody_answers_signal, last: false)) == "|std.socket.connect"
 }
 
 /**
@@ -359,4 +421,29 @@ integration_test the_other_host_vanishes {
     bind tcp_sockets{keep_alive: 1s}
     assert last(run{length: 20s} both(open: $the_peer_vanishes, ended: $the_peer_vanishes_after_its_end)) ==
         "one|std.socket.read and one|END|std.socket.write"
+}
+
+/**
+A port held by another socket reports its error through the listener.
+
+Rules:
+    STDSOCKET-18, STDSOCKET-29
+*/
+integration_test a_port_in_use {
+    bind tcp_service
+    bind tcp_sockets
+    assert joined(run{length: 5s} occupied(port: $nobody_listens)) == "std.socket.listen"
+}
+
+/**
+An established stream fills the only slot. Its peer triggers a second dial
+and stays connected until the run ends.
+
+Rules:
+    STDSOCKET-7, STDSOCKET-28
+*/
+integration_test a_second_connection_is_refused {
+    bind tcp_service
+    bind tcp_sockets{max_connections: 1}
+    assert joined(run{length: 5s} at_limit(port: $a_second_connection_is_refused)) == "|std.socket.connect"
 }

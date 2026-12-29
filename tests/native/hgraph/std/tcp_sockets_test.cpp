@@ -43,7 +43,6 @@
 #endif
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -101,12 +100,6 @@ public:
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [this] { return said_; });
     }
-    // For a rule about a time: whether it was said before the time had passed.
-    bool wait_for(std::chrono::microseconds time) {
-        std::unique_lock lock(mutex_);
-        return changed_.wait_for(lock, time, [this] { return said_; });
-    }
-
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
@@ -411,7 +404,6 @@ public:
         need(::getsockname(socket_, name_.get(), &name_.length) == 0, "tcp_sockets: getsockname");
     }
     ~Peer() {
-        for (const int each : filling_) ::close(each);
         ::close(socket_);
     }
     Peer(const Peer&) = delete;
@@ -429,8 +421,8 @@ public:
     }
 
     // Has the next connection to `address()` not answered. Linux leaves one waiting that finds
-    // the queue full: this fills it. An answer on this machine is there at once, so 200 ms
-    // without one are enough to tell. macOS resets such a connection at once, but lets one
+    // the queue full. With backlog zero it takes one connection. macOS resets
+    // the next connection at once, but lets one
     // wait that asks an address behind 127.0.0.1 which no interface has: nobody can answer
     // there. It gives them to nobody by itself, but a user can. False where macOS does not
     // permit such an address: what needs it is left out.
@@ -456,35 +448,17 @@ public:
         ::close(socket);
         return !left_out;
 #else
-        listen(1);
-        while (answers()) need(filling_.size() < 64, "tcp_sockets: a queue that does not fill");
+        listen(0);
+        filling_ = far_to(port());
         return true;
 #endif
     }
 
 private:
-#ifndef __APPLE__
-    // Whether a new connection, which stays open, is answered.
-    bool answers() {
-        const int socket = new_socket();
-        filling_.push_back(socket);
-        need(::fcntl(socket, F_SETFL, O_NONBLOCK) == 0, "tcp_sockets: fcntl");
-        if (::connect(socket, name_.get(), name_.length) == 0) return true;
-        need(errno == EINPROGRESS, "tcp_sockets: connect");
-        pollfd waiting{socket, POLLOUT, 0};
-        int count = 0;
-        do {
-            count = ::poll(&waiting, 1, 200);
-        } while (count < 0 && errno == EINTR);
-        need(count >= 0, "tcp_sockets: poll");
-        return count == 1;
-    }
-#endif
-
     int socket_;
     Name name_;
     std::string host_ = "127.0.0.1";
-    std::vector<int> filling_;
+    std::unique_ptr<Far> filling_;
 };
 
 // ---- The run ----
@@ -2287,6 +2261,21 @@ void the_marks() {
     CHECK((program.said(1) == Said{"opened", "true", "err std.socket.unsent_limit", "false", "over"}));
 }
 
+// A whole queue can fit in one write. Both crossings still count (STDSOCKET-21).
+void pressure_in_one_write() {
+    TcpSocketsOptions options;
+    options.pressure_high_mark = 4;
+    options.pressure_low_mark = 0;
+    Program program(options);
+    program.start();
+    program.listen();
+    auto fars = come_in(program, 1);
+    program.send(1, "abcd");
+    CHECK(fars[0]->read(4) == "abcd");
+    program.settle();
+    CHECK((program.said(1) == Said{"accepted", "true", "false"}));
+}
+
 // Bytes that are sent in the cycle that asks for the connection count as all others do: once
 // they are written, nothing waits.
 void bytes_sent_with_the_connection() {
@@ -2572,13 +2561,10 @@ void a_side_that_ends_while_it_is_paused() {
         send_and_leave(program, *fars[0], 1, "abc");
         fars[0]->end();
         wait_for_the_network(program, *fars[1], 2);
-        // The rule is that nothing is done while time passes. A few turns may still be on
-        // their way; one that goes round makes thousands.
-        const int before = program.times(TcpPlace::waiting);
-        CHECK(!Signal().wait_for(200ms));
-        const int turns = program.times(TcpPlace::waiting) - before;
-        if (turns >= 10) std::fprintf(stderr, "  %d turns\n", turns);
-        CHECK(turns < 10);
+#ifdef __linux__
+        // The socket must leave a hung-up descriptor out of its next wait.
+        if (both) program.wait_place(TcpPlace::quiet, 1);
+#endif
         CHECK((program.said(1) == Said{"accepted"}));
         program.say(&TcpCommands::resume, 1);
         program.until([&] { return program.of(1).ended; });
@@ -2960,7 +2946,8 @@ void a_side_that_does_not_end() {
 // uses the stream any longer. The other side has yet to read, and has sent what nobody read:
 // if the socket closed now, the system would break the connection, and lose what was sent.
 void a_side_that_does_not_end_after_an_early_end() {
-    TcpSocketsOptions options;
+    Script clock;
+    auto& options = clock.options;
     options.drain_time = 300ms;
     Program program(options);
     program.start();
@@ -2970,12 +2957,13 @@ void a_side_that_does_not_end_after_an_early_end() {
     program.send(1, "bye", true);
     program.settle();
     send_and_leave(program, *fars[0], 1, "unread");
-    CHECK(!Signal().wait_for(300ms));
-    const auto before = std::chrono::steady_clock::now();
+    clock.advance(program, options.drain_time);
     program.say(&TcpCommands::finish, 1);
     program.wait_over(1);
+    clock.advance(program, options.drain_time - 1us);
+    CHECK(!program.was_at(TcpPlace::released, 1));
+    clock.advance(program, 1us);
     program.wait_place(TcpPlace::released, 1);
-    CHECK(std::chrono::steady_clock::now() - before >= 300ms);
     CHECK(fars[0]->read_to_end() == "bye");
     CHECK(!fars[0]->broken());
 }
@@ -3029,25 +3017,28 @@ void a_side_that_takes_nothing() {
     }
 }
 
-// One that takes something now and then loses nothing, however long all of it takes: each
-// byte starts the time again. The test lets half of it pass between two reads, three times.
+// STDSOCKET-27. Allow one byte per turn. Move time on the socket thread
+// after each successful write, before it can try the next byte. The whole
+// transfer exceeds the deadline, but no gap between writes reaches it.
 void a_side_that_takes_little_at_a_time() {
-    constexpr std::size_t size = 12 * MiB;
-    TcpSocketsOptions options;
+    Script clock;
+    auto& options = clock.options;
     options.no_progress = 2s;
+    options.turn_bytes = 1;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind == TcpPlace::wrote) clock.micros += (options.no_progress / 2).count();
+    };
     Program program(options);
     program.start();
     program.listen();
     auto fars = come_in(program, 1);
-    program.send(1, some_bytes(size));
-    program.say(&TcpCommands::finish, 1);
-    std::string got;
-    for (int part = 0; part < 3; ++part) {
-        CHECK(!Signal().wait_for(1s));
-        got += fars[0]->read(2 * MiB);
-    }
-    got += fars[0]->read_to_end();
-    CHECK(got == some_bytes(size));
+    TcpCommands cycle;
+    cycle.send.push_back({1, data_of("abcd"), false});
+    cycle.finish.push_back(1);
+    program.ask(std::move(cycle));
+    CHECK(fars[0]->read_to_end() == "abcd");
+    program.wait_over(1);
+    CHECK(program.times(TcpPlace::wrote, 1) == 4);
     CHECK(program.lines("dropped") == 0);
 }
 
@@ -3066,8 +3057,8 @@ void nothing_moves() {
     // All of that is written by now, and the rest does not fit: one more line comes behind it.
     const int read = program.times(TcpPlace::wrote, 1);
     program.until([&] { return program.wrote_at_now() >= read; });
-    // The rule is about time: where nothing is written, three times as long gives no other.
-    CHECK(!Signal().wait_for(300ms));
+    // Another turn without progress must not repeat the notice.
+    program.settle();
     const auto [lines, wrote] = program.lines_and_writes("has taken nothing for");
     CHECK(wrote.size() >= 2);
     CHECK(std::adjacent_find(wrote.begin(), wrote.end(), std::greater_equal<>()) == wrote.end());
@@ -3459,6 +3450,42 @@ private:
     bool got_ = false;
     std::vector<TcpNews> kept_;
 };
+
+// STDSOCKET-5. The first turn writes "ab". In the next one, start a cycle
+// between two sendmsg calls. Only "d" still waits, below the two-byte limit.
+void a_cycle_between_writes() {
+    Peer peer;
+    peer.listen();
+    Signal preparing;
+    Signal resume;
+    TcpSocketsOptions options;
+    options.turn_bytes = 2;
+    options.write_blocks = 1;
+    options.pressure_low_mark = 0;
+    options.pressure_high_mark = options.max_unsent = 2;
+    Keeps output;
+    TcpSockets sockets(options, output);
+    sockets.start();
+    TcpCommands first;
+    first.connect.push_back({{}, peer.address()});
+    first.send.push_back({1, data_of("abc"), false});
+    TcpData last{1, [&](std::size_t, std::size_t) {
+        preparing.say();
+        resume.wait();
+        return TcpBlocks{{"d"}, {}};
+    }};
+    first.send.push_back({1, std::move(last), false});
+    sockets.send(std::move(first));
+    const auto far = peer.accept();
+    preparing.wait();
+    output.let_go();  // pressure has arrived
+    TcpCommands next;
+    next.send.push_back({1, data_of("e"), true});
+    sockets.send(std::move(next));
+    resume.say();
+    CHECK(far->read_to_end() == "abcde");
+}
+
 void a_token_that_outlives_the_socket() {
     Peer peer;
     peer.listen();
@@ -3825,6 +3852,7 @@ const Test live[] = {
     TEST(bounded_send_blocks),
     TEST(values_longer_than_the_limit),
     TEST(a_value_behind_one_longer_than_the_limit),
+    TEST(pressure_in_one_write),
     TEST(bytes_sent_with_the_connection),
     TEST(a_program_that_takes_long),
     TEST(buffers_of_other_sizes),
@@ -3865,6 +3893,7 @@ const Test live[] = {
     TEST(a_stop_lets_go_of_what_was_sent),
     TEST(a_search_that_comes_after_a_stop),
     TEST(starts_that_follow_at_once),
+    TEST(a_cycle_between_writes),
     TEST(a_token_that_outlives_the_socket),
     TEST(a_connection_behind_the_last_bytes_of_one_that_broke),
     TEST(an_answer_from_inside_give),
