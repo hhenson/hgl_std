@@ -1,6 +1,11 @@
 /** A collection's members: building a collection and summarising one. */
 module std.collection
 
+errors {
+    /** The two lists of `covariance` differ in length (STDCOLLECTION-24). */
+    "std.collection.length",
+}
+
 /**
 A dictionary that holds, under each key, the last value written under it.
 
