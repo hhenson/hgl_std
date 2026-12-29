@@ -24,10 +24,10 @@ functions where possible, lifted onto connections (STD-37).
 A window needs no module: a `rolling_window` given to a value function is
 the list it holds (FN-12), so `std.collection` serves it.
 
-Only `group_by` and `sum` are contracts here (STD-34). The other examples show
-what belongs in the module; they declare nothing and decide for none whether
-it is core's or the library's (STD-33, STD-8). A stream's own aggregate, over
-every value it has published, is `std.stream`'s (STD-19).
+`group_by` and `sum` have agreed contracts (STD-34). The summary rules for
+`mean`, `variance`, `covariance`, `min` and `max` are proposed. The remaining
+examples illustrate the module's scope (STD-33, STD-8). A stream's own
+aggregate, over every value it has published, is `std.stream`'s (STD-19).
 
 ## Rules
 
@@ -176,20 +176,29 @@ program adds a candidate for a type of its own as the [library shape](library.md
   members give what IEEE addition of the members gives.
 - **STDCOLLECTION-23.** Proposed. `variance` is the sum of the squared distances of the members
   from their mean, over their number less `ddof`: 1 where it is not given, the sample variance, and
-  0 for the population's. Where that divisor is zero or less it is NaN. It is never negative. Of
-  members all equal it is exactly 0.0. A NaN or an infinite member makes it NaN.
+  0 for the population's. An empty collection, a divisor of zero or less, or a NaN or infinite
+  member gives NaN. Otherwise it is never negative and is exactly 0.0 if all members are equal.
 - **STDCOLLECTION-24.** Proposed. `covariance` is the sum, over the positions, of the product of
   the two members' distances from their own list's mean, over the number of positions less `ddof`.
-  Lists of different lengths fail, with `std.collection.length`. Where the divisor is zero or less
-  it is NaN, and a NaN or an infinite member makes it NaN. It pairs by position: a program that
-  gives it two windows reads both streams at the ticks of one clock first.
+  Check lengths first: lists of different lengths fail with `std.collection.length`. For equal
+  lengths, the result is NaN if the lists are empty, the divisor is zero or less, or either list
+  has a NaN or infinite member. It pairs by position: a program that gives it two windows reads
+  both streams at the ticks of one clock first.
 - **STDCOLLECTION-25.** Proposed. `min` and `max` give the least and the greatest member. Of no
   member each is NaN, and a NaN member makes each NaN. An infinity is a member as any other.
-- **STDCOLLECTION-26.** Proposed. The mean is computed as the first member plus the mean of the
-  others' differences from it, and the variance and the covariance from distances to that mean,
-  less the product of the sums of those distances over the number of members (Chan, Golub and
-  LeVeque, 1983). A common offset of the members, however large, costs no digits:
-  the variance of `1e9 + 4`, `1e9 + 7`, `1e9 + 13`, `1e9 + 16` is exactly 30.0.
+- **STDCOLLECTION-26.** Proposed. Handle empty input and non-finite members under
+  STDCOLLECTION-22 through STDCOLLECTION-24 before subtracting the first member. For `mean`,
+  a NaN or a mixture of positive and negative infinity gives NaN. Infinities of just one sign
+  give that infinity. For finite members, add to the first member the sum of the differences
+  from it divided by the full count, including the first member's zero difference. Compute in
+  a range that can hold the intermediate differences and sums, or use an equivalent method
+  that avoids overflow in those intermediates. For example, the mean of `-1e308` and `1e308`
+  is 0.0. For the variance correction, square the sum of the distances. For the covariance
+  correction, multiply the two sums of distances. Divide each correction by the member count
+  and subtract it from the corresponding numerator (Chan, Golub and
+  LeVeque, 1983). Centering reduces loss of precision from a common offset
+  when the input values retain their differences. For example, the sample variance of
+  `1e9 + 4`, `1e9 + 7`, `1e9 + 13`, `1e9 + 16` is exactly 30.0.
 
 ## Core boundary
 

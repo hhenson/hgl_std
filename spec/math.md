@@ -8,9 +8,9 @@ too are the names `ln` and `normal_cdf` (owner, 2026-12-22,
 [comment 110546](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110546)),
 and both settings of `normal_cdf` in braces
 ([comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)).
-The functions are declared in [std.math](../hgl/std/math.hgl), their natives in
-[the part `native`](../hgl/std/math/native.hgl), and their tests are in
-[tests/math.hgl](../tests/math.hgl).
+`clip`, `exp`, `ln` and `normal_cdf` are declared in [std.math](../hgl/std/math.hgl)
+and tested in [tests/math.hgl](../tests/math.hgl). Their native implementations,
+where used, are in [the part `native`](../hgl/std/math/native.hgl).
 
 `std.math` is the contract page of the module (STD-16). The
 [library shape](library.md) says what a module is.

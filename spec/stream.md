@@ -23,9 +23,9 @@ controls activation, so each is a temporal function or operator.
 | Activation | Which tick passes a value on | `sample`, a gate |
 | Several streams | One result from the ticks of more than one stream | A merge, a fallback |
 
-Only `cumulative_sum` and `sample` are contracts here (STD-34). The other
-examples show what belongs in the module; they declare nothing and decide
-for none whether it is core's or the library's (STD-33, STD-8).
+`cumulative_sum` and `sample` have agreed contracts (STD-34). The rules for
+`lag`, `dedup`, `cumulative_max`, `cumulative_min` and `hysteresis` are proposed.
+The remaining examples illustrate the module's scope (STD-33, STD-8).
 
 ## Rules
 
@@ -180,11 +180,13 @@ not, it is silent.
 `fn hysteresis<T>(value: T, low: T, high: T) -> bool requires T in {i64, f64}`
 
 - **STDSTREAM-21.** Proposed. `hysteresis` holds a `bool`, false at the start. At each tick of any
-  of its three inputs, once all three are valid, it becomes true where `value >= high`, then false
-  where `value <= low`, and is published, changed or not. `dedup` of it gives its changes alone.
-- **STDSTREAM-22.** Proposed. So where both comparisons hold (`low >= high`) the result is false,
-  and where neither holds it is what it was. A NaN among the three compares false, so it leaves
-  the result as it was. The limits are inputs: they may change while the program runs.
+  of its three inputs, once all three are valid, it updates the held value and publishes it
+  even if it stayed the same. If any input is NaN, it keeps the held value. Otherwise it sets
+  it to true where `value >= high`, then to false where `value <= low`. Applying `dedup` passes
+  on the first publication and each later change.
+- **STDSTREAM-22.** Proposed. Where both comparisons hold (`high <= value <= low`), the result
+  is false. Where neither holds, it keeps its previous value. The limits are inputs and may
+  change while the program runs.
 
 ### Functions with state
 

@@ -1,6 +1,6 @@
 # Standard-library rules
 
-- Before every push, check the branch's PR state on GitHub. If its previous PR
+- For a person or a session that pushes from a clone of its own (a worker has no Git; its tool commits, pushes and opens the pull request): Before every push, check the branch's PR state on GitHub. If its previous PR
   is merged, fetch `origin/main`, start a fresh `codex/` branch from it, and carry
   forward only the new changes. Do not push follow-up commits to a merged PR's
   branch; open a new PR for the fresh branch.
