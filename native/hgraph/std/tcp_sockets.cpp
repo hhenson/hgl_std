@@ -1428,12 +1428,14 @@ private:
             }
             wrote += static_cast<std::size_t>(count);
             partly = static_cast<std::size_t>(count) < asked;
+            // Another cycle can start while the next range is being prepared.
+            // Its limit excludes bytes already taken by the system (STDSOCKET-5).
+            mailbox_->written(stream.number, static_cast<std::size_t>(count));
             advance(stream, static_cast<std::size_t>(count));
         }
         if (partly && !stream.blocked) again_ = true;
         if (wrote > 0) {
             stream.unsent_bytes -= wrote;
-            mailbox_->written(stream.number, wrote);
             begin_to_wait(stream);
             place(TcpPlace::wrote, stream.number);
         }
@@ -1474,6 +1476,9 @@ private:
     void work() {
         const auto now = current_time();
         for (auto& [number, stream] : streams_) {
+            // A single write can cross both marks. Report the high mark before
+            // writing and check the low mark afterwards (STDSOCKET-21).
+            if (!stream.pressed) press(stream);
             advance_to(stream, now);
             if (stream.failure && nobody_receives(stream)) drop_held(stream);
         }
@@ -1707,7 +1712,9 @@ private:
         }
         if (stream.over) sooner(until, stream.drain_until);
         if (events != 0) return static_cast<Looking>(events);
-        return Breaks::told_by_poll && !stream.quiet ? Looking::breaks : Looking::no;
+        if (Breaks::told_by_poll && !stream.quiet) return Looking::breaks;
+        if (stream.quiet) place(TcpPlace::quiet, stream.number);
+        return Looking::no;
     }
 
     // What the system told of one stream.

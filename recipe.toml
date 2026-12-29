@@ -73,7 +73,7 @@ chmod +x "$pack/toolchain/test"
 '''
 platforms = ["linux"]
 # socket-live-change in tests.toml consumes both archives on all of its paths.
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/native/hgraph/std/tcp_sockets_test.cpp", "tests/data/**", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
