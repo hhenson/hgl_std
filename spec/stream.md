@@ -1,6 +1,7 @@
 # std.stream
 
-Status: STDSTREAM-1 to STDSTREAM-15. Rules marked **agreed** restate the
+Status: STDSTREAM-1 to STDSTREAM-22 and STDSTREAM-28; 23 to 27 are kept for exponentially weighted
+statistics. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
 2026-12-11; the rest are **proposed**. `cumulative_sum` and `sample` are
 declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
@@ -22,9 +23,9 @@ controls activation, so each is a temporal function or operator.
 | Activation | Which tick passes a value on | `sample`, a gate |
 | Several streams | One result from the ticks of more than one stream | A merge, a fallback |
 
-Only `cumulative_sum` and `sample` are contracts here (STD-34). The other
-examples show what belongs in the module; they declare nothing and decide
-for none whether it is core's or the library's (STD-33, STD-8).
+`cumulative_sum` and `sample` have agreed contracts (STD-34). The rules for
+`lag`, `dedup`, `cumulative_max`, `cumulative_min` and `hysteresis` are proposed.
+The remaining examples illustrate the module's scope (STD-33, STD-8).
 
 ## Rules
 
@@ -143,6 +144,55 @@ the new value.
 For a struct `Quote` with two `f64` fields, `bid` and `ask`, `sample` writes at a trigger
 only once every field has a value (`all_valid`): with `bid` set and `ask`
 not, it is silent.
+
+### lag
+
+`fn lag<T>{const n: i64 = 1}(value: atomic<T>) -> atomic<T>`
+
+- **STDSTREAM-16.** Proposed. `lag` gives, at each tick of `value` from tick `n + 1` on, the value
+  that `value` published `n` ticks earlier. Before that it publishes nothing. Every tick counts: one
+  whose value equals the one before, and a published null. It holds `n` values.
+- **STDSTREAM-17.** Proposed. `n` is fixed when the graph is built and is 1 where it is not given.
+  An `n` below one fails there, with `std.stream.lag_count`. So `lag` never gives a value of its own
+  tick or a later one.
+
+### dedup
+
+`fn dedup<T>(value: atomic<T>) -> atomic<T> requires eq_(T, T) -> bool`
+
+- **STDSTREAM-18.** Proposed. `dedup` passes on the first value `value` publishes, and then each
+  value that is not equal, by `==`, to the last one it passed on. A tick it does not pass on
+  publishes nothing. A NaN equals nothing (core's NUM-5), so every NaN is passed on. Two nulls are
+  equal.
+
+### cumulative_max and cumulative_min
+
+`fn cumulative_max<T>(value: T) -> T requires T in {i64, f64}`, and `cumulative_min` likewise.
+
+- **STDSTREAM-19.** Proposed. Each gives, at each tick of `value`, the greatest, or the least, of
+  the values `value` has published, a result equal to the one before included, as `cumulative_sum`
+  does (STDSTREAM-5). The first tick gives that value itself.
+- **STDSTREAM-20.** Proposed. Once `value` publishes a NaN, the result is NaN at every tick from
+  then on. Nothing is skipped (STD-21).
+
+### hysteresis
+
+`fn hysteresis<T>(value: T, low: T, high: T) -> bool requires T in {i64, f64}`
+
+- **STDSTREAM-21.** Proposed. `hysteresis` holds a `bool`, false at the start. At each tick of any
+  of its three inputs, once all three are valid, it updates the held value and publishes it
+  even if it stayed the same. If any input is NaN, it keeps the held value. Otherwise it sets
+  it to true where `value >= high`, then to false where `value <= low`. Applying `dedup` passes
+  on the first publication and each later change.
+- **STDSTREAM-22.** Proposed. Where both comparisons hold (`high <= value <= low`), the result
+  is false. Where neither holds, it keeps its previous value. The limits are inputs and may
+  change while the program runs.
+
+### Functions with state
+
+- **STDSTREAM-28.** Proposed. Each of the functions of this page from STDSTREAM-16 on keeps a
+  fixed number of plain values of state, `lag` excepted, reads its inputs, its settings and the
+  evaluation time alone, and fails only on its settings.
 
 ## Core boundary
 

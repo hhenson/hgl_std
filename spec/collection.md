@@ -1,6 +1,6 @@
 # std.collection
 
-Status: STDCOLLECTION-1 to STDCOLLECTION-20. Rules marked **agreed** restate
+Status: STDCOLLECTION-1 to STDCOLLECTION-26. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
 **proposed**. `group_by` and `sum` are declared with their tests as soon as
 both are ready (STD-36), in
@@ -24,10 +24,10 @@ functions where possible, lifted onto connections (STD-37).
 A window needs no module: a `rolling_window` given to a value function is
 the list it holds (FN-12), so `std.collection` serves it.
 
-Only `group_by` and `sum` are contracts here (STD-34). The other examples show
-what belongs in the module; they declare nothing and decide for none whether
-it is core's or the library's (STD-33, STD-8). A stream's own aggregate, over
-every value it has published, is `std.stream`'s (STD-19).
+`group_by` and `sum` have agreed contracts (STD-34). The summary rules for
+`mean`, `variance`, `covariance`, `min` and `max` are proposed. The remaining
+examples illustrate the module's scope (STD-33, STD-8). A stream's own
+aggregate, over every value it has published, is `std.stream`'s (STD-19).
 
 ## Rules
 
@@ -157,6 +157,50 @@ assert eval price_total(items: [{"a": 1.5, "b": 2.0}, {"a": 1.5, "b": 2.0, "c": 
 
 In the first, the second write equals the first and is still a write. A
 program adds a candidate for a type of its own as the [library shape](library.md) shows.
+
+### mean, variance, covariance, min and max
+
+`operator mean<C, V>(values: C) -> V`, `operator variance<C, V>{ddof: i64 = 1}(values: C) -> V`,
+`operator covariance<C, V>{ddof: i64 = 1}(left: C, right: C) -> V`,
+`operator min<C, V>(values: C) -> V`, `operator max<C, V>(values: C) -> V`
+
+- **STDCOLLECTION-21.** Proposed. `mean`, `variance`, `min` and `max` have a candidate for a
+  `list<f64>`, for a `list<f64, N>` and for a `dict<K, f64>`, whose values they take; `covariance`
+  has one, for two `list<f64>`. Each gives an `f64`. On a connection each is the lift of its
+  candidates, as `sum` is (STD-19, STD-37): a `list<f64>` is given where it is `valid`, and a
+  position with no value reads NaN; a `list<f64, N>`, `[a, b]` among them, where it is `all_valid`;
+  a `dict<K, f64>` where it is `valid`, with the entries that have a value; a `rolling_window` once
+  it holds its least number of values, as the list of what it holds, oldest first (FN-12).
+- **STDCOLLECTION-22.** Proposed. `mean` is the sum of the members over their number. Of no member
+  it is NaN. Of members all equal to v it is exactly v. A NaN member makes it NaN, and infinite
+  members give what IEEE addition of the members gives.
+- **STDCOLLECTION-23.** Proposed. `variance` is the sum of the squared distances of the members
+  from their mean, over their number less `ddof`: 1 where it is not given, the sample variance, and
+  0 for the population's. An empty collection, a divisor of zero or less, or a NaN or infinite
+  member gives NaN. Otherwise it is never negative and is exactly 0.0 if all members are equal.
+- **STDCOLLECTION-24.** Proposed. `covariance` is the sum, over the positions, of the product of
+  the two members' distances from their own list's mean, over the number of positions less `ddof`.
+  Check lengths first: lists of different lengths fail with `std.collection.length`. For equal
+  lengths, the result is NaN if the lists are empty, the divisor is zero or less, or either list
+  has a NaN or infinite member. It pairs by position: a program that gives it two windows reads
+  both streams at the ticks of one clock first.
+- **STDCOLLECTION-25.** Proposed. `min` and `max` give the least and the greatest member. Of no
+  member each is NaN, and a NaN member makes each NaN. An infinity is a member as any other.
+- **STDCOLLECTION-26.** Proposed. Handle empty input and non-finite members under
+  STDCOLLECTION-22 through STDCOLLECTION-24 before subtracting the first member. For `mean`,
+  a NaN or a mixture of positive and negative infinity gives NaN. Infinities of just one sign
+  give that infinity. For finite members, add to the first member the sum of the differences
+  from it divided by the full count, including the first member's zero difference.
+  For the variance correction, square the sum of the distances. For the covariance
+  correction, multiply the two sums of distances. Divide each correction by the member count
+  and subtract it from the corresponding numerator (Chan, Golub and LeVeque, 1983).
+  Evaluate these formulas in a numerically stable way (STD-40), using equivalent
+  forms as needed to limit cancellation and avoid intermediate overflow through the
+  final division. The mean of `-1e308` and `1e308` is 0.0, the mean of
+  `1e16`, `1.0` and `-1e16` is about one third, and the population variance of
+  `-1e154` and `1e154` is about `1e308`. Centering reduces loss of precision from
+  a common offset when the input values retain their differences. The sample variance of
+  `1e9 + 4`, `1e9 + 7`, `1e9 + 13`, `1e9 + 16` is exactly 30.0.
 
 ## Core boundary
 
