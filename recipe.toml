@@ -72,7 +72,8 @@ chmod +x "$pack/toolchain/test"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
 '''
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "recipe.toml", "tests.toml"]
+# socket-live-change in tests.toml consumes both archives on all of its paths.
+paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/native/hgraph/std/tcp_sockets_test.cpp", "tests/data/**", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
@@ -120,7 +121,8 @@ chmod +x "$out/run"
 tar -cf "$out.tar" -C "$HGL_AI_BUILD_DIR" native-test-programs
 '''
 platforms = ["linux"]
-paths = ["native/**", "tests/native/**", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+# socket-live-change also needs this archive for peer fixture or script changes.
+paths = ["native/**", "tests/native/**", "tests/data/socket_peer_live.hgl.in", "scripts/socket-live", "scripts/socket-peer", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 4
 time = "10m"
 parser = "lines"

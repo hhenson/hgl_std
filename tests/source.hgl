@@ -22,11 +22,11 @@ fn paced_read(beat: bool) -> i64 => sample(beat, paced<i64>(values: [10, 20], pe
 each later one a period after the one before; after the last it writes
 nothing.
 
-Rules:
-    STD-34, STDSOURCE-2, STDSOURCE-4
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-2, STDSOURCE-4
 */
 test paced_writes_each_entry_in_turn {
     assert eval{length: 5s} paced<i64>(values: [10, 20, 30], period: 1s) ==
@@ -38,11 +38,11 @@ test paced_writes_each_entry_in_turn {
 /**
 An entry equal to the one before is still written, and ticks.
 
-Rules:
-    STD-34, STDSOURCE-2, STDSOURCE-3
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-2, STDSOURCE-3
 */
 test paced_writes_an_equal_entry {
     assert eval{length: 4s} paced<i64>(values: [5, 5, 5], period: 1s) ==
@@ -52,11 +52,11 @@ test paced_writes_an_equal_entry {
 /**
 A run's end is exclusive: an entry at or after it is not written.
 
-Rules:
-    STD-34, STDSOURCE-8
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-8
 */
 test paced_ends_with_the_run {
     assert eval{length: 3s} paced<i64>(values: [10, 20, 30], period: 1s) ==
@@ -66,11 +66,11 @@ test paced_ends_with_the_run {
 /**
 An empty `values` never ticks.
 
-Rules:
-    STD-34, STDSOURCE-4
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-4
 */
 test paced_of_no_entries_never_ticks {
     assert eval{length: 3s} paced<i64>(values: [], period: 1s) == []
@@ -80,11 +80,11 @@ test paced_of_no_entries_never_ticks {
 Each entry is a change. A set given the members it holds is no tick, so the
 second entry is silent.
 
-Rules:
-    STD-34, STDSOURCE-2, STDSOURCE-3
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-2, STDSOURCE-3
 */
 test paced_writes_changes {
     assert eval{length: 5s} paced<set<i64>>(
@@ -101,11 +101,11 @@ test paced_writes_changes {
 A dictionary's entries change it: each write is the dictionary the change
 leaves.
 
-Rules:
-    STD-34, STDSOURCE-2
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-2
 */
 test paced_writes_dictionary_changes {
     assert eval{length: 3s} paced<dict<str, f64>>(
@@ -121,11 +121,11 @@ test paced_writes_dictionary_changes {
 An empty delta makes a never-published growing list a valid empty one, and
 ticks; a second empty delta given to the valid empty list is no tick.
 
-Rules:
-    STD-34, STDSOURCE-3
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-3
 */
 test paced_empty_delta_makes_an_empty_list {
     assert eval{length: 4s} paced<list<i64>>(
@@ -138,11 +138,11 @@ test paced_empty_delta_makes_an_empty_list {
 After its last entry `paced` finishes and its result keeps the last value: a
 read after the end still gives it.
 
-Rules:
-    STD-34, STDSOURCE-4
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-4
 */
 test paced_keeps_its_last_value {
     assert eval{length: 6s} paced_read(beat: [1500ms: true, 5s: true]) ==
@@ -154,11 +154,11 @@ A zero or a negative period fails with `std.source.period` as the program
 runs. The period is given through a graph's `const` parameter, so the guard is
 checked where the source starts, not where it is compiled.
 
-Rules:
-    STD-34, STDSOURCE-7
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-7
 */
 test paced_period_is_above_zero {
     assert raises("std.source.period") { eval{length: 3s} paced_with(period: 0s) }
@@ -169,11 +169,11 @@ test paced_period_is_above_zero {
 `every` writes the time of each tick, the first one period after the start
 and each later one a period after the one before. The run's end is exclusive.
 
-Rules:
-    STD-34, STDSOURCE-6, STDSOURCE-8
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-6, STDSOURCE-8
 */
 test every_writes_its_time {
     let opening = @2026-01-05T09:30:00Z
@@ -187,11 +187,11 @@ test every_writes_its_time {
 A run no longer than a period gives no tick: the first tick is one period
 after the start, and the run's end is exclusive.
 
-Rules:
-    STD-34, STDSOURCE-6, STDSOURCE-8
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-6, STDSOURCE-8
 */
 test every_writes_nothing_before_its_first_period {
     assert eval{length: 500ms} every(period: 1s) == []
@@ -203,11 +203,11 @@ A zero or a negative period fails with `std.source.period` as the program
 runs. The period is given through a graph's `const` parameter, so the guard is
 checked where the source starts, not where it is compiled.
 
-Rules:
-    STD-34, STDSOURCE-7
-
 Status:
     proposed
+
+Rules:
+    STD-34, STDSOURCE-7
 */
 test every_period_is_above_zero {
     assert raises("std.source.period") { eval{length: 3s} every_with(period: 0s) }
