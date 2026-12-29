@@ -277,6 +277,9 @@ test find_in_bytes_counts_octets {
 The first header terminator can start in one received block and end in the
 next. The sought bytes can also span blocks.
 
+Status:
+    proposed
+
 Rules:
     STD-32, STDTEXT-12, STDTEXT-13
 */
@@ -290,6 +293,9 @@ test find_in_bytes_across_blocks {
 /**
 A receiver holds incoming bytes until a four-octet length and its payload are
 complete. It keeps the beginning of the next message for the following tick.
+
+Status:
+    proposed
 
 Rules:
     STD-32
