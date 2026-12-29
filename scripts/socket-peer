@@ -10,25 +10,22 @@ The peers are this script, on the loopback address. It writes a program, runs it
 - `examples.echo_client` of spec/socket.md connects and sends back what comes. Its peer ends
   first, and reads nothing until the program holds it back.
 - `examples.echo_server` of the same page listens. Four connections come in at once, one of
-  them as slow as that peer, and one more after they have ended.
+  them as slow as that peer, and 64 short connections after they have ended.
 
 The peers choose the ports, which are arguments of the application.
 """
 
 import os
 import random
-import select
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 LIMIT = 60  # seconds that a connection may stand still
-STANDS = 1  # seconds in which a slow reader's bytes do not go, before it begins to read
 # Ends the run, and decides nothing: a run cannot end itself yet.
 LENGTH = "20s"
 
@@ -173,11 +170,19 @@ def echoed(connection, data, slowly=False):
     def send():
         left = memoryview(data)
         try:
-            while left:
-                if not begin.is_set() and not select.select([], [connection], [], STANDS)[1]:
-                    begin.set()  # held back
-                    continue
-                left = left[connection.send(left[: 1 << 18]) :]
+            if slowly:
+                # No reader until the first write that would block. Restore
+                # the timeout before waking it, while this thread owns the socket.
+                connection.setblocking(False)
+                try:
+                    while left:
+                        left = left[connection.send(left[: 1 << 18]) :]
+                except BlockingIOError:
+                    connection.settimeout(LIMIT)
+                    begin.set()
+                else:
+                    connection.settimeout(LIMIT)
+            connection.sendall(left)
             connection.shutdown(socket.SHUT_WR)
         except OSError as error:
             faults.append(f"the sending failed with {len(left)} bytes left: {error}")
@@ -202,57 +207,44 @@ def echoed(connection, data, slowly=False):
 # ---- The peers ----
 
 
-def accept(listener, program):
-    """The next connection, for as long as the program runs."""
-    listener.settimeout(1)
-    while True:
-        try:
-            connection, _ = listener.accept()
-        except TimeoutError:
-            if program.poll() is not None:
-                raise Fault("the program ended before it connected") from None
-            continue
-        connection.settimeout(LIMIT)
-        return connection
+def accept(listener):
+    connection, _ = listener.accept()
+    connection.settimeout(LIMIT)
+    return connection
 
 
-def connect(port, program):
-    """A connection to the program, once it listens. It proves that the run goes on: the end
-    of a run would close every connection too, and that is no end which the program sent."""
-    while True:
-        try:
-            return socket.create_connection(("127.0.0.1", port), timeout=LIMIT)
-        except ConnectionRefusedError:
-            if program.poll() is not None:
-                raise Fault("the program ended before it took a connection") from None
-            time.sleep(0.05)  # between two tries
+def connect(port):
+    return socket.create_connection(("127.0.0.1", port), timeout=LIMIT)
 
 
-def is_visited(listener, program):
-    """The program ends first, each time."""
+def is_visited(listener, ready):
+    """The first greeting follows the startup batch that opens the listener."""
     for answer in ANSWERS:
-        with accept(listener, program) as connection:
+        with accept(listener) as connection:
             received = read_to_end(connection)
             if received != SENT:
                 raise Fault(f"the program sent {received!r}, not {SENT!r}")
+            ready.set()
             connection.sendall(answer)
 
 
-def is_called(at, program):
+def is_called(at, ready):
     """This side ends first."""
     listener, port = at
-    with accept(listener, program) as connection:
+    with accept(listener) as connection:
         echoed(connection, SLOWLY_ECHOED, slowly=True)
-    with connect(port, program) as connection:
+    ready.wait()
+    with connect(port) as connection:
         echoed(connection, b"still there")
 
 
-def calls(port, program):
+def calls(port, ready):
+    ready.wait()
     faults = []
 
     def one(data, slowly=False):
         try:
-            with connect(port, program) as connection:
+            with connect(port) as connection:
                 echoed(connection, data, slowly)
         except (Fault, OSError) as error:
             faults.append(str(error))
@@ -263,21 +255,24 @@ def calls(port, program):
         each.start()
     for each in several:
         each.join()
-    one(ECHOED)
+    for at in range(64):
+        one(ECHOED[at : at + 1024])
+        if faults:
+            break
     if faults:
         raise Fault("; ".join(faults))
 
 
 class Peer:
-    def __init__(self, script, at, program):
+    def __init__(self, script, at, ready):
         self.name = script.__name__
         self.fault = None
-        self.thread = threading.Thread(target=self.run, args=(script, at, program), daemon=True)
+        self.thread = threading.Thread(target=self.run, args=(script, at, ready), daemon=True)
         self.thread.start()
 
-    def run(self, script, at, program):
+    def run(self, script, at, ready):
         try:
-            script(at, program)
+            script(at, ready)
         except (Fault, OSError) as error:
             self.fault = str(error)
         except Exception as error:  # the script's own fault, and no program's
@@ -326,12 +321,17 @@ def main():
             stdout=output,
         )
         try:
+            ready = threading.Event()
             peers = [
-                Peer(is_visited, visits, program),
-                Peer(is_called, (called, listens), program),
-                Peer(calls, listens, program),
+                Peer(is_visited, visits, ready),
+                Peer(is_called, (called, listens), ready),
+                Peer(calls, listens, ready),
             ]
             status = program.wait()
+            # Wake peers even if compilation failed or the program never connected.
+            ready.set()
+            for listener in (visits, called):
+                listener.shutdown(socket.SHUT_RDWR)
             for peer in peers:
                 peer.thread.join(LIMIT + 5)
                 if peer.thread.is_alive():

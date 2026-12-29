@@ -68,3 +68,14 @@ time = "10m"
 parser = "lines"
 patterns = { error = ['^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
+
+[[step]]
+name = "socket-sanitizers"
+run = "tar -xf artifacts/socket-checks/socket-checks.tar && scripts/native-socket-live socket-checks"
+platforms = ["linux"]
+paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+memcap_gb = 8
+time = "30m"
+parser = "lines"
+patterns = { error = ['^.*(ERROR: AddressSanitizer|WARNING: ThreadSanitizer|failed: ).+$'] }
+needs = ["tool:g++-15"]

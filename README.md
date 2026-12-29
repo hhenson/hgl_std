@@ -77,6 +77,22 @@ all the other integration tests, through `scripts/socket-live`, which plays that
 side. The step `socket-peer` runs the page's echo server and echo client against
 real peers.
 
+The standalone test binary runs scripted cases by default. Pass `--live` for
+loopback peers and real deadlines. The `socket-sanitizers` integration step
+runs both groups under AddressSanitizer and ThreadSanitizer separately.
+On macOS or Linux with a C++20 compiler that supports both sanitizers, the
+same checks can be run from the repository root with a temporary directory.
+
+```sh
+(
+    set -eu
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    scripts/pack-socket-checks "$out"
+    scripts/native-socket-live "$out"
+)
+```
+
 Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`
 and `tick_offsets` read a trace.
 
