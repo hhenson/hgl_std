@@ -425,7 +425,7 @@ Examples:
     ~~~
 
 Rules:
-    STDSOCKET-3, STDSOCKET-4, STDSOCKET-5, STDSOCKET-6, STDSOCKET-10, SVC-8
+    STDSOCKET-3, STDSOCKET-4, STDSOCKET-5, STDSOCKET-6, STDSOCKET-10, SVC-50, SVC-51
 */
 export publish tcp_send(output: TcpOutput)
 
@@ -476,7 +476,7 @@ Examples:
     ~~~
 
 Rules:
-    STDSOCKET-22, STDSOCKET-25, SVC-8
+    STDSOCKET-22, STDSOCKET-25, SVC-50, SVC-51
 */
 export publish tcp_pause(pause: TcpPause)
 
@@ -526,7 +526,7 @@ Examples:
     ~~~
 
 Rules:
-    STDSOCKET-19, STDSOCKET-26, STDSOCKET-29, SVC-8
+    STDSOCKET-19, STDSOCKET-26, STDSOCKET-29, SVC-50, SVC-51
 */
 export publish tcp_close(stream: TcpStream)
 

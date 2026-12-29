@@ -1,5 +1,5 @@
 // Tests of hgl_std::FileReader (hgl_std#63): the ten scripted checks of hgl_std#39 and
-// the rules STDFILE-2 to STDFILE-8, STDFILE-10 and STDFILE-12 of its page spec/file.md.
+// the rules STDFILE-2 to STDFILE-10 and STDFILE-12 of its page spec/file.md.
 //
 // Nothing here sleeps or reads a clock. The reader tells a test where it is, on its own
 // thread, and waits for the answer. So a script does to the file what comes next, and
@@ -763,8 +763,8 @@ void a_full_queue_drops_no_line() {
     CHECK(output.take() == "(end)");
 }
 
-// A stop returns while a line waits for room, and the reader goes once the output, like
-// the connector, lets that line go.
+// STDFILE-9: A stop returns while a line waits for room. The reader exits once
+// the output, like the connector, lets the waiting line go.
 void a_stop_while_a_line_waits() {
     const Folder folder;
     const std::string name = folder.file("events");
