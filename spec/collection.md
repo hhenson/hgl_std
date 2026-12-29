@@ -1,6 +1,6 @@
 # std.collection
 
-Status: STDCOLLECTION-1 to STDCOLLECTION-20. Rules marked **agreed** restate
+Status: STDCOLLECTION-1 to STDCOLLECTION-26. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
 **proposed**. `group_by` and `sum` are declared with their tests as soon as
 both are ready (STD-36), in
@@ -157,6 +157,39 @@ assert eval price_total(items: [{"a": 1.5, "b": 2.0}, {"a": 1.5, "b": 2.0, "c": 
 
 In the first, the second write equals the first and is still a write. A
 program adds a candidate for a type of its own as the [library shape](library.md) shows.
+
+### mean, variance, covariance, min and max
+
+`operator mean<C, V>(values: C) -> V`, `operator variance<C, V>{ddof: i64 = 1}(values: C) -> V`,
+`operator covariance<C, V>{ddof: i64 = 1}(left: C, right: C) -> V`,
+`operator min<C, V>(values: C) -> V`, `operator max<C, V>(values: C) -> V`
+
+- **STDCOLLECTION-21.** Proposed. `mean`, `variance`, `min` and `max` have a candidate for a
+  `list<f64>`, for a `list<f64, N>` and for a `dict<K, f64>`, whose values they take; `covariance`
+  has one, for two `list<f64>`. Each gives an `f64`. On a connection each is the lift of its
+  candidates, as `sum` is (STD-19, STD-37): a `list<f64>` is given where it is `valid`, and a
+  position with no value reads NaN; a `list<f64, N>`, `[a, b]` among them, where it is `all_valid`;
+  a `dict<K, f64>` where it is `valid`, with the entries that have a value; a `rolling_window` once
+  it holds its least number of values, as the list of what it holds, oldest first (FN-12).
+- **STDCOLLECTION-22.** Proposed. `mean` is the sum of the members over their number. Of no member
+  it is NaN. Of members all equal to v it is exactly v. A NaN member makes it NaN, and infinite
+  members give what IEEE addition of the members gives.
+- **STDCOLLECTION-23.** Proposed. `variance` is the sum of the squared distances of the members
+  from their mean, over their number less `ddof`: 1 where it is not given, the sample variance, and
+  0 for the population's. Where that divisor is zero or less it is NaN. It is never negative. Of
+  members all equal it is exactly 0.0. A NaN or an infinite member makes it NaN.
+- **STDCOLLECTION-24.** Proposed. `covariance` is the sum, over the positions, of the product of
+  the two members' distances from their own list's mean, over the number of positions less `ddof`.
+  Lists of different lengths fail, with `std.collection.length`. Where the divisor is zero or less
+  it is NaN, and a NaN or an infinite member makes it NaN. It pairs by position: a program that
+  gives it two windows reads both streams at the ticks of one clock first.
+- **STDCOLLECTION-25.** Proposed. `min` and `max` give the least and the greatest member. Of no
+  member each is NaN, and a NaN member makes each NaN. An infinity is a member as any other.
+- **STDCOLLECTION-26.** Proposed. The mean is computed as the first member plus the mean of the
+  others' differences from it, and the variance and the covariance from distances to that mean,
+  less the product of the sums of those distances over the number of members (Chan, Golub and
+  LeVeque, 1983). A common offset of the members, however large, costs no digits:
+  the variance of `1e9 + 4`, `1e9 + 7`, `1e9 + 13`, `1e9 + 16` is exactly 30.0.
 
 ## Core boundary
 

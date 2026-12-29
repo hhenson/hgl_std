@@ -1,6 +1,11 @@
 /** Streams over time: what a stream has published so far, and when a value is passed on. */
 module std.stream
 
+errors {
+    /** The count of `lag` is below one (STDSTREAM-17). */
+    "std.stream.lag_count",
+}
+
 /**
 The sum of the values `value` has published.
 

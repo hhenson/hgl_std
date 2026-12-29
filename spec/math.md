@@ -1,6 +1,6 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-9 and STDMATH-16 to STDMATH-21, proposed. The
+Status: STDMATH-1 to STDMATH-9, STDMATH-16 to STDMATH-21, STDMATH-23 and STDMATH-24, proposed. The
 name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
 NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
@@ -134,6 +134,15 @@ assert eval place(score: [100.0, _, 100.0]) == [0.5, _, 0.5]
   platforms, so a test compares with a tolerance, `=={rel: 1e-12}`.
 - **STDMATH-21.** Proposed. On a connection each is its lift and nothing else
   (STD-19, FN-6), as STDMATH-6 says of `clip`.
+
+### is_nan and is_finite
+
+`const fn is_nan(value: f64) -> bool`, `const fn is_finite(value: f64) -> bool`
+
+- **STDMATH-23.** Proposed. `is_nan` is true where `value` is a NaN, and false of every other
+  `f64`, the infinities included.
+- **STDMATH-24.** Proposed. `is_finite` is true where `value` is neither a NaN nor an infinity.
+  Both are HGL over core's comparison and subtraction and need no native.
 
 ## Natives
 
