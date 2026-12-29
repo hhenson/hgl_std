@@ -190,14 +190,16 @@ program adds a candidate for a type of its own as the [library shape](library.md
   STDCOLLECTION-22 through STDCOLLECTION-24 before subtracting the first member. For `mean`,
   a NaN or a mixture of positive and negative infinity gives NaN. Infinities of just one sign
   give that infinity. For finite members, add to the first member the sum of the differences
-  from it divided by the full count, including the first member's zero difference. Compute in
-  a range that can hold the intermediate differences and sums, or use an equivalent method
-  that avoids overflow in those intermediates. For example, the mean of `-1e308` and `1e308`
-  is 0.0. For the variance correction, square the sum of the distances. For the covariance
+  from it divided by the full count, including the first member's zero difference.
+  For the variance correction, square the sum of the distances. For the covariance
   correction, multiply the two sums of distances. Divide each correction by the member count
-  and subtract it from the corresponding numerator (Chan, Golub and
-  LeVeque, 1983). Centering reduces loss of precision from a common offset
-  when the input values retain their differences. For example, the sample variance of
+  and subtract it from the corresponding numerator (Chan, Golub and LeVeque, 1983).
+  Evaluate these formulas in a numerically stable way (STD-40), using equivalent
+  forms as needed to limit cancellation and avoid intermediate overflow through the
+  final division. The mean of `-1e308` and `1e308` is 0.0, the mean of
+  `1e16`, `1.0` and `-1e16` is about one third, and the population variance of
+  `-1e154` and `1e154` is about `1e308`. Centering reduces loss of precision from
+  a common offset when the input values retain their differences. The sample variance of
   `1e9 + 4`, `1e9 + 7`, `1e9 + 13`, `1e9 + 16` is exactly 30.0.
 
 ## Core boundary
