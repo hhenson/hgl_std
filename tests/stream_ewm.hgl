@@ -24,6 +24,7 @@ fn var_half_biased(value: f64) -> f64 => ewm_variance{alpha: 0.5, bias: true}(va
 fn var_time(value: f64) -> f64 => ewm_variance{half_life: 2s}(value)
 fn var_second(value: f64) -> f64 => ewm_variance{half_life: 1s}(value)
 fn biased_second(value: f64) -> f64 => ewm_variance{half_life: 1s, bias: true}(value)
+fn biased_second_nan(value: f64) -> bool => not_a_number(biased_second(value))
 fn mean_one(value: f64) -> f64 => ewm_mean{alpha: 1.0}(value)
 fn var_one(value: f64) -> f64 => ewm_variance{alpha: 1.0}(value)
 fn var_span_one(value: f64) -> f64 => ewm_variance{span: 1.0}(value)
@@ -100,6 +101,26 @@ test ewm_by_time {
 }
 
 /**
+An overflowing variance from finite samples can decay back into range
+or vanish entirely. A published NaN persists across the same gap.
+
+Rules:
+    STDSTREAM-24, STDSTREAM-25, STDSTREAM-26
+*/
+test ewm_variance_recovery {
+    let found = tick_values(eval biased_second(value: [1s: 0.0, 2s: 1e160, 5002s: 0.0, 5003s: 1.0]))
+    assert len(found) == 4
+    assert found[1] == 1.0 / 0.0
+    assert found[2] == 0.0
+    assert found[3] =={rel: 1e-12} 0.2222222222222222
+    # At 100 half-lives the second sample still contributes 2^-100 times 1e320.
+    let retained = tick_values(eval biased_second(value: [1s: 0.0, 2s: 1e160, 102s: 0.0]))
+    assert retained[2] =={rel: 1e-12} 7.888609052210118e289
+    let poisoned = eval biased_second_nan(value: [1s: 0.0 / 0.0, 5001s: 0.0, 5002s: 1.0])
+    assert tick_values(poisoned) == [true, true, true]
+}
+
+/**
 Zero decay keeps just the new finite sample and leaves the correction
 undefined at both endpoints. A NaN still propagates.
 
@@ -124,6 +145,7 @@ Rules:
 */
 test ewm_large_values {
     assert eval mean_half(value: [1e16, -4999999999999997.0]) == [1e16, 2.0]
+    assert eval mean_quarter(value: [9007199254740991.0, -6755399441055745.0]) == [9007199254740991.0, -1.0]
     assert all_close(tick_values(eval mean_half(value: [1e308, -1e308])), [1e308, -3.333333333333333e307])
     # Subtracting 2^52 from every sample gives [0, 1, 1] with the same variances.
     let corrected = eval var_half(value: [4503599627370496.0, 4503599627370497.0, 4503599627370497.0])

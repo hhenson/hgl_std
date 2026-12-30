@@ -35,14 +35,30 @@ const fn ewm_quarter_decay(gap: duration, half_life: duration) -> f64 {
     return exp(ln(0.5) * (0.25 * (gap / half_life)))
 }
 
-# Combine opposite signs before division to preserve cancellation. Scale
-# separately if the weighted term itself would overflow.
+# Dekker's split at 27 bits recovers the low part of a rounded product.
+# Add it after cancellation, while the numerator is still undivided.
+const fn ewm_numerator(x: f64, prior: f64, value: f64) -> f64 {
+    let product = x * prior
+    let a = 134217729.0 * x
+    let high_x = a - (a - x)
+    let low_x = x - high_x
+    let b = 134217729.0 * prior
+    let high_prior = b - (b - prior)
+    let low_prior = prior - high_prior
+    let remainder = ((product - high_x * high_prior) - low_x * high_prior) - high_x * low_prior
+    return (product + value) + (low_x * low_prior - remainder)
+}
+
+# Combine opposite signs before division. If necessary scale both samples
+# by 2^-54 to leave room for the split and the accumulated weight.
 const fn ewm_average(previous: f64, value: f64, prior: f64, total: f64) -> f64 {
     if prior == 0.0 && previous == previous { return value }
     if (previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0) {
-        let weighted = previous * prior
-        if weighted - weighted == 0.0 { return (weighted + value) / total }
-        return previous * (prior / total) + value / total
+        if previous > 1e291 || previous < -1e291 {
+            let scale = 18014398509481984.0
+            return (ewm_numerator(previous / scale, prior, value / scale) / total) * scale
+        }
+        return ewm_numerator(previous, prior, value) / total
     }
     let off = value - previous
     if prior < 1.0 { return value - off * (prior / total) }
@@ -122,6 +138,12 @@ export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half
     }
 }
 
+# Apply the multiplier before restoring the units of an overflowing variance.
+const fn ewm_history(population: f64, scaled: f64, multiplier: f64) -> f64 {
+    if population == 1.0 / 0.0 { return scaled * multiplier * 1e156 * 1e156 }
+    return population * multiplier
+}
+
 /**
 The exponentially weighted variance of all values published so far.
 
@@ -180,6 +202,9 @@ export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const 
     state average: f64 = 0.0
     state residual: f64 = 0.0
     state population: f64 = 0.0
+    # Population variance in units of (1e156)^2 when the result overflows.
+    # A later decay can bring that same finite history back into range.
+    state scaled_population: f64 = 0.0
     when {
         let now = clock.evaluation_time
         let before = at
@@ -191,22 +216,33 @@ export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const 
         let fraction = prior / weight
         let previous = average
         let off = (value - previous) - residual
+        let old_population = population
+        let infinity: f64 = 1.0 / 0.0
+        let old_scaled = if old_population == infinity { scaled_population } else { old_population / 1e156 / 1e156 }
         if before != null && half_life != null && decay < 1e-300 {
             # Time decay is positive even when it underflows. Scale before
             # subtracting opposite extremes, then square the scaled distance.
             let scale = ewm_quarter_decay(now - before, half_life)
             let scaled = if off - off == 0.0 { off * scale } else { value * scale - previous * scale }
             let distance = scaled * scale
-            let old_population = population
-            let carried = old_population * scale * old_weight * scale * scale * scale
+            let factor = scale * (scale * 1e156)
+            let carried = if old_population == infinity {
+                (old_scaled * factor) * (old_weight * factor)
+            } else {
+                old_population * scale * old_weight * scale * scale * scale
+            }
             population = carried + (distance * old_weight) * distance
+            if population == infinity {
+                let small = distance / 1e156
+                scaled_population = old_scaled * prior + (small * old_weight) * small
+            }
             average = value - distance * old_weight * scale * scale
             residual = 0.0
             correction = 2.0 * prior
             if bias { return population }
             # After cancelling the common fraction, W rounds to 1 and
             # the divisor rounds to 2 regardless of the earlier weights.
-            return old_population * 0.5 + (off * 0.5) * off
+            return ewm_history(old_population, old_scaled, 0.5) + (off * 0.5) * off
         }
         if prior == 0.0 {
             # Zero weight erases finite history, but a NaN stays in both states.
@@ -235,10 +271,15 @@ export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const 
             # S / W = fraction * (old population variance + off² / W).
             # For S / correction, cancel fraction first and scale each
             # term before multiplying so neither S * W nor off² is needed.
-            let old_population = population
-            population = fraction * old_population + (fraction * off) * (off / weight)
+            let carried = ewm_history(old_population, old_scaled, fraction)
+            population = carried + (fraction * off) * (off / weight)
+            if population == infinity {
+                let small = if off - off == 0.0 { off / 1e156 } else { value / 1e156 - previous / 1e156 }
+                scaled_population = old_scaled * fraction + (fraction * small) * (small / weight)
+            }
             if bias { return population }
-            return old_population * (weight / divisor) + (off / divisor) * off
+            let history = ewm_history(old_population, old_scaled, weight / divisor)
+            return history + (off / divisor) * off
         }
     }
 }
