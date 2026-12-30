@@ -63,6 +63,16 @@ test quantiles_of_members {
     assert quantile{q: 0.5}([-1.5e308, 1.5e308]) == 0.0
     # The midpoint preserves the residual lost when rounding the distance.
     assert quantile{q: 0.5}([-1.0, 1.0000000000000002]) == 1.1102230246251565e-16
+    # The exact midpoint is half a minimum subnormal and rounds to zero.
+    assert quantile{q: 0.5}([-2.2250738585072024e-308, 2.225073858507202e-308]) == 0.0
+
+    # Adjacent shares straddle the definition 8 clamp at 2 / 43.
+    let first_finite = [
+        0.0, infinity, infinity, infinity, infinity, infinity, infinity,
+        infinity, infinity, infinity, infinity, infinity, infinity, infinity,
+    ]
+    assert quantile{q: 0.046511627906976744}(first_finite) == 0.0
+    assert quantile{q: 0.04651162790697675}(first_finite) == infinity
 
     assert raises("std.collection.quantile_range") { quantile{q: 1.5}([1.0, 2.0]) }
     assert raises("std.collection.quantile_range") { quantile{q: -0.1}([1.0, 2.0]) }

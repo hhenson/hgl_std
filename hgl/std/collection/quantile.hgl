@@ -4,6 +4,8 @@ module std.collection part quantile
 const fn between(low: f64, high: f64, along: f64) -> f64 {
     if along <= 0.0 || low == high { return low }
     if along >= 1.0 { return high }
+    # Sum across zero before halving so subnormal products round only once.
+    if along == 0.5 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
     let step = high - low
     # Weigh the members directly if the distance overflows or if rounding it
     # across zero would lose a residual that can survive cancellation.
@@ -15,8 +17,31 @@ const fn between(low: f64, high: f64, along: f64) -> f64 {
     return found
 }
 
+# Split a factor at 27 bits to recover the rounding error in its product.
+const fn quantile_high_part(value: f64) -> f64 {
+    let split = 134217729.0 * value
+    return split - (split - value)
+}
+
+# Near the first member, retain the low part of (3n + 1) q before dividing.
+# The sign of its difference from 2 determines whether to interpolate.
+const fn unbiased_first_place(count: f64, q: f64) -> f64 {
+    let factor = 3.0 * count + 1.0
+    let product = factor * q
+    let high_factor = quantile_high_part(factor)
+    let high_q = quantile_high_part(q)
+    let low_factor = factor - high_factor
+    let low_q = q - high_q
+    let remainder = ((product - high_factor * high_q) - low_factor * high_q) - high_factor * low_q
+    return ((product - 2.0) + (low_factor * low_q - remainder)) / 3.0
+}
+
 # Zero-based definition 8, written so q = 0.5 gives (n - 1) / 2 exactly.
-const fn unbiased_place(count: f64, q: f64) -> f64 => count * q + (q - 2.0) / 3.0
+const fn unbiased_place(count: f64, q: f64) -> f64 {
+    let place = count * q + (q - 2.0) / 3.0
+    if magnitude(place) <= 1e-15 { return unbiased_first_place(count, q) }
+    return place
+}
 
 # Zero-based definition 7. Adding one first could round a small positive place to the endpoint.
 const fn numpy_place(count: f64, q: f64) -> f64 => (count - 1.0) * q
