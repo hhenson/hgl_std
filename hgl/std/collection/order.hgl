@@ -69,7 +69,9 @@ member makes every rank NaN, and an empty collection gives an empty result.
 For a collection `x` of `n` members with defined ranks, `(rank(x) - 0.5) / n`
 lies between 0 and 1 for each member. The rank from the top is `n + 1 - rank`.
 
-On a connection `rank` is the lift of its candidates.
+On a connection `rank` is the lift of its candidates. It evaluates at each tick
+of its collection that meets the conditions below and writes the ranks even
+when they are unchanged.
 
 | Collection | The lift is given it | What is read |
 | --- | --- | --- |
