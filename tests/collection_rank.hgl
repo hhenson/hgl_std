@@ -1,0 +1,102 @@
+module std_tests.collection_rank
+
+use std.collection::{rank}
+
+fn last4(value: f64) -> rolling_window<f64, 4> { when { return value } }
+
+const fn not_a_number(value: f64) -> bool => value != value
+
+fn cross(scores: dict<str, f64>) -> dict<str, f64> => rank(scores)
+fn legs(a: f64, b: f64, c: f64) -> list<f64, 3> => rank([a, b, c])
+
+/** The use case: where the newest value stands among the last four, 1 the least and 4 the greatest. */
+fn newest_place(value: f64) -> f64 => rank(last4(value))[3]
+
+/**
+Ranks stay at each member's position or key, average ties, order infinities, and
+are all NaN when any member is NaN. An empty collection stays empty.
+
+Rules:
+    STDCOLLECTION-31, STDCOLLECTION-32
+
+Status:
+    proposed
+*/
+test ranks_of_members {
+    let nan = 0.0 / 0.0
+    let infinity = 1.0 / 0.0
+    let none: list<f64> = []
+
+    # STDCOLLECTION-31: 1 for the least, in the members' own order
+    assert rank([3.0, 1.0, 2.0]) == [3.0, 1.0, 2.0]
+    assert rank([5.0]) == [1.0]
+    assert rank(none) == none
+    # equal members share the mean of the ranks they cover
+    assert rank([1.0, 2.0, 2.0, 3.0]) == [1.0, 2.5, 2.5, 4.0]
+    assert rank([10.0, 20.0, 10.0, 30.0, 10.0]) == [2.0, 4.0, 2.0, 5.0, 2.0]
+    assert rank([2.0, 2.0, 2.0]) == [2.0, 2.0, 2.0]
+    assert rank([0.02, -0.01, 0.02, 0.05, -0.03]) == [3.5, 2.0, 3.5, 5.0, 1.0]
+    # an infinity is a member as any other
+    assert rank([infinity, 1.0, -infinity, 1.0]) == [4.0, 2.5, 1.0, 2.5]
+
+    # STDCOLLECTION-32: with a NaN no member has a rank
+    let unplaced = rank([2.0, nan, 1.0])
+    assert len(unplaced) == 3
+    assert not_a_number(unplaced[0]) && not_a_number(unplaced[1]) && not_a_number(unplaced[2])
+
+    # a fixed list keeps its size, and a dictionary its keys
+    let triple: list<f64, 3> = [3.0, 1.0, 2.0]
+    let placed: list<f64, 3> = [3.0, 1.0, 2.0]
+    assert rank(triple) == placed
+    let held: dict<str, f64> = {"a": 0.5, "b": -1.0, "c": 0.5, "d": 2.0}
+    let wanted: dict<str, f64> = {"a": 2.5, "b": 1.0, "c": 2.5, "d": 4.0}
+    assert rank(held) == wanted
+    let empty: dict<str, f64> = {:}
+    assert rank(empty) == empty
+}
+
+/**
+Ranks have the prescribed sum and stay the same under positive scaling and re-ranking.
+
+Rules:
+    STDCOLLECTION-31
+
+Status:
+    proposed
+*/
+test properties {
+    # What holds for any numbers without a NaN, shown on a fixed list (STDCOLLECTION-31)
+    let plain = [1.0, 2.5, -3.0, 8.0, 2.5, 0.5]
+    let doubled = [2.0, 5.0, -6.0, 16.0, 5.0, 1.0]
+    let found = rank(plain)
+    # the ranks of n members add up to n (n + 1) / 2, ties or not
+    var total = 0.0
+    for place in found { total += place }
+    assert total == 21.0
+    # a change that keeps the order keeps the ranks; the ranks of ranks are the ranks
+    assert rank(doubled) == found
+    assert rank(found) == found
+}
+
+/**
+Ranks follow the held dictionary entries, wait for all positions of a fixed list,
+and show where the newest value stands in a four-member rolling window.
+
+Rules:
+    STD-19, STD-37, STDCOLLECTION-21, STDCOLLECTION-31
+
+Status:
+    proposed
+*/
+test lifted {
+    # STDCOLLECTION-31: a dictionary of instruments, an entry that leaves included
+    assert eval cross(scores: [
+        {"a": 1.0, "b": 3.0},
+        delta<dict<str, f64>>(updated: {"c": 2.0}),
+        delta<dict<str, f64>>(removed: {"a",}),
+    ]) == [{"a": 1.0, "b": 2.0}, {"a": 1.0, "b": 3.0, "c": 2.0}, {"b": 2.0, "c": 1.0}]
+    # [a, b, c] waits for all three
+    assert eval legs(a: [1.0, _, 5.0], b: [_, 2.0, _], c: [_, 3.0, _]) == [_, [1.0, 2.0, 3.0], [3.0, 1.0, 2.0]]
+    # the use case: windows 1 2 3 4, then 2 3 4 0, then 3 4 0 3
+    assert eval newest_place(value: [1.0, 2.0, 3.0, 4.0, 0.0, 3.0]) == [_, _, _, 4.0, 1.0, 2.5]
+}
