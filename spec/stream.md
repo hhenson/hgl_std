@@ -239,7 +239,9 @@ not, it is silent.
   evaluation time of its tick, at a wake of the scheduler (core's CAP-4). Every tick counts: one
   whose value equals the one before, and a published null. The order is kept, and a tick of
   `value` in the cycle in which an earlier one is due changes nothing of that one. It holds the
-  values of the last `by`. A value due after the end of the run is not published.
+  values of the last `by`. A value due at or after the end of the run is not published
+  (STDSOURCE-8). If the language cannot represent the tick time plus `by`, forming the wake
+  time fails according to the language's time arithmetic (STD-21).
 - **STDSTREAM-32.** Proposed. `by` is fixed when the graph is built and has no default. A `by` of
   zero or less fails there, with `std.stream.delay_duration`. So `delay` never gives a value in
   the cycle of its tick or before it.
@@ -248,8 +250,9 @@ not, it is silent.
 
 - **STDSTREAM-28.** Proposed. Each of the functions of this page from STDSTREAM-16 on keeps a
   fixed number of plain values of state, `lag`, `batch` and `delay` excepted, reads its inputs,
-  its settings and the evaluation time alone, and fails only on its settings. `delay` also asks
-  the scheduler for its wakes.
+  its settings and the evaluation time alone, and fails only on its settings, except that
+  `delay` can also fail when forming a wake time (STDSTREAM-31). `delay` asks the scheduler for
+  its wakes.
 - **STDSTREAM-33.** Proposed. What a function of this page remembers is the state of its call and
   nothing else. Under core's `map` each key so has its own, and a key that leaves the dictionary
   and enters it again in a later cycle starts with none (core's MAP-7): its next tick is a first

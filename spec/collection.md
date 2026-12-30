@@ -211,13 +211,15 @@ program adds a candidate for a type of its own as the [library shape](library.md
   `variance` of the same members with the same `ddof` (STDCOLLECTION-23):
   `sqrt(sum((x - m)^2) / (n - ddof))`, with `m` the mean of the members and `n` their number. It
   has the candidates of `variance` and is lifted as `variance` is (STDCOLLECTION-21). An empty
-  collection, a divisor of zero or less, or a NaN or infinite member gives NaN. Members all equal
-  give exactly 0.0.
-- **STDCOLLECTION-28.** Proposed. It is that root wherever the root is an `f64`, and so also where
-  the variance is none: the members are then first brought to another unit, a power of two, which
-  rounds nothing (STD-40). Of `-1e200` and `1e200` with `ddof` 0 it is `1e200`, where the variance
-  is too large for an `f64`; of `1e-200` and `3e-200` it is `1e-200`, where the variance is too
-  small for one. A root too large for an `f64` is infinity.
+  collection, a divisor of zero or less, or a NaN or infinite member gives NaN. Otherwise the
+  result is exactly 0.0 if all members are equal.
+- **STDCOLLECTION-28.** Proposed. Compute the root stably over the full finite input range
+  (STD-40), including when the variance is too large or too small for an `f64` and the root is
+  representable. Power-of-two rescaling is exact when the scaled value is representable. For
+  mixed magnitudes, account for contributions lost to rounding during rescaling when they
+  affect the result. With `ddof` 0 in both examples, the root of the variance of `-1e200` and
+  `1e200` is `1e200`, and that of `1e-200` and `3e-200` is `1e-200`. A root too large for an
+  `f64` is infinity.
 - **STDCOLLECTION-29.** Proposed. `correlation` is Pearson's: the sum, over the positions, of the
   products of the two members' distances from their own list's mean, over the root of the product
   of the two sums of squared distances:
@@ -228,11 +230,12 @@ program adds a candidate for a type of its own as the [library shape](library.md
   result is NaN where the lists hold fewer than two positions, where either has a NaN or infinite
   member, and where the members of either are all equal: a list with no spread varies with
   nothing.
-- **STDCOLLECTION-30.** Proposed. A correlation lies within -1 and 1, the ends included, and that
-  of a list with itself is exactly 1.0. It is computed from the distances of each list, each
-  divided by the widest of that list, with the correction of STDCOLLECTION-26, so that the size of
-  the members does not matter (STD-40): that of `1e200`, `2e200`, `4e200` with `3e-200`, `5e-200`,
-  `4e-200` is that of 1, 2, 4 with 3, 5, 4, about 0.327, where neither variance is an `f64`.
+- **STDCOLLECTION-30.** Proposed. Where defined by STDCOLLECTION-29, a correlation lies within
+  -1 and 1, the ends included, and that of a list with itself is exactly 1.0. It is computed
+  from the distances of each list, each divided by the widest of that list, with the correction
+  of STDCOLLECTION-26, so that the size of the members does not matter (STD-40): that of
+  `1e200`, `2e200`, `4e200` with `3e-200`, `5e-200`, `4e-200` is that of 1, 2, 4 with 3, 5, 4,
+  about 0.327, where neither variance is an `f64`.
 
 ### rank
 
@@ -240,8 +243,8 @@ program adds a candidate for a type of its own as the [library shape](library.md
 
 - **STDCOLLECTION-31.** Proposed. `rank` gives each member its place in the ascending order of the
   members: the number of members less than it, plus half the number equal to it, itself among
-  them, plus one half. So the least has rank 1 and, where no two are equal, the greatest has rank
-  n; equal members share the mean of the places they cover; and the ranks of n members add up to
+  them, plus one half. A unique least member has rank 1 and a unique greatest member has rank n.
+  Equal members share the mean of the places they cover, and the ranks of n members add up to
   `n * (n + 1) / 2` whatever the ties. Equal members cannot be told apart, so they get one rank,
   and the mean is the one that keeps that sum, on which the statistics of ranks rest (STD-40):
   Spearman's correlation is `correlation(rank(a), rank(b))`. It has a candidate for a `list<f64>`,
