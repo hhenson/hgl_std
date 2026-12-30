@@ -29,15 +29,22 @@ const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
     return given == 1 && good
 }
 
-# Start at the endpoint with more weight. For opposite extremes the
-# difference can overflow even though the weighted mean is finite.
+# Near underflow, apply decay in four factors. Even after the full decay
+# rounds to zero, its product with a sample or squared distance can matter.
+const fn ewm_quarter_decay(gap: duration, half_life: duration) -> f64 {
+    return exp(ln(0.5) * (0.25 * (gap / half_life)))
+}
+
+# Combine opposite signs before division to preserve cancellation. Scale
+# separately if the weighted term itself would overflow.
 const fn ewm_average(previous: f64, value: f64, prior: f64, total: f64) -> f64 {
     if prior == 0.0 && previous == previous { return value }
-    let off = value - previous
-    let infinity: f64 = 1.0 / 0.0
-    if off == infinity || off == -infinity {
+    if (previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0) {
+        let weighted = previous * prior
+        if weighted - weighted == 0.0 { return (weighted + value) / total }
         return previous * (prior / total) + value / total
     }
+    let off = value - previous
     if prior < 1.0 { return value - off * (prior / total) }
     return previous + off / total
 }
@@ -101,6 +108,13 @@ export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half
         let before = at
         at = now
         let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
+        if before != null && half_life != null && decay < 1e-300 {
+            let scale = ewm_quarter_decay(now - before, half_life)
+            # At this scale the new total weight rounds to one.
+            average = value + average * scale * weight * scale * scale * scale
+            weight = 1.0
+            return average
+        }
         let prior = decay * weight
         weight = prior + 1.0
         average = ewm_average(average, value, prior, weight)
@@ -171,11 +185,29 @@ export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const 
         let before = at
         at = now
         let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
-        let prior = decay * weight
+        let old_weight = weight
+        let prior = decay * old_weight
         weight = prior + 1.0
         let fraction = prior / weight
         let previous = average
         let off = (value - previous) - residual
+        if before != null && half_life != null && decay < 1e-300 {
+            # Time decay is positive even when it underflows. Scale before
+            # subtracting opposite extremes, then square the scaled distance.
+            let scale = ewm_quarter_decay(now - before, half_life)
+            let scaled = if off - off == 0.0 { off * scale } else { value * scale - previous * scale }
+            let distance = scaled * scale
+            let old_population = population
+            let carried = old_population * scale * old_weight * scale * scale * scale
+            population = carried + (distance * old_weight) * distance
+            average = value - distance * old_weight * scale * scale
+            residual = 0.0
+            correction = 2.0 * prior
+            if bias { return population }
+            # After cancelling the common fraction, W rounds to 1 and
+            # the divisor rounds to 2 regardless of the earlier weights.
+            return old_population * 0.5 + (off * 0.5) * off
+        }
         if prior == 0.0 {
             # Zero weight erases finite history, but a NaN stays in both states.
             average = ewm_average(previous, value, prior, weight)

@@ -22,6 +22,8 @@ fn mean_is_nan(value: f64) -> bool => not_a_number(ewm_mean{alpha: 0.5}(value))
 fn var_half(value: f64) -> f64 => ewm_variance{alpha: 0.5}(value)
 fn var_half_biased(value: f64) -> f64 => ewm_variance{alpha: 0.5, bias: true}(value)
 fn var_time(value: f64) -> f64 => ewm_variance{half_life: 2s}(value)
+fn var_second(value: f64) -> f64 => ewm_variance{half_life: 1s}(value)
+fn biased_second(value: f64) -> f64 => ewm_variance{half_life: 1s, bias: true}(value)
 fn mean_one(value: f64) -> f64 => ewm_mean{alpha: 1.0}(value)
 fn var_one(value: f64) -> f64 => ewm_variance{alpha: 1.0}(value)
 fn var_span_one(value: f64) -> f64 => ewm_variance{span: 1.0}(value)
@@ -84,6 +86,17 @@ test ewm_by_time {
     assert all_close(tick_values(spread), [0.5, 2.3882650037287254, 12.633342770859107])
     # After 60 half-lives the old weight is positive even though 1 + 2^-60 rounds to 1.
     assert all_close(tick_values(eval var_time(value: [1s: 0.0, 121s: 1.0])), [0.5])
+    # The correction still cancels the earlier weight when 2^-1200 rounds to zero.
+    assert eval var_second(value: [1s: 0.0, 1201s: 1.0]) == [1201s: 0.5]
+    # With weights 1/2 and 1 before the gap, the old population variance
+    # is 2 and the old mean is 2. The corrected limit is (2 + (4 - 2)^2) / 2.
+    assert all_close(tick_values(eval var_second(value: [1s: 0.0, 2s: 3.0, 1202s: 4.0])), [4.5, 3.0])
+    # A sample of 2^1000 still contributes 2^-200 after 1200 half-lives.
+    let tiny = eval mean_time(value: [1s: 1.0715086071862673e301, 2401s: 0.0])
+    assert all_close(tick_values(tiny), [1.0715086071862673e301, 6.223015277861142e-61])
+    # The squared distance times 2^-1040 is finite even though the distance overflows.
+    let extremes = eval biased_second(value: [1s: 1e308, 1041s: -1e308])
+    assert all_close(tick_values(extremes), [0.0, 3.395193265544436e303])
 }
 
 /**
@@ -110,6 +123,7 @@ Rules:
     STDSTREAM-23, STDSTREAM-25, STDSTREAM-26
 */
 test ewm_large_values {
+    assert eval mean_half(value: [1e16, -4999999999999997.0]) == [1e16, 2.0]
     assert all_close(tick_values(eval mean_half(value: [1e308, -1e308])), [1e308, -3.333333333333333e307])
     # Subtracting 2^52 from every sample gives [0, 1, 1] with the same variances.
     let corrected = eval var_half(value: [4503599627370496.0, 4503599627370497.0, 4503599627370497.0])
