@@ -1,6 +1,6 @@
 # std.collection
 
-Status: STDCOLLECTION-1 to STDCOLLECTION-26. Rules marked **agreed** restate
+Status: STDCOLLECTION-1 to STDCOLLECTION-32; 33 to 35 are kept for `quantile`. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
 **proposed**. `group_by` and `sum` are declared with their tests as soon as
 both are ready (STD-36), in
@@ -201,6 +201,56 @@ program adds a candidate for a type of its own as the [library shape](library.md
   `-1e154` and `1e154` is about `1e308`. Centering reduces loss of precision from
   a common offset when the input values retain their differences. The sample variance of
   `1e9 + 4`, `1e9 + 7`, `1e9 + 13`, `1e9 + 16` is exactly 30.0.
+
+### standard_deviation and correlation
+
+`operator standard_deviation<C, V>{ddof: i64 = 1}(values: C) -> V`,
+`operator correlation<C, V>(left: C, right: C) -> V`
+
+- **STDCOLLECTION-27.** Proposed. `standard_deviation` is the root, zero or above, of the
+  `variance` of the same members with the same `ddof` (STDCOLLECTION-23):
+  `sqrt(sum((x - m)^2) / (n - ddof))`, with `m` the mean of the members and `n` their number. It
+  has the candidates of `variance` and is lifted as `variance` is (STDCOLLECTION-21). An empty
+  collection, a divisor of zero or less, or a NaN or infinite member gives NaN. Members all equal
+  give exactly 0.0.
+- **STDCOLLECTION-28.** Proposed. It is that root wherever the root is an `f64`, and so also where
+  the variance is none: the members are then first brought to another unit, a power of two, which
+  rounds nothing (STD-40). Of `-1e200` and `1e200` with `ddof` 0 it is `1e200`, where the variance
+  is too large for an `f64`; of `1e-200` and `3e-200` it is `1e-200`, where the variance is too
+  small for one. A root too large for an `f64` is infinity.
+- **STDCOLLECTION-29.** Proposed. `correlation` is Pearson's: the sum, over the positions, of the
+  products of the two members' distances from their own list's mean, over the root of the product
+  of the two sums of squared distances:
+  `sum((x - mx) * (y - my)) / sqrt(sum((x - mx)^2) * sum((y - my)^2))`. It has one candidate, for
+  two `list<f64>`, gives an `f64`, is lifted as `covariance` is and pairs by position as it does
+  (STDCOLLECTION-21, STDCOLLECTION-24). It has no `ddof`: a divisor would cancel. Check lengths
+  first: lists of different lengths fail with `std.collection.length`. For equal lengths the
+  result is NaN where the lists hold fewer than two positions, where either has a NaN or infinite
+  member, and where the members of either are all equal: a list with no spread varies with
+  nothing.
+- **STDCOLLECTION-30.** Proposed. A correlation lies within -1 and 1, the ends included, and that
+  of a list with itself is exactly 1.0. It is computed from the distances of each list, each
+  divided by the widest of that list, with the correction of STDCOLLECTION-26, so that the size of
+  the members does not matter (STD-40): that of `1e200`, `2e200`, `4e200` with `3e-200`, `5e-200`,
+  `4e-200` is that of 1, 2, 4 with 3, 5, 4, about 0.327, where neither variance is an `f64`.
+
+### rank
+
+`operator rank<C, R>(values: C) -> R`
+
+- **STDCOLLECTION-31.** Proposed. `rank` gives each member its place in the ascending order of the
+  members: the number of members less than it, plus half the number equal to it, itself among
+  them, plus one half. So the least has rank 1 and, where no two are equal, the greatest has rank
+  n; equal members share the mean of the places they cover; and the ranks of n members add up to
+  `n * (n + 1) / 2` whatever the ties. Equal members cannot be told apart, so they get one rank,
+  and the mean is the one that keeps that sum, on which the statistics of ranks rest (STD-40):
+  Spearman's correlation is `correlation(rank(a), rank(b))`. It has a candidate for a `list<f64>`,
+  which gives a `list<f64>` with each rank at its member's position; for a `list<f64, N>`, which
+  gives a `list<f64, N>`; and for a `dict<K, f64>`, which gives a `dict<K, f64>` with each rank
+  under its member's key. On a connection it is the lift of its candidates, given its collection
+  as STDCOLLECTION-21 says. No member gives an empty result. An infinity is a member as any other.
+- **STDCOLLECTION-32.** Proposed. A NaN has no place in an order. Where a member is a NaN, every
+  rank is NaN: nothing is skipped (STD-21).
 
 ## Core boundary
 

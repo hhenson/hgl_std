@@ -2,7 +2,7 @@
 module std.collection
 
 errors {
-    /** The two lists of `covariance` differ in length (STDCOLLECTION-24). */
+    /** The two lists of `covariance`, or of `correlation`, differ in length (STDCOLLECTION-24, STDCOLLECTION-29). */
     "std.collection.length",
 }
 

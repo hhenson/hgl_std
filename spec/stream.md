@@ -1,6 +1,6 @@
 # std.stream
 
-Status: STDSTREAM-1 to STDSTREAM-28. Rules marked **agreed** restate the
+Status: STDSTREAM-1 to STDSTREAM-33. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
 2026-12-11; the rest are **proposed**. `cumulative_sum` and `sample` are
 declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
@@ -216,11 +216,44 @@ not, it is silent.
   `0 < alpha <= 1`, finite `span >= 1`, or `half_life > 0s`. Otherwise the call fails when the graph is
   built, with `std.stream.ewm_decay`.
 
+### batch
+
+`fn batch<T>(trigger: signal, value: atomic<T>) -> atomic<list<T>>`
+
+- **STDSTREAM-29.** Proposed. `batch` gives, at each tick of `trigger`, the values `value`
+  published since the tick of `trigger` before, or since the start, as a list, oldest first. Every
+  tick of `value` counts: one whose value equals the one before, and a published null. A value
+  published in the cycle of a tick of `trigger` belongs to the batch that tick begins: a batch
+  holds its begin and not its end, as a range does by default (STD-38).
+- **STDSTREAM-30.** Proposed. It ticks at every tick of `trigger`, whether `value` is valid or
+  not, with an empty list where `value` published nothing. Its result is the list as one value,
+  an `atomic<list<T>>`: an empty list written after an empty one is no tick of a `list<T>`
+  (TIME-7), and a bar with no trade is a bar. `trigger` is a `signal`: only that it ticks is used.
+  It holds every value since the last tick of `trigger`.
+
+### delay
+
+`fn delay<T>{const by: duration}(value: atomic<T>) -> atomic<T>`
+
+- **STDSTREAM-31.** Proposed. `delay` publishes each value of `value` again, `by` after the
+  evaluation time of its tick, at a wake of the scheduler (core's CAP-4). Every tick counts: one
+  whose value equals the one before, and a published null. The order is kept, and a tick of
+  `value` in the cycle in which an earlier one is due changes nothing of that one. It holds the
+  values of the last `by`. A value due after the end of the run is not published.
+- **STDSTREAM-32.** Proposed. `by` is fixed when the graph is built and has no default. A `by` of
+  zero or less fails there, with `std.stream.delay_duration`. So `delay` never gives a value in
+  the cycle of its tick or before it.
+
 ### Functions with state
 
 - **STDSTREAM-28.** Proposed. Each of the functions of this page from STDSTREAM-16 on keeps a
-  fixed number of plain values of state, `lag` excepted, reads its inputs, its settings and the
-  evaluation time alone, and fails only on its settings.
+  fixed number of plain values of state, `lag`, `batch` and `delay` excepted, reads its inputs,
+  its settings and the evaluation time alone, and fails only on its settings. `delay` also asks
+  the scheduler for its wakes.
+- **STDSTREAM-33.** Proposed. What a function of this page remembers is the state of its call and
+  nothing else. Under core's `map` each key so has its own, and a key that leaves the dictionary
+  and enters it again in a later cycle starts with none (core's MAP-7): its next tick is a first
+  tick. What `delay` holds for a key that leaves is not published.
 
 ## Core boundary
 
