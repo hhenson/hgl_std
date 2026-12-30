@@ -6,6 +6,8 @@ errors {
     "std.stream.lag_count",
     /** Not exactly one of `alpha`, `span` and `half_life` is given, or the one given is out of range (STDSTREAM-27). */
     "std.stream.ewm_decay",
+    /** The `by` of `delay` is not above zero (STDSTREAM-32). */
+    "std.stream.delay_duration",
 }
 
 /**
