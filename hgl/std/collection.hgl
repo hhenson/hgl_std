@@ -68,7 +68,7 @@ tick of its collection, and writes the sum, an equal one included.
 | Collection | The lift is given it | What is added |
 | --- | --- | --- |
 | `list<V>` | Where it is `valid` | Every position. A position with no value is NaN for an `f64`, and so is the sum; for an `i64` the read fails the node |
-| `list<V, N>` | Where it is `all_valid` | Every position |
+| `list<V, N>`, `[a, b]` among them | Where it is `all_valid` | Every position |
 | `dict<K, V>` | Where it is `valid` | The value of each entry that has one |
 
 Type Args:
@@ -103,6 +103,20 @@ impl const fn sum(items: list<i64>) -> i64 {
 
 /** The candidate for a list of `f64`: the members in order. */
 impl const fn sum(items: list<f64>) -> f64 {
+    var total = 0.0
+    for item in items { total += item }
+    return total
+}
+
+/** The candidate for a fixed list of `i64`: the members in order. Lifted, it waits for every position. */
+impl const fn sum<const N: i64>(items: list<i64, N>) -> i64 {
+    var total = 0
+    for item in items { total += item }
+    return total
+}
+
+/** The candidate for a fixed list of `f64`: the members in order. Lifted, it waits for every position. */
+impl const fn sum<const N: i64>(items: list<f64, N>) -> f64 {
     var total = 0.0
     for item in items { total += item }
     return total

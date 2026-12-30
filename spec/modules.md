@@ -112,9 +112,9 @@ fn pair_at(beat: bool, pair: tuple<i64, f64>) -> tuple<i64, f64> => sample(beat,
 rejects: no candidate takes a tuple.
 
 `sum` is an operator: its candidates differ by collection, and a program
-adds one for a type of its own. Its first candidates are value candidates,
-for a `list<V>` and a `dict<K, V>`, with V an `i64` or an `f64`. The
-list candidate also takes a fixed list as its own type (TYPE-10). A set has none yet, and no set holds an `f64` (TYPE-1). Every member
+adds one for a type of its own. Its candidates are value candidates, for a `list<V>`,
+a `list<V, N>` and a `dict<K, V>`, with V an `i64` or an `f64`. A fixed list has candidates of
+its own, so that `[a, b]` of connections is a fixed list and waits for both. A set has none yet, and no set holds an `f64` (TYPE-1). Every member
 is added from zero: a list's in its order, and a dictionary's values in
 the order it gives, which the language does not fix (CTRL-12), so the last
 digits of an `f64` sum of one may differ between implementations.
@@ -126,7 +126,7 @@ the sum, an equal one included.
 | Collection | The lift is given it | What is added |
 | --- | --- | --- |
 | `list<V>` | Where it is `valid` (FN-12) | Every position. One that holds no value is NaN for an `f64`, and so is the sum; for an `i64` the read fails the node (`value.unset_read`, TIME-1) |
-| `list<V, N>` | Where it is `all_valid` (FN-12) | Every position |
+| `list<V, N>`, `[a, b]` among them | Where it is `all_valid` (FN-12) | Every position |
 | `dict<K, V>` | Where it is `valid` (FN-12) | The value of each entry that has one (TIME-1) |
 
 A growing `list<i64>` that holds 1 and 3 with a gap between them so fails,
