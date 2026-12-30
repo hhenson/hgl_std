@@ -1,6 +1,6 @@
 # std.collection
 
-Status: STDCOLLECTION-1 to STDCOLLECTION-32; 33 to 35 are kept for `quantile`. Rules marked **agreed** restate
+Status: STDCOLLECTION-1 to STDCOLLECTION-36. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
 **proposed**. `group_by` and `sum` are declared with their tests as soon as
 both are ready (STD-36), in
@@ -254,6 +254,36 @@ program adds a candidate for a type of its own as the [library shape](library.md
   as STDCOLLECTION-21 says. No member gives an empty result. An infinity is a member as any other.
 - **STDCOLLECTION-32.** Proposed. A NaN has no place in an order. Where a member is a NaN, every
   rank is NaN: nothing is skipped (STD-21).
+
+### quantile
+
+`operator quantile<C, V, const median_unbiased: bool = true>{q: f64}(values: C) -> V`
+
+- **STDCOLLECTION-33.** Proposed. `quantile` estimates, from the members, the value below which
+  the share `q` of the distribution they are drawn from lies. With the n members in ascending
+  order and numbered from 1, it is the value at the place `(n + 1/3) * q + 1/3`, on the straight
+  line between the two members whose numbers enclose that place; at or before place 1 it is the
+  least member, and at or after place n the greatest. Of the usual definitions this is the one
+  whose result is, for any distribution, closest to having the true quantile as its median
+  (Hyndman and Fan, 1996, definition 8), which is why it is taken (STD-40). A `q` of 0.5 gives the
+  median, the middle member or half way between the two middle ones, on which the usual
+  definitions agree. `quantile{q: 0.05}` of the
+  numbers 1 to 20 is 1.35. `quantile` has the candidates of `mean`, gives an `f64` and is lifted as `mean` is
+  (STDCOLLECTION-21).
+- **STDCOLLECTION-34.** Proposed. Of no member it is NaN, and a NaN member makes it NaN (STD-21).
+  An infinity is a member as any other: between a finite member and an infinite one the result is
+  that infinity, and between the two infinities NaN. A result never lies outside the two members
+  it lies between, and equal neighbours give their value exactly.
+- **STDCOLLECTION-35.** Proposed. `q` is a setting with no default: `quantile{q: 0.95}(values)`.
+  A `q` outside 0 to 1, a NaN among them, fails the call with `std.collection.quantile_range`,
+  before the members are read. On a connection `q` is fixed when the graph is built (EXPR-14),
+  and the failure comes where the lift is first given its collection.
+- **STDCOLLECTION-36.** Proposed. `{median_unbiased: false}` is for compatibility, where a program
+  has to give the figures of NumPy: its default, and that of pandas, is another definition
+  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. Many trading strategies are built on these
+  libraries. That definition draws the tails toward the middle, most in small samples: of the
+  numbers 1 to 20 a `q` of 0.05 gives 1.95 with it. New programs keep the default. The ends and
+  the median are the same under both, and STDCOLLECTION-34 and 35 hold for both.
 
 ## Core boundary
 
