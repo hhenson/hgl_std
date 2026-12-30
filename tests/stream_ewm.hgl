@@ -137,6 +137,23 @@ test ewm_zero_decay {
 }
 
 /**
+An infinite sample keeps its sign while it has positive weight, even
+after a long gap. Opposing infinities produce a persistent NaN.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-26
+*/
+test ewm_infinite_mean {
+    let infinity: f64 = 1.0 / 0.0
+    assert eval mean_half(value: [infinity, -1.0]) == [infinity, infinity]
+    assert eval mean_half(value: [-infinity, 1.0]) == [-infinity, -infinity]
+    assert eval mean_half(value: [1.0, infinity, infinity]) == [1.0, infinity, infinity]
+    assert eval mean_is_nan(value: [infinity, -infinity, 1.0]) == [false, true, true]
+    assert eval mean_time(value: [1s: infinity, 10001s: -1.0]) == [1s: infinity, 10001s: infinity]
+    assert eval mean_one(value: [infinity, -1.0]) == [infinity, -1.0]
+}
+
+/**
 Opposite extremes have a finite mean. Large offsets preserve unit
 differences, and scaling the variance keeps a large finite result.
 

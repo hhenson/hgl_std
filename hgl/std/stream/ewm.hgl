@@ -53,6 +53,9 @@ const fn ewm_numerator(x: f64, prior: f64, value: f64) -> f64 {
 # by 2^-54 to leave room for the split and the accumulated weight.
 const fn ewm_average(previous: f64, value: f64, prior: f64, total: f64) -> f64 {
     if prior == 0.0 && previous == previous { return value }
+    # Positive weights preserve the sign of infinity. Add nonfinite inputs
+    # directly so only opposing infinities or an existing NaN give NaN.
+    if previous - previous != 0.0 || value - value != 0.0 { return previous + value }
     if (previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0) {
         if previous > 1e291 || previous < -1e291 {
             let scale = 18014398509481984.0
@@ -127,7 +130,9 @@ export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half
         if before != null && half_life != null && decay < 1e-300 {
             let scale = ewm_quarter_decay(now - before, half_life)
             # At this scale the new total weight rounds to one.
-            average = value + average * scale * weight * scale * scale * scale
+            # Even if scale rounds to zero, time decay remains positive.
+            let carried = if average - average == 0.0 { average * scale * weight * scale * scale * scale } else { average }
+            average = value + carried
             weight = 1.0
             return average
         }
