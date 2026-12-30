@@ -1,0 +1,79 @@
+module std.stream part delay
+
+/**
+Publishes each tick of `value` again after a fixed delay in evaluation time.
+
+`lag` counts ticks, and `delay` counts time. Equal values and published nulls
+are kept in order. A new tick in the cycle of a scheduler wake does not
+affect the value due at that wake. Under `map`, a key that leaves loses
+its pending values and starts fresh if it returns. A value due at or after
+the end of the run is not published.
+
+Type Args:
+    T: The type of `value` and the result.
+
+Args:
+    value: The stream whose ticks are delayed.
+
+Options:
+    by: A positive duration fixed at graph build time. Required.
+
+Returns:
+    Each value of `value` after the delay.
+
+Ticks:
+    At a scheduler wake `by` after the evaluation time of each input tick.
+
+Validity:
+    Valid from the first delayed publication.
+
+Raises:
+    std.stream.delay_duration: `by` is zero or negative at graph build time.
+    If the wake time cannot be represented, forming it fails under STD-21.
+
+Examples:
+    ~~~hgl
+    use std.testing::{tick_offsets, tick_values}
+
+    fn five_minutes_ago(price: f64) -> f64 => delay{by: 5m}(price)
+    fn change_over_five_minutes(price: f64) -> f64 => price - delay{by: 5m}(price)
+
+    let found = eval five_minutes_ago(price: [1s: 10.0, 2m: 11.0, 6m: 12.5])
+    assert tick_values(found) == [10.0, 11.0, 12.5]
+    assert tick_offsets(found) == [5m + 1s, 7m, 11m]
+
+    let change = eval change_over_five_minutes(price: [1s: 10.0, 2m: 11.0, 6m: 12.5])
+    assert tick_values(change) == [1.0, 2.5, 1.5, 0.0]
+    assert tick_offsets(change) == [5m + 1s, 6m, 7m, 11m]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-31, STDSTREAM-32, STDSTREAM-33
+*/
+export fn delay<T>{const by: duration}(value: atomic<T>) -> atomic<T>
+    expect by > 0s raises "std.stream.delay_duration"
+{
+    inject scheduler
+    # The values not yet published again, the oldest at `next`.
+    state waiting: list<T> = []
+    state next: i64 = 0
+    # Each tick is kept, and a wake asked for `by` later. Two ticks never share a time,
+    # so no two wakes do.
+    when modified(value) {
+        append(waiting, value)
+        schedule(scheduler, by)
+    }
+    # Each wake publishes the oldest value kept: the one it was asked for.
+    when scheduled() {
+        let due = waiting[next]
+        next += 1
+        # Once the published values are half of what is held, they are let go.
+        if 2 * next >= len(waiting) {
+            var kept: list<T> = []
+            for i in next..<len(waiting) { append(kept, waiting[i]) }
+            waiting = kept
+            next = 0
+        }
+        return due
+    }
+}
