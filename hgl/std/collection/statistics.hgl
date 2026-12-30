@@ -1,0 +1,404 @@
+module std.collection part statistics
+
+# NaN has no literal (NUM-3).
+const fn no_number() -> f64 => 0.0 / 0.0
+
+const fn finite(value: f64) -> bool => value - value == 0.0
+
+const fn magnitude(value: f64) -> f64 {
+    if value < 0.0 { return -value }
+    return value
+}
+
+const fn addition_error(total: f64, term: f64, next: f64) -> f64 {
+    if magnitude(total) >= magnitude(term) { return (total - next) + term }
+    return (term - next) + total
+}
+
+# Recover the low bits lost at each addition before dividing by the count.
+const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
+    var total = 0.0
+    var correction = 0.0
+    var unscaled_remainder = 0.0
+    for value in values {
+        let scaled = value / scale
+        # Recover scaling roundoff in the original units, including values
+        # that rounded up from the subnormal range to the smallest normal.
+        if scale != 1.0 && magnitude(scaled) <= 2.2250738585072014e-308 {
+            unscaled_remainder += value - scaled * scale
+        }
+        let offset = scaled - origin
+        let next = total + offset
+        correction += addition_error(total, offset, next)
+        total = next
+    }
+    let count = convert<f64>(len(values))
+    if scale != 1.0 {
+        if unscaled_remainder != 0.0 {
+            let restored = (total + correction) * scale
+            if finite(restored) { return (restored + unscaled_remainder) / count }
+        }
+        let factor = scale / count
+        return total * factor + correction * factor
+    }
+    return total / count + correction / count
+}
+
+const fn mean_of(values: list<f64>) -> f64 {
+    if len(values) == 0 { return no_number() }
+    let first = values[0]
+    var nonfinite = 0.0
+    var origin = first
+    for value in values {
+        if finite(value) {
+            # For mixed signs, shifting to zero preserves small members.
+            if (first >= 0.0 && value < 0.0) || (first <= 0.0 && value > 0.0) {
+                origin = 0.0
+            }
+        } else {
+            nonfinite += value
+        }
+    }
+    if !finite(nonfinite) { return nonfinite }
+    let offset = average_offsets(values, origin, 1.0)
+    if offset == 0.0 { return origin }
+    let average = origin + offset
+    if finite(average) { return average }
+
+    # Halve the terms only as much as needed. Normalizing by the largest
+    # member can erase small terms that survive cancellation of large ones.
+    var scale = 2.0
+    for attempt in 0..<64 {
+        let scaled_average = average_offsets(values, 0.0, scale)
+        if finite(scaled_average) { return scaled_average }
+        scale *= 2.0
+    }
+    return no_number()
+}
+
+const fn divisor(count: i64, ddof: i64) -> f64 {
+    if ddof < 0 { return convert<f64>(count) - convert<f64>(ddof) }
+    return convert<f64>(count - ddof)
+}
+
+const fn scale_of(values: list<f64>) -> f64 {
+    var scale = 0.0
+    for value in values {
+        let size = magnitude(value)
+        if size > scale { scale = size }
+    }
+    if scale == 0.0 { return 1.0 }
+    return scale
+}
+
+const fn distance(value: f64, centre: f64, scale: f64) -> f64 {
+    let off = value - centre
+    if finite(off) { return off / scale }
+    return value / scale - centre / scale
+}
+
+# The residue product corrects the rounding left in the means.
+const fn corrected_product(
+    left: list<f64>, right: list<f64>, left_centre: f64, right_centre: f64,
+    left_scale: f64, right_scale: f64
+) -> f64 {
+    let n = len(left)
+    var products = 0.0
+    var product_error = 0.0
+    var left_residue = 0.0
+    var left_error = 0.0
+    var right_residue = 0.0
+    var right_error = 0.0
+    for i in 0..<n {
+        let left_off = distance(left[i], left_centre, left_scale)
+        let right_off = distance(right[i], right_centre, right_scale)
+        let product = left_off * right_off
+        let next_products = products + product
+        let next_left = left_residue + left_off
+        let next_right = right_residue + right_off
+        product_error += addition_error(products, product, next_products)
+        left_error += addition_error(left_residue, left_off, next_left)
+        right_error += addition_error(right_residue, right_off, next_right)
+        products = next_products
+        left_residue = next_left
+        right_residue = next_right
+    }
+    let correction = (left_residue + left_error) * (right_residue + right_error) / convert<f64>(n)
+    return (products - correction) + product_error
+}
+
+const fn variance_of(values: list<f64>, ddof: i64) -> f64 {
+    let n = len(values)
+    let count = divisor(n, ddof)
+    if n == 0 || count <= 0.0 { return no_number() }
+    let centre = mean_of(values)
+    if !finite(centre) { return no_number() }
+
+    var total = corrected_product(values, values, centre, centre, 1.0, 1.0)
+    var scale = 1.0
+    # Rescale subnormal sums too, so individual squares can contribute before
+    # rounding to the precision of the final result.
+    if !finite(total) || magnitude(total) < 2.2250738585072014e-308 {
+        scale = scale_of(values)
+        total = corrected_product(values, values, centre, centre, scale, scale)
+    }
+    if total <= 0.0 { return 0.0 }
+    return (total / count * scale) * scale
+}
+
+const fn covariance_of(left: list<f64>, right: list<f64>, ddof: i64) -> f64
+    expect len(left) == len(right) raises "std.collection.length"
+{
+    let n = len(left)
+    let count = divisor(n, ddof)
+    if n == 0 || count <= 0.0 { return no_number() }
+    let left_centre = mean_of(left)
+    let right_centre = mean_of(right)
+    if !finite(left_centre) || !finite(right_centre) { return no_number() }
+
+    let total = corrected_product(left, right, left_centre, right_centre, 1.0, 1.0)
+    if finite(total) { return total / count }
+    let left_scale = scale_of(left)
+    let right_scale = scale_of(right)
+    let scaled = corrected_product(left, right, left_centre, right_centre, left_scale, right_scale) / count
+    # Opposite scale directions can be combined without overflowing or
+    # underflowing before they are applied to the normalized covariance.
+    if (left_scale < 1.0 && right_scale > 1.0) || (right_scale < 1.0 && left_scale > 1.0) {
+        return scaled * (left_scale * right_scale)
+    }
+    if left_scale <= right_scale { return (scaled * left_scale) * right_scale }
+    return (scaled * right_scale) * left_scale
+}
+
+const fn values_of<K>(items: dict<K, f64>) -> list<f64> {
+    var values: list<f64> = []
+    for key, value in items { append(values, value) }
+    return values
+}
+
+const fn greatest_of(values: list<f64>) -> f64 {
+    if len(values) == 0 { return no_number() }
+    var best = values[0]
+    for value in values { if value > best || value != value { best = value } }
+    return best
+}
+
+const fn least_of(values: list<f64>) -> f64 {
+    if len(values) == 0 { return no_number() }
+    var best = values[0]
+    for value in values { if value < best || value != value { best = value } }
+    return best
+}
+
+/**
+The arithmetic mean of a collection's members.
+
+An empty collection or a NaN member gives NaN. Equal members give their common
+value exactly. Infinite members give the result of IEEE addition.
+
+On a connection `mean` is the lift of its candidates.
+
+| Collection | The lift is given it | What is read |
+| --- | --- | --- |
+| `list<f64>` | Where it is `valid` | Every position, with NaN for a position with no value |
+| `list<f64, N>` | Where it is `all_valid` | Every position |
+| `dict<K, f64>` | Where it is `valid` | The value of each entry that has one |
+| `rolling_window` | Once it holds its least number of values | The list of held values, oldest first |
+
+Type Args:
+    C: The type of the collection.
+    V: The result type, `f64`.
+
+Args:
+    values: The collection of members.
+
+Returns:
+    The sum of the members divided by their count.
+
+Examples:
+    ~~~hgl
+    assert mean([0.1, 0.1, 0.1]) == 0.1
+    ~~~
+
+Rules:
+    STD-17, STD-19, STD-37, STDCOLLECTION-21, STDCOLLECTION-22, STDCOLLECTION-26
+*/
+export operator mean<C, V>(values: C) -> V
+
+/** The candidate for a list of `f64`: the members in order. */
+impl const fn mean(values: list<f64>) -> f64 => mean_of(values)
+/** The candidate for a fixed list of `f64`: the members in order. */
+impl const fn mean<const N: i64>(values: list<f64, N>) -> f64 => mean_of(values)
+/** The candidate for a dictionary of `f64`: the values in the order it gives. */
+impl const fn mean<K>(values: dict<K, f64>) -> f64 => mean_of(values_of(values))
+
+/**
+The variance of a collection's members.
+
+The divisor is the count less `ddof`, which defaults to 1 for sample variance.
+Set it to 0 for population variance. An empty collection, a nonpositive divisor,
+or a NaN or infinite member gives NaN. Otherwise the result is nonnegative and
+is exactly 0.0 for equal members.
+
+On a connection `variance` is the lift of its candidates.
+
+| Collection | The lift is given it | What is read |
+| --- | --- | --- |
+| `list<f64>` | Where it is `valid` | Every position, with NaN for a position with no value |
+| `list<f64, N>` | Where it is `all_valid` | Every position |
+| `dict<K, f64>` | Where it is `valid` | The value of each entry that has one |
+| `rolling_window` | Once it holds its least number of values | The list of held values, oldest first |
+
+Type Args:
+    C: The type of the collection.
+    V: The result type, `f64`.
+
+Args:
+    values: The collection of members.
+    ddof: The count adjustment for the divisor.
+
+Returns:
+    The corrected sum of squared distances from the mean, divided by the divisor.
+
+Examples:
+    ~~~hgl
+    assert variance([1.0, 2.0, 6.0]) == 7.0
+    ~~~
+
+Rules:
+    STD-17, STD-19, STD-37, STDCOLLECTION-21, STDCOLLECTION-23, STDCOLLECTION-26
+*/
+export operator variance<C, V>{ddof: i64 = 1}(values: C) -> V
+
+/** The candidate for a list of `f64`: the members in order. */
+impl const fn variance{ddof: i64 = 1}(values: list<f64>) -> f64 => variance_of(values, ddof)
+/** The candidate for a fixed list of `f64`: the members in order. */
+impl const fn variance<const N: i64>{ddof: i64 = 1}(values: list<f64, N>) -> f64 => variance_of(values, ddof)
+/** The candidate for a dictionary of `f64`: the values in the order it gives. */
+impl const fn variance<K>{ddof: i64 = 1}(values: dict<K, f64>) -> f64 => variance_of(values_of(values), ddof)
+
+/**
+The covariance of two lists paired by position.
+
+Lists of different lengths fail with `std.collection.length`. For equal lengths,
+empty lists, a nonpositive divisor, or any NaN or infinite member give NaN.
+The divisor is the count less `ddof`, which defaults to 1 for sample covariance.
+Set it to 0 for population covariance. For two windows, read both streams at
+the ticks of one clock with `sample(bar, a)` and `sample(bar, b)` before forming
+the windows so that their positions correspond.
+
+On a connection `covariance` is the lift of its candidates.
+
+| Collection | The lift is given it | What is read |
+| --- | --- | --- |
+| `list<f64>` | Where it is `valid` | Every position, with NaN for a position with no value |
+| `rolling_window` | Once it holds its least number of values | The list of held values, oldest first |
+
+Type Args:
+    C: The type of the lists.
+    V: The result type, `f64`.
+
+Args:
+    left: The first list.
+    right: The second list.
+    ddof: The count adjustment for the divisor.
+
+Returns:
+    The corrected sum of products of distances from each list's mean, divided by the divisor.
+
+Examples:
+    ~~~hgl
+    assert covariance([1.0, 2.0, 6.0], [1.0, 2.0, 6.0]) == 7.0
+    ~~~
+
+Rules:
+    STD-17, STD-19, STD-37, STDCOLLECTION-21, STDCOLLECTION-24, STDCOLLECTION-26
+*/
+export operator covariance<C, V>{ddof: i64 = 1}(left: C, right: C) -> V
+
+/** The candidate for two lists of `f64`: members paired by position. */
+impl const fn covariance{ddof: i64 = 1}(left: list<f64>, right: list<f64>) -> f64 => covariance_of(left, right, ddof)
+
+/**
+The greatest member of a collection.
+
+An empty collection or a NaN member gives NaN. Infinities participate in the
+comparison like other members.
+
+On a connection `max` is the lift of its candidates.
+
+| Collection | The lift is given it | What is read |
+| --- | --- | --- |
+| `list<f64>` | Where it is `valid` | Every position, with NaN for a position with no value |
+| `list<f64, N>` | Where it is `all_valid` | Every position |
+| `dict<K, f64>` | Where it is `valid` | The value of each entry that has one |
+| `rolling_window` | Once it holds its least number of values | The list of held values, oldest first |
+
+Type Args:
+    C: The type of the collection.
+    V: The result type, `f64`.
+
+Args:
+    values: The collection of members.
+
+Returns:
+    The greatest member.
+
+Examples:
+    ~~~hgl
+    assert max([1.0, 3.0, 2.0]) == 3.0
+    ~~~
+
+Rules:
+    STD-17, STD-19, STD-37, STDCOLLECTION-21, STDCOLLECTION-25
+*/
+export operator max<C, V>(values: C) -> V
+
+/** The candidate for a list of `f64`: the members in order. */
+impl const fn max(values: list<f64>) -> f64 => greatest_of(values)
+/** The candidate for a fixed list of `f64`: the members in order. */
+impl const fn max<const N: i64>(values: list<f64, N>) -> f64 => greatest_of(values)
+/** The candidate for a dictionary of `f64`: the values in the order it gives. */
+impl const fn max<K>(values: dict<K, f64>) -> f64 => greatest_of(values_of(values))
+
+/**
+The least member of a collection.
+
+An empty collection or a NaN member gives NaN. Infinities participate in the
+comparison like other members.
+
+On a connection `min` is the lift of its candidates.
+
+| Collection | The lift is given it | What is read |
+| --- | --- | --- |
+| `list<f64>` | Where it is `valid` | Every position, with NaN for a position with no value |
+| `list<f64, N>` | Where it is `all_valid` | Every position |
+| `dict<K, f64>` | Where it is `valid` | The value of each entry that has one |
+| `rolling_window` | Once it holds its least number of values | The list of held values, oldest first |
+
+Type Args:
+    C: The type of the collection.
+    V: The result type, `f64`.
+
+Args:
+    values: The collection of members.
+
+Returns:
+    The least member.
+
+Examples:
+    ~~~hgl
+    assert min([1.0, 3.0, 2.0]) == 1.0
+    ~~~
+
+Rules:
+    STD-17, STD-19, STD-37, STDCOLLECTION-21, STDCOLLECTION-25
+*/
+export operator min<C, V>(values: C) -> V
+
+/** The candidate for a list of `f64`: the members in order. */
+impl const fn min(values: list<f64>) -> f64 => least_of(values)
+/** The candidate for a fixed list of `f64`: the members in order. */
+impl const fn min<const N: i64>(values: list<f64, N>) -> f64 => least_of(values)
+/** The candidate for a dictionary of `f64`: the values in the order it gives. */
+impl const fn min<K>(values: dict<K, f64>) -> f64 => least_of(values_of(values))
