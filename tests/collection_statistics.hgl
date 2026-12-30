@@ -1,0 +1,130 @@
+module std_tests.collection_statistics
+
+use std.collection::{covariance, max, mean, min, variance}
+
+fn last3(value: f64) -> rolling_window<f64, 3> { when { return value } }
+
+fn rolling_mean3(value: f64) -> f64 => mean(last3(value))
+fn rolling_max3(value: f64) -> f64 => max(last3(value))
+fn greater(a: f64, b: f64) -> f64 => max([a, b])
+fn cross_mean(prices: dict<str, f64>) -> f64 => mean(prices)
+
+/** The beta of an asset to the market over the last three bars. */
+fn beta3(asset: f64, market: f64) -> f64 => covariance(last3(asset), last3(market)) / variance(last3(market))
+
+/**
+Checks the five statistics on lists and dictionaries, including their edge cases.
+
+Rules:
+    STDCOLLECTION-21, STDCOLLECTION-22, STDCOLLECTION-23, STDCOLLECTION-24,
+    STDCOLLECTION-25, STDCOLLECTION-26
+*/
+test members {
+    let nan = 0.0 / 0.0
+    let infinity = 1.0 / 0.0
+    let none: list<f64> = []
+
+    assert mean([1.0, 2.0, 6.0]) == 3.0
+    assert mean([0.1, 0.1, 0.1]) == 0.1
+    assert mean([1e9 + 4.0, 1e9 + 7.0, 1e9 + 13.0, 1e9 + 16.0]) == 1e9 + 10.0
+    assert mean([1.0, nan]) != mean([1.0, nan])
+    assert mean(none) != mean(none)
+    assert mean([infinity, 1.0]) == infinity
+    assert mean([infinity, infinity]) == infinity
+    assert mean([1.0, infinity]) == infinity
+    assert mean([infinity, -infinity]) != mean([infinity, -infinity])
+
+    assert variance([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]) =={rel: 1e-15} 4.571428571428571
+    assert variance{ddof: 0}([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]) == 4.0
+    assert variance([1.0, 2.0, 6.0]) == 7.0
+    assert variance([0.1, 0.1, 0.1]) == 0.0
+    assert variance([1e9 + 4.0, 1e9 + 7.0, 1e9 + 13.0, 1e9 + 16.0]) == 30.0
+    assert variance([5.0]) != variance([5.0])
+    assert variance{ddof: 0}([5.0]) == 0.0
+    assert variance(none) != variance(none)
+    assert variance([1.0, nan, 3.0]) != variance([1.0, nan, 3.0])
+
+    assert covariance([1.0, 2.0, 3.0, 4.0], [2.0, 4.0, 6.0, 9.0]) =={rel: 1e-15} 3.8333333333333335
+    assert covariance{ddof: 0}([1.0, 2.0, 3.0, 4.0], [2.0, 4.0, 6.0, 9.0]) == 2.875
+    assert covariance([1.0, 2.0, 6.0], [1.0, 2.0, 6.0]) == 7.0
+    assert covariance([1.0, 2.0, 3.0], [5.0, 5.0, 5.0]) == 0.0
+    assert covariance([1.0], [2.0]) != covariance([1.0], [2.0])
+    assert raises("std.collection.length") { covariance([1.0, 2.0], [1.0]) }
+
+    assert max([1.0, 3.0, 2.0]) == 3.0
+    assert min([1.0, 3.0, 2.0]) == 1.0
+    assert max([1.0, nan, 2.0]) != max([1.0, nan, 2.0])
+    assert min([nan, 1.0]) != min([nan, 1.0])
+    assert max(none) != max(none)
+    assert max([1.0, infinity]) == infinity
+
+    let held: dict<str, f64> = {"a": 1.0, "b": 3.0}
+    assert mean(held) == 2.0
+    assert max(held) == 3.0
+    assert min(held) == 1.0
+    assert variance(held) == 2.0
+}
+
+/**
+Checks readiness and values for window, fixed-list and dictionary connections,
+including the rolling beta calculation.
+
+Rules:
+    STDCOLLECTION-21
+*/
+test lifted {
+    assert eval rolling_mean3(value: [1.0, 2.0, 6.0, 4.0]) == [_, _, 3.0, 4.0]
+    assert eval rolling_max3(value: [1.0, 5.0, 2.0, 3.0, 1.0]) == [_, _, 5.0, 5.0, 3.0]
+    assert eval greater(a: [1.0, _, 5.0], b: [_, 2.0, _]) == [_, 2.0, 5.0]
+    assert eval cross_mean(prices: [{"a": 1.0, "b": 3.0}, delta<dict<str, f64>>(updated: {"a": 5.0})]) == [2.0, 4.0]
+    assert eval beta3(asset: [1.0, 2.0, 3.0, 5.0], market: [2.0, 4.0, 6.0, 10.0]) == [_, _, 0.5, 0.5]
+}
+
+/**
+Checks bounds, translation, scaling and covariance with the same list.
+
+Rules:
+    STDCOLLECTION-22, STDCOLLECTION-23, STDCOLLECTION-24, STDCOLLECTION-25,
+    STDCOLLECTION-26
+*/
+test properties {
+    let plain = [1.0, 2.5, -3.0, 8.0, 0.5]
+    let moved = [1025.0, 1026.5, 1021.0, 1032.0, 1024.5]
+    let doubled = [2.0, 5.0, -6.0, 16.0, 1.0]
+    assert min(plain) <= mean(plain) && mean(plain) <= max(plain)
+    assert variance(plain) >= 0.0
+    assert covariance(plain, plain) == variance(plain)
+    assert mean(moved) =={rel: 1e-12} mean(plain) + 1024.0
+    assert variance(moved) =={rel: 1e-12} variance(plain)
+    assert mean(doubled) == 2.0 * mean(plain)
+    assert variance(doubled) == 4.0 * variance(plain)
+    assert covariance(plain, doubled) == 2.0 * variance(plain)
+}
+
+/**
+Checks cancellation and overflow in intermediate values before the final division.
+
+Rules:
+    STD-40, STDCOLLECTION-26
+*/
+test numerical_range {
+    assert mean([-1e308, 1e308]) == 0.0
+    assert mean([1e16, 1.0, -1e16]) =={rel: 1e-15} 0.3333333333333333
+    assert variance{ddof: 0}([-1e154, 1e154]) =={rel: 1e-15} 1e308
+    assert covariance{ddof: 0}([-1e154, 1e154], [1e154, -1e154]) =={rel: 1e-15} -1e308
+}
+
+/**
+Checks empty inputs with a negative adjustment and non-finite members.
+
+Rules:
+    STDCOLLECTION-23, STDCOLLECTION-24
+*/
+test invalid_moments {
+    let none: list<f64> = []
+    let infinity = 1.0 / 0.0
+    assert variance{ddof: -1}(none) != variance{ddof: -1}(none)
+    assert covariance{ddof: -1}(none, none) != covariance{ddof: -1}(none, none)
+    assert variance([1.0, infinity]) != variance([1.0, infinity])
+    assert covariance([1.0, 2.0], [1.0, infinity]) != covariance([1.0, 2.0], [1.0, infinity])
+}
