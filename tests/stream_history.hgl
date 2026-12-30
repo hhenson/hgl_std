@@ -8,6 +8,8 @@ const fn not_a_number(value: f64) -> bool => value != value
 fn high_is_nan(value: f64) -> bool => not_a_number(cumulative_max(value))
 fn low_is_nan(value: f64) -> bool => not_a_number(cumulative_min(value))
 fn back2(value: i64) -> i64 => lag{n: 2}(value)
+fn lag_nullable(value: i64?) -> i64? => lag(value)
+fn dedup_nullable(value: i64?) -> i64? => dedup(value)
 fn change(price: f64) -> f64 => price - lag(price)
 fn band(value: f64) -> bool => hysteresis(value, 1.0, 2.0)
 fn decided(value: f64) -> bool => dedup(hysteresis(value, 1.0, 2.0))
@@ -31,11 +33,13 @@ test history {
     assert eval lag(value: [1, 2, _, 3, 3]) == [_, 1, _, 2, 3]
     assert eval back2(value: [1, 2, 3, 4]) == [_, _, 1, 2]
     assert eval lag(value: ["a", "b"]) == [_, "a"]
+    assert eval lag_nullable(value: [1, null, _, 2, 3]) == [_, 1, _, null, 2]
     assert eval change(price: [10.0, 10.5, 10.5, 9.0]) == [_, 0.5, 0.0, -1.5]
 
     # STDSTREAM-18
     assert eval dedup(value: [1, 1, 2, 2, 1]) == [1, _, 2, _, 1]
     assert eval dedup(value: [true, true, false]) == [true, _, false]
+    assert eval dedup_nullable(value: [null, null, 2]) == [null, _, 2]
     # a NaN equals nothing, so each one passes: four ticks in, four out
     assert tick_offsets(eval dedup(value: [1.0, nan, nan, 1.0])) == [0us, 1us, 2us, 3us]
 
@@ -51,8 +55,10 @@ test history {
     assert eval band(value: [3.0, nan, 0.0]) == [true, true, false]
     # A NaN limit holds the decision even when the other comparison would switch it.
     assert eval hysteresis(value: [0.0, 3.0, 3.0, 0.0], low: [1.0, nan, 1.0, 1.0], high: [2.0, 2.0, 2.0, nan]) == [false, false, true, true]
-    # the limits are inputs: nothing before all three are valid, and a limit's tick decides too
+    # Nothing publishes before all three inputs are valid.
     assert eval hysteresis(value: [_, 5, 5], low: [1, _, 6], high: [_, 3, 9]) == [_, true, false]
+    # Each limit can switch the decision while value is silent.
+    assert eval hysteresis(value: [5, _, _], low: [1, _, 6], high: [7, 4, _]) == [false, true, false]
     # where both comparisons hold, off
     assert eval hysteresis(value: [2], low: [2], high: [2]) == [false]
 }
