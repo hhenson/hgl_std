@@ -22,9 +22,9 @@ const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     var unscaled_remainder = 0.0
     for value in values {
         let scaled = value / scale
-        # Power-of-two division can round subnormal terms. Collect the lost
-        # bits in the original units so they can survive cancellation.
-        if scale != 1.0 && magnitude(scaled) < 2.2250738585072014e-308 {
+        # Recover scaling roundoff in the original units, including values
+        # that rounded up from the subnormal range to the smallest normal.
+        if scale != 1.0 && magnitude(scaled) <= 2.2250738585072014e-308 {
             unscaled_remainder += value - scaled * scale
         }
         let offset = scaled - origin

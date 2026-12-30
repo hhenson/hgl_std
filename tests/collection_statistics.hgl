@@ -134,8 +134,15 @@ test numerical_range {
     assert mean([1e308, 1e308, -1e308, -1e308, 1e-20]) =={rel: 1e-15} 2e-21
     assert covariance([1e16, 1.0, -1e16, -1.0], [1.0, 1.0, 1.0, -3.0]) =={rel: 1e-15} 1.3333333333333333
 
-    let smallest = 2.2250738585072014e-308 / 4503599627370496.0
+    let smallest_normal = 2.2250738585072014e-308
+    let smallest = smallest_normal / 4503599627370496.0
     assert mean([1e308, 1e308, -1e308, -1e308, smallest, smallest, smallest, smallest, smallest]) == smallest
+    # Halving the positive boundary term rounds it up to smallest_normal.
+    let boundary = 2.0 * smallest_normal
+    assert mean([
+        1e308, 1e308, -1e308, -1e308, boundary - smallest, -boundary,
+        smallest, smallest, smallest, smallest, smallest, smallest, smallest,
+    ]) == 0.0
     assert variance([-1.5e-162, 1.5e-162]) == smallest
     assert covariance{ddof: 0}([-1e308, -1e308, 1.7e308], [0.0, 0.0, smallest]) =={rel: 1e-15} 2.964393875047479e-16
 }
