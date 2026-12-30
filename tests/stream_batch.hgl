@@ -1,10 +1,9 @@
 module std_tests.stream_batch
 
 use std.collection::{max, min, sum}
+use std.math::{is_nan}
 use std.stream::{batch}
 use std.testing::{tick_offsets}
-
-const fn not_a_number(value: f64) -> bool => value != value
 
 fn gathered(beat: bool, value: i64) -> atomic<list<i64>> => batch(beat, value)
 fn words(beat: bool, word: str) -> atomic<list<str>> => batch(beat, word)
@@ -16,7 +15,7 @@ fn counted(beat: bool, value: i64) -> i64 => count_members(batch(beat, value))
 fn bar_high(bar: bool, price: f64) -> f64 => max(batch(bar, price))
 fn bar_low(bar: bool, price: f64) -> f64 => min(batch(bar, price))
 fn bar_volume(bar: bool, size: f64) -> f64 => sum(batch(bar, size))
-fn bar_has_no_high(bar: bool, price: f64) -> bool => not_a_number(bar_high(bar, price))
+fn bar_has_no_high(bar: bool, price: f64) -> bool => is_nan(bar_high(bar, price))
 
 const fn first_of(values: list<f64>) -> f64 => if len(values) == 0 { 0.0 / 0.0 } else { values[0] }
 const fn last_of(values: list<f64>) -> f64 => if len(values) == 0 { 0.0 / 0.0 } else { values[len(values) - 1] }
