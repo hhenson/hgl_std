@@ -9,8 +9,8 @@ fn rolling_max3(value: f64) -> f64 => max(last3(value))
 fn greater(a: f64, b: f64) -> f64 => max([a, b])
 fn cross_mean(prices: dict<str, f64>) -> f64 => mean(prices)
 fn list_mean_is_nan(values: list<f64>) -> bool {
-    let result = mean(values)
-    return result != result
+    let average = mean(values)
+    return average != average
 }
 
 /** The beta of an asset to the market over the last three bars. */
