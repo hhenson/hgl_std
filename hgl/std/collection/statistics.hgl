@@ -10,6 +10,11 @@ const fn magnitude(value: f64) -> f64 {
     return value
 }
 
+const fn addition_error(total: f64, term: f64, next: f64) -> f64 {
+    if magnitude(total) >= magnitude(term) { return (total - next) + term }
+    return (term - next) + total
+}
+
 # Recover the low bits lost at each addition before dividing by the count.
 const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     var total = 0.0
@@ -17,14 +22,14 @@ const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     for value in values {
         let offset = value / scale - origin
         let next = total + offset
-        if magnitude(total) >= magnitude(offset) {
-            correction += (total - next) + offset
-        } else {
-            correction += (offset - next) + total
-        }
+        correction += addition_error(total, offset, next)
         total = next
     }
     let count = convert<f64>(len(values))
+    if scale != 1.0 {
+        let factor = scale / count
+        return total * factor + correction * factor
+    }
     return total / count + correction / count
 }
 
@@ -32,12 +37,9 @@ const fn mean_of(values: list<f64>) -> f64 {
     if len(values) == 0 { return no_number() }
     let first = values[0]
     var nonfinite = 0.0
-    var scale = 0.0
     var origin = first
     for value in values {
         if finite(value) {
-            let size = magnitude(value)
-            if size > scale { scale = size }
             # For mixed signs, shifting to zero preserves small members.
             if (first >= 0.0 && value < 0.0) || (first <= 0.0 && value > 0.0) {
                 origin = 0.0
@@ -47,14 +49,20 @@ const fn mean_of(values: list<f64>) -> f64 {
         }
     }
     if !finite(nonfinite) { return nonfinite }
-    if scale == 0.0 { return first }
     let offset = average_offsets(values, origin, 1.0)
     if offset == 0.0 { return origin }
     let average = origin + offset
     if finite(average) { return average }
 
-    # Bound the terms if the shifted sum overflowed.
-    return average_offsets(values, 0.0, scale) * scale
+    # Halve the terms only as much as needed. Normalizing by the largest
+    # member can erase small terms that survive cancellation of large ones.
+    var scale = 2.0
+    for attempt in 0..<64 {
+        let scaled_average = average_offsets(values, 0.0, scale)
+        if finite(scaled_average) { return scaled_average }
+        scale *= 2.0
+    }
+    return no_number()
 }
 
 const fn divisor(count: i64, ddof: i64) -> f64 {
@@ -85,16 +93,27 @@ const fn corrected_product(
 ) -> f64 {
     let n = len(left)
     var products = 0.0
+    var product_error = 0.0
     var left_residue = 0.0
+    var left_error = 0.0
     var right_residue = 0.0
+    var right_error = 0.0
     for i in 0..<n {
         let left_off = distance(left[i], left_centre, left_scale)
         let right_off = distance(right[i], right_centre, right_scale)
-        products += left_off * right_off
-        left_residue += left_off
-        right_residue += right_off
+        let product = left_off * right_off
+        let next_products = products + product
+        let next_left = left_residue + left_off
+        let next_right = right_residue + right_off
+        product_error += addition_error(products, product, next_products)
+        left_error += addition_error(left_residue, left_off, next_left)
+        right_error += addition_error(right_residue, right_off, next_right)
+        products = next_products
+        left_residue = next_left
+        right_residue = next_right
     }
-    return products - left_residue * right_residue / convert<f64>(n)
+    let correction = (left_residue + left_error) * (right_residue + right_error) / convert<f64>(n)
+    return (products - correction) + product_error
 }
 
 const fn variance_of(values: list<f64>, ddof: i64) -> f64 {
@@ -106,7 +125,9 @@ const fn variance_of(values: list<f64>, ddof: i64) -> f64 {
 
     var total = corrected_product(values, values, centre, centre, 1.0, 1.0)
     var scale = 1.0
-    if !finite(total) {
+    # Rescale subnormal sums too, so individual squares can contribute before
+    # rounding to the precision of the final result.
+    if !finite(total) || magnitude(total) < 2.2250738585072014e-308 {
         scale = scale_of(values)
         total = corrected_product(values, values, centre, centre, scale, scale)
     }
@@ -129,6 +150,11 @@ const fn covariance_of(left: list<f64>, right: list<f64>, ddof: i64) -> f64
     let left_scale = scale_of(left)
     let right_scale = scale_of(right)
     let scaled = corrected_product(left, right, left_centre, right_centre, left_scale, right_scale) / count
+    # Opposite scale directions can be combined without overflowing or
+    # underflowing before they are applied to the normalized covariance.
+    if (left_scale < 1.0 && right_scale > 1.0) || (right_scale < 1.0 && left_scale > 1.0) {
+        return scaled * (left_scale * right_scale)
+    }
     if left_scale <= right_scale { return (scaled * left_scale) * right_scale }
     return (scaled * right_scale) * left_scale
 }

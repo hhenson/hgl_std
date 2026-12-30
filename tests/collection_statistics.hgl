@@ -8,6 +8,10 @@ fn rolling_mean3(value: f64) -> f64 => mean(last3(value))
 fn rolling_max3(value: f64) -> f64 => max(last3(value))
 fn greater(a: f64, b: f64) -> f64 => max([a, b])
 fn cross_mean(prices: dict<str, f64>) -> f64 => mean(prices)
+fn list_mean_is_nan(values: list<f64>) -> bool {
+    let result = mean(values)
+    return result != result
+}
 
 /** The beta of an asset to the market over the last three bars. */
 fn beta3(asset: f64, market: f64) -> f64 => covariance(last3(asset), last3(market)) / variance(last3(market))
@@ -81,6 +85,21 @@ test lifted {
 }
 
 /**
+A valid dynamic list is read before every position has a value. Its mean is
+NaN until the gap is filled.
+
+Rules:
+    STDCOLLECTION-21, STDCOLLECTION-22
+*/
+test dynamic_list_with_a_gap {
+    assert eval list_mean_is_nan(values: [
+        delta<list<f64>>(updated: {0: 1.0}),
+        delta<list<f64>>(updated: {2: 3.0}),
+        delta<list<f64>>(updated: {1: 2.0}),
+    ]) == [false, true, false]
+}
+
+/**
 Checks bounds, translation, scaling and covariance with the same list.
 
 Rules:
@@ -112,6 +131,12 @@ test numerical_range {
     assert mean([1e16, 1.0, -1e16]) =={rel: 1e-15} 0.3333333333333333
     assert variance{ddof: 0}([-1e154, 1e154]) =={rel: 1e-15} 1e308
     assert covariance{ddof: 0}([-1e154, 1e154], [1e154, -1e154]) =={rel: 1e-15} -1e308
+    assert mean([1e308, 1e308, -1e308, -1e308, 1e-20]) =={rel: 1e-15} 2e-21
+    assert covariance([1e16, 1.0, -1e16, -1.0], [1.0, 1.0, 1.0, -3.0]) =={rel: 1e-15} 1.3333333333333333
+
+    let smallest = 2.2250738585072014e-308 / 4503599627370496.0
+    assert variance([-1.5e-162, 1.5e-162]) == smallest
+    assert covariance{ddof: 0}([-1e308, -1e308, 1.7e308], [0.0, 0.0, smallest]) =={rel: 1e-15} 2.964393875047479e-16
 }
 
 /**
