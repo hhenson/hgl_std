@@ -205,14 +205,15 @@ not, it is silent.
 - **STDSTREAM-25.** Proposed. `ewm_variance` gives the weighted variance about that mean. With
   `bias: true` it is the weighted sum of the squared distances from the mean over the sum W of the
   weights, and the first tick gives 0.0. Otherwise that figure is multiplied by `W * W / (W * W - V)`,
-  V being the sum of the squared weights, and the first tick publishes nothing, as one value has no
-  spread.
+  V being the sum of the squared weights. With only one positive weight the correction is undefined
+  and nothing is published. This happens on the first tick and, with zero decay (`alpha: 1.0` or
+  `span: 1.0`), on every tick.
 - **STDSTREAM-26.** Proposed. Values that are all equal to v give a mean of exactly v and a variance
   of exactly 0.0, however many ticks. A NaN value makes every later result NaN: the state holds it
   and nothing is skipped (STD-21). The results are computed by an update of a fixed number of
   `f64` at each tick (West, 1979) and agree with the weighted sums written out to a relative 1e-12.
 - **STDSTREAM-27.** Proposed. Exactly one of `alpha`, `span` and `half_life` is given, with
-  `0 < alpha <= 1`, `span >= 1`, or `half_life > 0s`. Otherwise the call fails when the graph is
+  `0 < alpha <= 1`, finite `span >= 1`, or `half_life > 0s`. Otherwise the call fails when the graph is
   built, with `std.stream.ewm_decay`.
 
 ### Functions with state

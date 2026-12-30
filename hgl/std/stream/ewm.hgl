@@ -29,6 +29,19 @@ const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
     return given == 1 && good
 }
 
+# Start at the endpoint with more weight. For opposite extremes the
+# difference can overflow even though the weighted mean is finite.
+const fn ewm_average(previous: f64, value: f64, prior: f64, total: f64) -> f64 {
+    if prior == 0.0 && previous == previous { return value }
+    let off = value - previous
+    let infinity: f64 = 1.0 / 0.0
+    if off == infinity || off == -infinity {
+        return previous * (prior / total) + value / total
+    }
+    if prior < 1.0 { return value - off * (prior / total) }
+    return previous + off / total
+}
+
 /**
 The exponentially weighted mean of all values published so far.
 
@@ -88,8 +101,9 @@ export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half
         let before = at
         at = now
         let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
-        weight = decay * weight + 1.0
-        average = average + (value - average) / weight
+        let prior = decay * weight
+        weight = prior + 1.0
+        average = ewm_average(average, value, prior, weight)
         return average
     }
 }
@@ -101,10 +115,10 @@ Each new value gets weight one. Earlier weights shrink by a factor of
 `1 - alpha` per tick, with `alpha = 2 / (span + 1)` for a given span.
 With `half_life`, they halve over each such interval of evaluation time.
 
-For decay d and new value x, let m and m' be the old and new weighted
-means. The weighted sum of squared distances from the mean becomes
-`S = d * S + (x - m) * (x - m')`. The new mean lies between m and x,
-so the product is nonnegative. Equal values give exactly zero variance.
+For decay d and new value x, let m be the old mean and p the fraction
+of the new total weight held by earlier values. The weighted sum of
+squared distances becomes `S = d * S + p * (x - m) * (x - m)`.
+Equal values give exactly zero variance.
 A NaN makes every variance from then on NaN.
 
 With `bias: true`, the first tick gives zero. Otherwise the first tick
@@ -148,23 +162,51 @@ export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const 
     inject clock
     state at: datetime? = null
     state weight: f64 = 0.0
-    state weight_squares: f64 = 0.0
+    state correction: f64 = 0.0
     state average: f64 = 0.0
-    state squares: f64 = 0.0
+    state residual: f64 = 0.0
+    state population: f64 = 0.0
     when {
         let now = clock.evaluation_time
         let before = at
         at = now
         let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
-        weight = decay * weight + 1.0
-        weight_squares = decay * decay * weight_squares + 1.0
-        let off = value - average
-        average = average + off / weight
-        squares = decay * squares + off * (value - average)
-        if bias {
-            return squares / weight
+        let prior = decay * weight
+        weight = prior + 1.0
+        let fraction = prior / weight
+        let previous = average
+        let off = (value - previous) - residual
+        if prior == 0.0 {
+            # Zero weight erases finite history, but a NaN stays in both states.
+            average = ewm_average(previous, value, prior, weight)
+            residual = 0.0
+            correction = 0.0
+            population = average - average
+            if bias { return population }
+        } else {
+            # Keep the part of the mean update lost to rounding for the next
+            # deviation, especially when samples share a large common offset.
+            let base = if prior < 1.0 { value } else { previous }
+            let step = if prior < 1.0 { -off * fraction } else { residual + off / weight }
+            if off - off == 0.0 {
+                average = base + step
+                residual = (base - average) + step
+            } else {
+                average = ewm_average(previous, value, prior, weight)
+                residual = 0.0
+            }
+
+            # Track (W² - V) / W directly, even when W rounds to 1.
+            let divisor = decay * correction + 2.0
+            correction = fraction * divisor
+
+            # S / W = fraction * (old population variance + off² / W).
+            # For S / correction, cancel fraction first and scale each
+            # term before multiplying so neither S * W nor off² is needed.
+            let old_population = population
+            population = fraction * old_population + (fraction * off) * (off / weight)
+            if bias { return population }
+            return old_population * (weight / divisor) + (off / divisor) * off
         }
-        let spread = weight * weight - weight_squares
-        if spread > 0.0 { return squares * weight / spread }
     }
 }

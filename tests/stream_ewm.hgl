@@ -22,11 +22,18 @@ fn mean_is_nan(value: f64) -> bool => not_a_number(ewm_mean{alpha: 0.5}(value))
 fn var_half(value: f64) -> f64 => ewm_variance{alpha: 0.5}(value)
 fn var_half_biased(value: f64) -> f64 => ewm_variance{alpha: 0.5, bias: true}(value)
 fn var_time(value: f64) -> f64 => ewm_variance{half_life: 2s}(value)
+fn mean_one(value: f64) -> f64 => ewm_mean{alpha: 1.0}(value)
+fn var_one(value: f64) -> f64 => ewm_variance{alpha: 1.0}(value)
+fn var_span_one(value: f64) -> f64 => ewm_variance{span: 1.0}(value)
+fn biased_one(value: f64) -> f64 => ewm_variance{alpha: 1.0, bias: true}(value)
+fn mean_one_nan(value: f64) -> bool => not_a_number(mean_one(value))
+fn biased_one_nan(value: f64) -> bool => not_a_number(biased_one(value))
 fn none_given(value: f64) -> f64 => ewm_mean(value)
 fn two_given(value: f64) -> f64 => ewm_mean{alpha: 0.5, span: 3.0}(value)
 fn alpha_zero(value: f64) -> f64 => ewm_mean{alpha: 0.0}(value)
 fn alpha_above_one(value: f64) -> f64 => ewm_variance{alpha: 1.5}(value)
 fn span_below_one(value: f64) -> f64 => ewm_mean{span: 0.5}(value)
+fn infinite_span(value: f64) -> f64 => ewm_mean{span: 1.0 / 0.0}(value)
 fn no_half_life(value: f64) -> f64 => ewm_mean{half_life: 0s}(value)
 
 /** The use case: the spread between a fast and a slow average of a price. */
@@ -75,6 +82,41 @@ test ewm_by_time {
     assert all_close(tick_values(found), [1.0, 1.6666666666666667, 2.7989898732233307, 6.231625909141708])
     let spread = eval var_time(value: [1s: 1.0, 3s: 2.0, 4s: 4.0, 8s: 8.0])
     assert all_close(tick_values(spread), [0.5, 2.3882650037287254, 12.633342770859107])
+    # After 60 half-lives the old weight is positive even though 1 + 2^-60 rounds to 1.
+    assert all_close(tick_values(eval var_time(value: [1s: 0.0, 121s: 1.0])), [0.5])
+}
+
+/**
+Zero decay keeps just the new finite sample and leaves the correction
+undefined at both endpoints. A NaN still propagates.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-25, STDSTREAM-26, STDSTREAM-27
+*/
+test ewm_zero_decay {
+    assert eval mean_one(value: [1e16, 1.0]) == [1e16, 1.0]
+    assert eval biased_one(value: [1e16, 1.0]) == [0.0, 0.0]
+    assert tick_offsets(eval var_one(value: [1e16, 1.0])) == []
+    assert tick_offsets(eval var_span_one(value: [1e16, 1.0])) == []
+    assert eval mean_one_nan(value: [0.0 / 0.0, 1.0]) == [true, true]
+    assert eval biased_one_nan(value: [0.0 / 0.0, 1.0]) == [true, true]
+}
+
+/**
+Opposite extremes have a finite mean. Large offsets preserve unit
+differences, and scaling the variance keeps a large finite result.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-25, STDSTREAM-26
+*/
+test ewm_large_values {
+    assert all_close(tick_values(eval mean_half(value: [1e308, -1e308])), [1e308, -3.333333333333333e307])
+    # Subtracting 2^52 from every sample gives [0, 1, 1] with the same variances.
+    let corrected = eval var_half(value: [4503599627370496.0, 4503599627370497.0, 4503599627370497.0])
+    let biased = eval var_half_biased(value: [4503599627370496.0, 4503599627370497.0, 4503599627370497.0])
+    assert all_close(tick_values(corrected), [0.5, 3.0 / 14.0])
+    assert all_close(tick_values(biased), [0.0, 2.0 / 9.0, 6.0 / 49.0])
+    assert all_close(tick_values(eval var_half(value: [0.0, 0.0, 1.6e154])), [0.0, 1.0971428571428572e308])
 }
 
 /**
@@ -90,5 +132,6 @@ test ewm_settings {
     assert raises("std.stream.ewm_decay") { eval alpha_zero(value: [1.0]) }
     assert raises("std.stream.ewm_decay") { eval alpha_above_one(value: [1.0]) }
     assert raises("std.stream.ewm_decay") { eval span_below_one(value: [1.0]) }
+    assert raises("std.stream.ewm_decay") { eval infinite_span(value: [1.0]) }
     assert raises("std.stream.ewm_decay") { eval no_half_life(value: [1.0]) }
 }
