@@ -1,0 +1,45 @@
+module std.math part number
+
+/**
+Reports whether a value is NaN.
+
+Returns true for a NaN and false for every other `f64`, including both infinities.
+On a connection, the function is lifted and evaluated at each tick of `value`.
+
+Args:
+    value: The value to check.
+
+Returns:
+    Whether `value` is NaN.
+
+Examples:
+    ~~~hgl
+    assert is_nan(0.0 / 0.0)
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-23
+*/
+export const fn is_nan(value: f64) -> bool => value != value
+
+/**
+Reports whether a value is finite.
+
+Returns true when `value` is neither a NaN nor an infinity.
+On a connection, the function is lifted and evaluated at each tick of `value`.
+
+Args:
+    value: The value to check.
+
+Returns:
+    Whether `value` is finite.
+
+Examples:
+    ~~~hgl
+    assert !is_finite(1.0 / 0.0)
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-24
+*/
+export const fn is_finite(value: f64) -> bool => value - value == 0.0
