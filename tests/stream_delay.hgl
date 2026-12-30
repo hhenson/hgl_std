@@ -1,0 +1,96 @@
+module std_tests.stream_delay
+
+use std.stream::{delay}
+use std.testing::{tick_offsets, tick_values}
+
+fn later2(value: i64) -> i64 => delay{by: 2us}(value)
+fn later5(value: i64) -> i64 => delay{by: 5us}(value)
+fn words(value: str) -> str => delay{by: 3us}(value)
+fn maybe(value: i64?) -> i64? => delay<i64?>{by: 1us}(value)
+fn later2_f64(value: f64) -> f64 => delay{by: 2us}(value)
+fn all_later(prices: dict<str, f64>) -> dict<str, f64> => map(later2_f64, prices)
+fn no_delay(value: i64) -> i64 => delay{by: 0s}(value)
+fn backwards(value: i64) -> i64 => delay{by: -1s}(value)
+
+/** The use case: the price five minutes ago, and the change over five minutes. */
+fn five_minutes_ago(price: f64) -> f64 => delay{by: 5m}(price)
+fn change_over_five_minutes(price: f64) -> f64 => price - delay{by: 5m}(price)
+
+/**
+Every tick is delayed, including equal values and nulls. An input tick
+can arrive in the same cycle as an earlier value is due.
+
+Rules:
+    STDSTREAM-31
+
+Status:
+    proposed
+*/
+test delayed {
+    # STDSTREAM-31: each tick again, two steps later; an equal value is a tick; a cycle with none adds none
+    assert eval later2(value: [1, 2, _, 3, 3]) == [_, _, 1, 2, _, 3, 3]
+    # a tick that meets the delayed tick of an earlier one: both are served, in order
+    assert eval later2(value: [1, 2, 3, 4]) == [_, _, 1, 2, 3, 4]
+    assert eval later5(value: [1, 2, 3, 4, 5, 6, 7, 8, 9]) == [_, _, _, _, _, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert eval words(value: ["a", _, _, "b"]) == [_, _, _, "a", _, _, "b"]
+    # a published null is a value
+    assert eval maybe(value: [null, 1]) == [_, null, 1]
+}
+
+/**
+Irregular price ticks give the price five minutes ago and the change over
+five minutes at the expected evaluation times.
+
+Rules:
+    STDSTREAM-31
+
+Status:
+    proposed
+*/
+test five_minutes {
+    # STDSTREAM-31: on irregular ticks, by the evaluation time alone
+    let found = eval five_minutes_ago(price: [1s: 10.0, 2m: 11.0, 6m: 12.5])
+    assert tick_values(found) == [10.0, 11.0, 12.5]
+    assert tick_offsets(found) == [5m + 1s, 7m, 11m]
+    # at 6m the price five minutes ago is still the first one; at 7m it is the second
+    let change = eval change_over_five_minutes(price: [1s: 10.0, 2m: 11.0, 6m: 12.5])
+    assert tick_values(change) == [1.0, 2.5, 1.5, 0.0]
+    assert tick_offsets(change) == [5m + 1s, 6m, 7m, 11m]
+}
+
+/**
+Zero and negative durations raise the delay duration error at graph build time.
+
+Rules:
+    STDSTREAM-32
+
+Status:
+    proposed
+*/
+test delay_duration {
+    # STDSTREAM-32
+    assert raises("std.stream.delay_duration") { eval no_delay(value: [1]) }
+    assert raises("std.stream.delay_duration") { eval backwards(value: [1]) }
+}
+
+/**
+A key removed when a value is due loses its pending values. If it returns,
+its first new value waits the full delay.
+
+Rules:
+    STDSTREAM-31, STDSTREAM-33
+
+Status:
+    proposed
+*/
+test a_key_that_leaves_drops_what_waits {
+    # STDSTREAM-31, 33: "a" publishes 1.0 and 2.0 and leaves in the cycle in which 1.0 is due, so neither
+    # is published; it returns with 5.0, which comes two steps later as a first value
+    assert eval all_later(prices: [
+        {"a": 1.0, "b": 10.0},
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"a": 5.0}),
+        delta<dict<str, f64>>(updated: {"b": 20.0}),
+    ]) == [_, _, {"b": 10.0}, _, _, {"a": 5.0, "b": 10.0}, {"a": 5.0, "b": 20.0}]
+}
