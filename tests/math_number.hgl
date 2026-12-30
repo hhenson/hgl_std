@@ -1,0 +1,49 @@
+module std_tests.math_number
+
+use std.math::{is_finite, is_nan}
+use std.stream::{cumulative_sum}
+
+/** The use case: only values that are numbers reach what follows. */
+fn finite_only(value: f64) -> f64 {
+    when is_finite(value) { return value }
+}
+
+fn total_of_numbers(value: f64) -> f64 => cumulative_sum(finite_only(value))
+
+fn flagged(value: f64) -> bool => is_nan(value)
+
+/**
+`is_nan` is true of a NaN alone, and `is_finite` of every number that is neither a
+NaN nor an infinity.
+
+Rules:
+    STDMATH-23, STDMATH-24
+*/
+test number_tests {
+    let nan = 0.0 / 0.0
+    let infinity = 1.0 / 0.0
+    assert is_nan(nan)
+    assert !is_nan(0.0)
+    assert !is_nan(infinity)
+    assert !is_nan(-infinity)
+    assert is_finite(0.0)
+    assert is_finite(-0.0)
+    assert is_finite(1.7976931348623157e308)
+    assert is_finite(5e-324)
+    assert !is_finite(nan)
+    assert !is_finite(infinity)
+    assert !is_finite(-infinity)
+}
+
+/**
+Lifted, each is evaluated at every tick of its input; and a program keeps what is
+no number away from a sum.
+
+Rules:
+    STDMATH-23, STDMATH-24
+*/
+test number_tests_on_a_stream {
+    let nan = 0.0 / 0.0
+    assert eval flagged(value: [1.0, nan, _, 2.0]) == [false, true, _, false]
+    assert eval total_of_numbers(value: [1.0, nan, 1.0 / 0.0, 2.0]) == [1.0, _, _, 3.0]
+}
