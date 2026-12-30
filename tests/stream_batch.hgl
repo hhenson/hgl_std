@@ -9,7 +9,8 @@ const fn not_a_number(value: f64) -> bool => value != value
 fn gathered(beat: bool, value: i64) -> atomic<list<i64>> => batch(beat, value)
 fn words(beat: bool, word: str) -> atomic<list<str>> => batch(beat, word)
 fn maybe(beat: bool, value: i64?) -> atomic<list<i64?>> => batch(beat, value)
-fn counted(beat: bool, value: i64) -> i64 => len(batch(beat, value))
+const fn count_members(values: list<i64>) -> i64 => len(values)
+fn counted(beat: bool, value: i64) -> i64 => count_members(batch(beat, value))
 
 /** The use case: the high, the low and the volume of each bar of trades. */
 fn bar_high(bar: bool, price: f64) -> f64 => max(batch(bar, price))

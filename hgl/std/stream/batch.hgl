@@ -29,14 +29,14 @@ Validity:
     Valid from the first tick of `trigger`, even before `value` publishes.
 
 Examples:
+    With `max` and `sum` from `std.collection`, use
+    `max(batch(bar, price))` for the high and `sum(batch(bar, size))`
+    for the volume of each bar.
+
     ~~~hgl
-    use std.collection::{max, sum}
+    fn gathered(beat: bool, value: i64) -> atomic<list<i64>> => batch(beat, value)
 
-    fn bar_high(bar: bool, price: f64) -> f64 => max(batch(bar, price))
-    fn bar_volume(bar: bool, size: f64) -> f64 => sum(batch(bar, size))
-
-    assert eval bar_high(bar: [_, _, true, _, _, true], price: [10.0, 12.0, 11.0, 9.0, _, _]) == [_, _, 12.0, _, _, 11.0]
-    assert eval bar_volume(bar: [_, _, true, _, _, true, true, true], size: [1.0, 2.0, 4.0, 8.0, _, _, _, _]) == [_, _, 3.0, _, _, 12.0, 0.0, 0.0]
+    assert eval gathered(beat: [_, _, true, _, true], value: [1, 2, _, 3, _]) == [_, _, [1, 2], _, [3]]
     ~~~
 
 Rules:
