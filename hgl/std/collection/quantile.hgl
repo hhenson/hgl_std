@@ -5,32 +5,35 @@ const fn between(low: f64, high: f64, along: f64) -> f64 {
     if along <= 0.0 || low == high { return low }
     if along >= 1.0 { return high }
     let step = high - low
-    # Weigh the members directly when the distance cannot be represented.
-    if step - step != 0.0 { return low * (1.0 - along) + high * along }
+    # Weigh the members directly if the distance overflows or if rounding it
+    # across zero would lose a residual that can survive cancellation.
+    if !finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
+        return low * (1.0 - along) + high * along
+    }
     let found = low + along * step
     if found > high { return high }
     return found
 }
 
-# Definition 8, written so q = 0.5 gives (n + 1) / 2 exactly.
-const fn unbiased_place(count: f64, q: f64) -> f64 => count * q + (q + 1.0) / 3.0
+# Zero-based definition 8, written so q = 0.5 gives (n - 1) / 2 exactly.
+const fn unbiased_place(count: f64, q: f64) -> f64 => count * q + (q - 2.0) / 3.0
 
-# Definition 7, the NumPy default: 1 + (n - 1) q.
-const fn numpy_place(count: f64, q: f64) -> f64 => count * q + (1.0 - q)
+# Zero-based definition 7. Adding one first could round a small positive place to the endpoint.
+const fn numpy_place(count: f64, q: f64) -> f64 => (count - 1.0) * q
 
 const fn quantile_of(values: list<f64>, q: f64, place_of: const fn(f64, f64) -> f64) -> f64
     expect q >= 0.0 && q <= 1.0 raises "std.collection.quantile_range"
 {
     let n = len(values)
-    if n == 0 { return 0.0 / 0.0 }
+    if n == 0 { return no_number() }
     for value in values { if value != value { return value } }
     let order = ascending_positions(values)
     let count = convert<f64>(n)
     let place = place_of(count, q)
-    if place <= 1.0 { return values[order[0]] }
-    if place >= count { return values[order[n - 1]] }
+    if place <= 0.0 { return values[order[0]] }
+    if place >= count - 1.0 { return values[order[n - 1]] }
     let below = convert<i64>(place, rounding: .floor)
-    return between(values[order[below - 1]], values[order[below]], place - convert<f64>(below))
+    return between(values[order[below]], values[order[below + 1]], place - convert<f64>(below))
 }
 
 const fn quantile_dict<K>(values: dict<K, f64>, q: f64, place_of: const fn(f64, f64) -> f64) -> f64
