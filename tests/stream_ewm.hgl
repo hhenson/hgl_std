@@ -1,0 +1,94 @@
+module std_tests.stream_ewm
+
+use std.stream::{ewm_mean, ewm_variance}
+use std.testing::{tick_offsets, tick_values}
+
+# A whole trace cannot be compared with a tolerance yet, so the values are compared one by one.
+const fn all_close(found: list<f64>, wanted: list<f64>) -> bool {
+    if len(found) != len(wanted) { return false }
+    for i in 0..<len(found) {
+        if !(found[i] =={rel: 1e-12} wanted[i]) { return false }
+    }
+    return true
+}
+
+const fn not_a_number(value: f64) -> bool => value != value
+
+fn mean_half(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
+fn mean_span3(value: f64) -> f64 => ewm_mean{span: 3.0}(value)
+fn mean_quarter(value: f64) -> f64 => ewm_mean{alpha: 0.25}(value)
+fn mean_time(value: f64) -> f64 => ewm_mean{half_life: 2s}(value)
+fn mean_is_nan(value: f64) -> bool => not_a_number(ewm_mean{alpha: 0.5}(value))
+fn var_half(value: f64) -> f64 => ewm_variance{alpha: 0.5}(value)
+fn var_half_biased(value: f64) -> f64 => ewm_variance{alpha: 0.5, bias: true}(value)
+fn var_time(value: f64) -> f64 => ewm_variance{half_life: 2s}(value)
+fn none_given(value: f64) -> f64 => ewm_mean(value)
+fn two_given(value: f64) -> f64 => ewm_mean{alpha: 0.5, span: 3.0}(value)
+fn alpha_zero(value: f64) -> f64 => ewm_mean{alpha: 0.0}(value)
+fn alpha_above_one(value: f64) -> f64 => ewm_variance{alpha: 1.5}(value)
+fn span_below_one(value: f64) -> f64 => ewm_mean{span: 0.5}(value)
+fn no_half_life(value: f64) -> f64 => ewm_mean{half_life: 0s}(value)
+
+/** The use case: the spread between a fast and a slow average of a price. */
+fn macd(price: f64) -> f64 => ewm_mean{span: 3.0}(price) - ewm_mean{alpha: 0.25}(price)
+
+/**
+Per-tick weights give the expected means, both variances and the MACD line.
+Quiet cycles leave weights alone, equal inputs stay exact and a NaN persists.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-25, STDSTREAM-26
+*/
+test ewm {
+    # STDSTREAM-23, 24: weights 1, 1/2, 1/4, 1/8 for alpha 0.5; a span of 3 is the same
+    assert all_close(tick_values(eval mean_half(value: [1.0, 2.0, 4.0, 8.0])), [1.0, 1.6666666666666667, 3.0, 5.666666666666667])
+    assert all_close(tick_values(eval mean_span3(value: [1.0, 2.0, 4.0, 8.0])), [1.0, 1.6666666666666667, 3.0, 5.666666666666667])
+    assert all_close(tick_values(eval mean_quarter(value: [1.0, 2.0, 4.0, 8.0])), [1.0, 1.5714285714285714, 2.6216216216216215, 4.588571428571429])
+    # a cycle without a tick is not a tick: nothing is published and nothing decays
+    assert all_close(tick_values(eval mean_half(value: [1.0, _, 3.0])), [1.0, 2.3333333333333335])
+    assert tick_offsets(eval mean_half(value: [1.0, _, 3.0])) == [0us, 2us]
+
+    # STDSTREAM-25: nothing at the first tick; with bias, 0.0 there
+    assert all_close(tick_values(eval var_half(value: [1.0, 2.0, 4.0, 8.0])), [0.5, 2.5, 11.071428571428571])
+    assert tick_offsets(eval var_half(value: [1.0, 2.0, 4.0, 8.0])) == [1us, 2us, 3us]
+    assert all_close(tick_values(eval var_half_biased(value: [1.0, 2.0, 4.0, 8.0])), [0.0, 0.2222222222222222, 1.4285714285714286, 6.888888888888889])
+
+    # STDSTREAM-26: equal values, exactly; a NaN stays
+    assert eval mean_half(value: [0.1, 0.1, 0.1, 0.1]) == [0.1, 0.1, 0.1, 0.1]
+    assert eval var_half(value: [0.1, 0.1, 0.1]) == [_, 0.0, 0.0]
+    assert eval mean_is_nan(value: [1.0, 0.0 / 0.0, 2.0, 3.0]) == [false, true, true, true]
+
+    # the use case
+    assert all_close(tick_values(eval macd(price: [1.0, 2.0, 4.0, 8.0])), [0.0, 0.09523809523809534, 0.3783783783783785, 1.078095238095238])
+}
+
+/**
+Irregular gaps decay both the mean and the corrected variance according
+to elapsed evaluation time, including a gap of half a half-life.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-25, STDSTREAM-26
+*/
+test ewm_by_time {
+    # STDSTREAM-24: half life 2 s; gaps of 2 s, 1 s and 4 s shrink earlier weights by 1/2, 0.7071..., 1/4
+    let found = eval mean_time(value: [1s: 1.0, 3s: 2.0, 4s: 4.0, 8s: 8.0])
+    assert all_close(tick_values(found), [1.0, 1.6666666666666667, 2.7989898732233307, 6.231625909141708])
+    let spread = eval var_time(value: [1s: 1.0, 3s: 2.0, 4s: 4.0, 8s: 8.0])
+    assert all_close(tick_values(spread), [0.5, 2.3882650037287254, 12.633342770859107])
+}
+
+/**
+Missing, conflicting and out-of-range decay settings fail at graph build time.
+
+Rules:
+    STDSTREAM-27
+*/
+test ewm_settings {
+    # STDSTREAM-27
+    assert raises("std.stream.ewm_decay") { eval none_given(value: [1.0]) }
+    assert raises("std.stream.ewm_decay") { eval two_given(value: [1.0]) }
+    assert raises("std.stream.ewm_decay") { eval alpha_zero(value: [1.0]) }
+    assert raises("std.stream.ewm_decay") { eval alpha_above_one(value: [1.0]) }
+    assert raises("std.stream.ewm_decay") { eval span_below_one(value: [1.0]) }
+    assert raises("std.stream.ewm_decay") { eval no_half_life(value: [1.0]) }
+}

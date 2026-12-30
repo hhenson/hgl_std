@@ -1,7 +1,6 @@
 # std.stream
 
-Status: STDSTREAM-1 to STDSTREAM-22 and STDSTREAM-28; 23 to 27 are kept for exponentially weighted
-statistics. Rules marked **agreed** restate the
+Status: STDSTREAM-1 to STDSTREAM-28. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
 2026-12-11; the rest are **proposed**. `cumulative_sum` and `sample` are
 declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
@@ -187,6 +186,34 @@ not, it is silent.
 - **STDSTREAM-22.** Proposed. Where both comparisons hold (`high <= value <= low`), the result
   is false. Where neither holds, it keeps its previous value. The limits are inputs and may
   change while the program runs.
+
+### ewm_mean and ewm_variance
+
+`fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half_life: duration? = null}(value: f64) -> f64`
+
+`fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const half_life: duration? = null, const bias: bool = false}(value: f64) -> f64`
+
+- **STDSTREAM-23.** Proposed. `ewm_mean` gives, at each tick of `value`, the weighted mean of every
+  value published so far. The newest value has the weight one, and at each tick the weight of every
+  earlier value is multiplied by the decay of STDSTREAM-24. The first tick gives that value itself.
+  This is the default of pandas and Polars (`adjust=True`), and not the recursion
+  `y = (1 - alpha) * y + alpha * x`, which weighs the first value more.
+- **STDSTREAM-24.** Proposed. The decay is `1 - alpha`; with `span`, `1 - 2 / (span + 1)`; with
+  `half_life`, 0.5 to the power of the time since the tick before divided by `half_life`. With
+  `alpha` or `span` time plays no part. With `half_life` only the evaluation time is read, so a run
+  in simulation and one in real time over the same ticks give the same result.
+- **STDSTREAM-25.** Proposed. `ewm_variance` gives the weighted variance about that mean. With
+  `bias: true` it is the weighted sum of the squared distances from the mean over the sum W of the
+  weights, and the first tick gives 0.0. Otherwise that figure is multiplied by `W * W / (W * W - V)`,
+  V being the sum of the squared weights, and the first tick publishes nothing, as one value has no
+  spread.
+- **STDSTREAM-26.** Proposed. Values that are all equal to v give a mean of exactly v and a variance
+  of exactly 0.0, however many ticks. A NaN value makes every later result NaN: the state holds it
+  and nothing is skipped (STD-21). The results are computed by an update of a fixed number of
+  `f64` at each tick (West, 1979) and agree with the weighted sums written out to a relative 1e-12.
+- **STDSTREAM-27.** Proposed. Exactly one of `alpha`, `span` and `half_life` is given, with
+  `0 < alpha <= 1`, `span >= 1`, or `half_life > 0s`. Otherwise the call fails when the graph is
+  built, with `std.stream.ewm_decay`.
 
 ### Functions with state
 

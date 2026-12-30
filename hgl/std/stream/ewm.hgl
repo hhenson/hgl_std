@@ -1,0 +1,170 @@
+module std.stream part ewm
+
+use std.math::{exp, ln}
+
+# By how much every earlier weight shrinks at a tick `gap` after the one before.
+const fn ewm_decay(gap: duration, alpha: f64?, span: f64?, half_life: duration?) -> f64 {
+    if alpha != null { return 1.0 - alpha }
+    if span != null { return 1.0 - 2.0 / (span + 1.0) }
+    if half_life != null { return exp(ln(0.5) * (gap / half_life)) }
+    return 0.0
+}
+
+# Exactly one is given, and it is in range. A NaN fails every comparison, so it is refused.
+const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
+    var given = 0
+    var good = true
+    if alpha != null {
+        given += 1
+        good = good && alpha > 0.0 && alpha <= 1.0
+    }
+    if span != null {
+        given += 1
+        good = good && span >= 1.0 && span - span == 0.0
+    }
+    if half_life != null {
+        given += 1
+        good = good && half_life > 0s
+    }
+    return given == 1 && good
+}
+
+/**
+The exponentially weighted mean of all values published so far.
+
+Each new value gets weight one. Earlier weights shrink by a factor of
+`1 - alpha` per tick, with `alpha = 2 / (span + 1)` for a given span.
+With `half_life`, they halve over each such interval of evaluation time.
+The first tick gives the value itself. The first few means differ from
+the recursion `y = (1 - alpha) * y + alpha * x`, which gives the first
+value extra weight.
+
+For decay d and new value x, the total weight becomes `W = d * W + 1`.
+The mean moves from m to `m + (x - m) / W`. Equal values therefore keep
+their exact mean. A NaN makes this and every later mean NaN.
+
+Wilder's smoothing over N uses `alpha: 1.0 / N`. The RiskMetrics variance
+of returns r is `ewm_mean{alpha: 0.06}(r * r)`. Once core declares `sqrt`,
+the standard deviation is `sqrt` of the variance from `ewm_variance`.
+
+Args:
+    alpha: The fraction of each earlier weight lost per tick, in (0, 1].
+    span: A finite span of at least one tick.
+    half_life: Positive evaluation time over which a weight halves.
+    value: The stream to average.
+
+Returns:
+    The weighted sum of the values divided by the sum of their weights.
+
+Ticks:
+    At each tick of `value`.
+
+Validity:
+    Valid from the first tick of `value`.
+
+Failures:
+    `std.stream.ewm_decay` at graph build time unless exactly one of
+    `alpha`, `span` and `half_life` is given and in range.
+
+Examples:
+    ~~~hgl
+    fn smooth(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
+
+    assert eval smooth(value: [0.5, 0.5, 0.5]) == [0.5, 0.5, 0.5]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-23, STDSTREAM-24, STDSTREAM-25, STDSTREAM-26, STDSTREAM-27, STDSTREAM-28
+*/
+export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half_life: duration? = null}(value: f64) -> f64
+    expect ewm_settings(alpha, span, half_life) raises "std.stream.ewm_decay"
+{
+    inject clock
+    state at: datetime? = null
+    state weight: f64 = 0.0
+    state average: f64 = 0.0
+    when {
+        let now = clock.evaluation_time
+        let before = at
+        at = now
+        let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
+        weight = decay * weight + 1.0
+        average = average + (value - average) / weight
+        return average
+    }
+}
+
+/**
+The exponentially weighted variance of all values published so far.
+
+Each new value gets weight one. Earlier weights shrink by a factor of
+`1 - alpha` per tick, with `alpha = 2 / (span + 1)` for a given span.
+With `half_life`, they halve over each such interval of evaluation time.
+
+For decay d and new value x, let m and m' be the old and new weighted
+means. The weighted sum of squared distances from the mean becomes
+`S = d * S + (x - m) * (x - m')`. The new mean lies between m and x,
+so the product is nonnegative. Equal values give exactly zero variance.
+A NaN makes every variance from then on NaN.
+
+With `bias: true`, the first tick gives zero. Otherwise the first tick
+publishes nothing because a single value has no spread.
+
+Args:
+    alpha: The fraction of each earlier weight lost per tick, in (0, 1].
+    span: A finite span of at least one tick.
+    half_life: Positive evaluation time over which a weight halves.
+    bias: If true, omit the correction for the weights.
+    value: The stream whose variance to measure.
+
+Returns:
+    With total weight W and sum of squared weights V, the variance is
+    `S / W` with `bias: true`. Otherwise multiply it by `W * W / (W * W - V)`.
+
+Ticks:
+    From the second tick of `value` whenever `W * W - V` is positive.
+    With `bias: true`, at every tick from the first.
+
+Validity:
+    Valid from the first published variance.
+
+Failures:
+    `std.stream.ewm_decay` at graph build time unless exactly one of
+    `alpha`, `span` and `half_life` is given and in range.
+
+Examples:
+    ~~~hgl
+    fn spread(value: f64) -> f64 => ewm_variance{span: 3.0}(value)
+
+    assert eval spread(value: [0.5, 0.5, 0.5]) == [_, 0.0, 0.0]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-23, STDSTREAM-24, STDSTREAM-25, STDSTREAM-26, STDSTREAM-27, STDSTREAM-28
+*/
+export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const half_life: duration? = null, const bias: bool = false}(value: f64) -> f64
+    expect ewm_settings(alpha, span, half_life) raises "std.stream.ewm_decay"
+{
+    inject clock
+    state at: datetime? = null
+    state weight: f64 = 0.0
+    state weight_squares: f64 = 0.0
+    state average: f64 = 0.0
+    state squares: f64 = 0.0
+    when {
+        let now = clock.evaluation_time
+        let before = at
+        at = now
+        let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
+        weight = decay * weight + 1.0
+        weight_squares = decay * decay * weight_squares + 1.0
+        let off = value - average
+        average = average + off / weight
+        squares = decay * squares + off * (value - average)
+        if bias {
+            return squares / weight
+        }
+        let spread = weight * weight - weight_squares
+        if spread > 0.0 { return squares * weight / spread }
+    }
+}
