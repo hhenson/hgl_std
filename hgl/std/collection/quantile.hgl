@@ -17,23 +17,25 @@ const fn between(low: f64, high: f64, along: f64) -> f64 {
     return found
 }
 
-# Split a factor at 27 bits to recover the rounding error in its product.
-const fn quantile_high_part(value: f64) -> f64 {
-    let split = 134217729.0 * value
-    return split - (split - value)
-}
-
-# Near the first member, retain the low part of (3n + 1) q before dividing.
-# The sign of its difference from 2 determines whether to interpolate.
+# Near the first member, sum the power-of-two multiples of q selected by
+# the bits of 3n + 1. Doubling is exact, and the addition residuals are
+# restored after subtracting 2 so rounding cannot hide the boundary sign.
 const fn unbiased_first_place(count: f64, q: f64) -> f64 {
-    let factor = 3.0 * count + 1.0
-    let product = factor * q
-    let high_factor = quantile_high_part(factor)
-    let high_q = quantile_high_part(q)
-    let low_factor = factor - high_factor
-    let low_q = q - high_q
-    let remainder = ((product - high_factor * high_q) - low_factor * high_q) - high_factor * low_q
-    return ((product - 2.0) + (low_factor * low_q - remainder)) / 3.0
+    var remaining = 3.0 * count + 1.0
+    var term = q
+    var total = 0.0
+    var correction = 0.0
+    while remaining > 0.0 {
+        let half = convert<f64>(convert<i64>(remaining * 0.5, rounding: .floor))
+        if remaining != 2.0 * half {
+            let next = total + term
+            correction += addition_error(total, term, next)
+            total = next
+        }
+        remaining = half
+        term *= 2.0
+    }
+    return ((total - 2.0) + correction) / 3.0
 }
 
 # Zero-based definition 8, written so q = 0.5 gives (n - 1) / 2 exactly.
