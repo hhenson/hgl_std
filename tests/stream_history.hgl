@@ -1,0 +1,88 @@
+module std_tests.stream_history
+
+use std.stream::{cumulative_max, cumulative_min, dedup, hysteresis, lag}
+use std.testing::{tick_offsets}
+
+const fn not_a_number(value: f64) -> bool => value != value
+
+fn high_is_nan(value: f64) -> bool => not_a_number(cumulative_max(value))
+fn low_is_nan(value: f64) -> bool => not_a_number(cumulative_min(value))
+fn back2(value: i64) -> i64 => lag{n: 2}(value)
+# Pin T so the whole nullable value is used at each tick.
+fn lag_nullable(value: i64?) -> i64? => lag<i64?>(value)
+fn dedup_nullable(value: i64?) -> i64? => dedup<i64?>(value)
+fn change(price: f64) -> f64 => price - lag(price)
+fn band(value: f64) -> bool => hysteresis(value, 1.0, 2.0)
+fn decided(value: f64) -> bool => dedup(hysteresis(value, 1.0, 2.0))
+
+/** The use case: the fall of a value from its highest so far, as a fraction. */
+fn drawdown(value: f64) -> f64 => 1.0 - value / cumulative_max(value)
+
+/** On once the fall reaches a quarter, off once it is back within an eighth; changes only. */
+fn breached(value: f64) -> bool => dedup(hysteresis(drawdown(value), 0.125, 0.25))
+
+/**
+Checks tick history, equality, running extremes and switching at changing limits.
+
+Rules:
+    STDSTREAM-16, STDSTREAM-18, STDSTREAM-19, STDSTREAM-20, STDSTREAM-21, STDSTREAM-22
+*/
+test history {
+    let nan = 0.0 / 0.0
+
+    # STDSTREAM-16: every tick counts, an equal value too; a silent cycle does not
+    assert eval lag(value: [1, 2, _, 3, 3]) == [_, 1, _, 2, 3]
+    assert eval back2(value: [1, 2, 3, 4]) == [_, _, 1, 2]
+    assert eval lag(value: ["a", "b"]) == [_, "a"]
+    assert eval lag_nullable(value: [1, null, _, 2, 3]) == [_, 1, _, null, 2]
+    assert eval change(price: [10.0, 10.5, 10.5, 9.0]) == [_, 0.5, 0.0, -1.5]
+
+    # STDSTREAM-18
+    assert eval dedup(value: [1, 1, 2, 2, 1]) == [1, _, 2, _, 1]
+    assert eval dedup(value: [true, true, false]) == [true, _, false]
+    assert eval dedup_nullable(value: [null, null, 2]) == [null, _, 2]
+    # a NaN equals nothing, so each one passes: four ticks in, four out
+    assert tick_offsets(eval dedup(value: [1.0, nan, nan, 1.0])) == [0us, 1us, 2us, 3us]
+
+    # STDSTREAM-19, 20
+    assert eval cumulative_max(value: [1, 3, 2, 3, 5]) == [1, 3, 3, 3, 5]
+    assert eval cumulative_min(value: [2.0, 3.0, 1.0, 1.5]) == [2.0, 2.0, 1.0, 1.0]
+    assert eval high_is_nan(value: [1.0, nan, 5.0]) == [false, true, true]
+    assert eval low_is_nan(value: [1.0, nan, 0.5]) == [false, true, true]
+
+    # STDSTREAM-21, 22
+    assert eval band(value: [0.0, 1.5, 2.0, 1.5, 1.0, 1.5, 3.0]) == [false, false, true, true, false, false, true]
+    assert eval decided(value: [0.0, 1.5, 2.0, 1.5, 1.0, 1.5, 3.0]) == [false, _, true, _, false, _, true]
+    assert eval band(value: [3.0, nan, 0.0]) == [true, true, false]
+    # A NaN limit holds the decision even when the other comparison would switch it.
+    assert eval hysteresis(value: [0.0, 3.0, 3.0, 0.0], low: [1.0, nan, 1.0, 1.0], high: [2.0, 2.0, 2.0, nan]) == [false, false, true, true]
+    # Nothing publishes before all three inputs are valid.
+    assert eval hysteresis(value: [_, 5, 5], low: [1, _, 6], high: [_, 3, 9]) == [_, true, false]
+    # Each limit can switch the decision while value is silent.
+    assert eval hysteresis(value: [5, _, _], low: [1, _, 6], high: [7, 4, _]) == [false, true, false]
+    # where both comparisons hold, off
+    assert eval hysteresis(value: [2], low: [2], high: [2]) == [false]
+}
+
+/**
+Checks the graph-build failure for a lag of zero ticks.
+
+Rules:
+    STDSTREAM-17
+*/
+test lag_count {
+    # STDSTREAM-17
+    assert raises("std.stream.lag_count") { eval lag{n: 0}(value: [1]) }
+}
+
+/**
+Checks drawdown from the running high and reports only changes in the breach decision.
+
+Rules:
+    STDSTREAM-18, STDSTREAM-19, STDSTREAM-21
+*/
+test drawdown_limit {
+    # STDSTREAM-19, 21: highs 8, 16, 16, 16, 16, 16, 16; falls 0, 0, 3/16, 1/4, 3/16, 1/8, 0
+    assert eval drawdown(value: [8.0, 16.0, 12.0, 32.0]) == [0.0, 0.0, 0.25, 0.0]
+    assert eval breached(value: [8.0, 16.0, 13.0, 12.0, 13.0, 14.0, 16.0]) == [false, _, _, true, _, false, _]
+}

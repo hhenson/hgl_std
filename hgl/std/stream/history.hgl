@@ -1,0 +1,221 @@
+module std.stream part history
+
+/**
+The value published `n` ticks ago.
+
+Every published value counts, including repeated values and nulls. The
+first `n` ticks fill the history. Use `x - lag(x)` for a change and
+`x / lag(x) - 1.0` for a fractional return.
+
+Type Args:
+    T: The type of the published value.
+
+Args:
+    value: The stream to read whole.
+    n: The number of ticks to look back, fixed when the graph is built.
+        Defaults to 1.
+
+Returns:
+    The value published `n` ticks before the current tick.
+
+Ticks:
+    At each tick of `value` after the first `n` ticks.
+
+Validity:
+    Valid from the first output tick.
+
+Failures:
+    Raises `std.stream.lag_count` when the graph is built if `n < 1`.
+
+Examples:
+    ~~~hgl
+    assert eval lag(value: [1, 2, _, 3, 3]) == [_, 1, _, 2, 3]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-16, STDSTREAM-17, STDSTREAM-28
+*/
+export fn lag<T>{const n: i64 = 1}(value: atomic<T>) -> atomic<T>
+    expect n >= 1 raises "std.stream.lag_count"
+{
+    # The last n values, the oldest at `at`.
+    state ring: list<T> = []
+    state at: i64 = 0
+    when {
+        if len(ring) < n {
+            append(ring, value)
+        } else {
+            let held = ring[at]
+            ring[at] = value
+            at = (at + 1) % n
+            return held
+        }
+    }
+}
+
+/**
+The first value and every subsequent change.
+
+Compares each value with the last published output using `==`. Two nulls
+compare equal. Every NaN passes because it compares equal to nothing.
+
+Type Args:
+    T: The type of the published value. It has `==`.
+
+Args:
+    value: The stream to read whole.
+
+Returns:
+    The current value on the first tick or when it differs from the last output.
+
+Ticks:
+    At the first tick of `value` and at each tick that differs from the last output.
+
+Validity:
+    Valid from the first tick of `value`.
+
+Examples:
+    ~~~hgl
+    assert eval dedup(value: [1, 1, 2, 2, 1]) == [1, _, 2, _, 1]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-18, STDSTREAM-28
+*/
+export fn dedup<T>(value: atomic<T>) -> atomic<T> requires eq_(T, T) -> bool {
+    # Only the absence of the tuple means no tick yet. T itself may be nullable.
+    state last: tuple<T>? = null
+    when {
+        let before = last
+        if before == null || !(before[0] == value) {
+            last = (value,)
+            return value
+        }
+    }
+}
+
+/**
+The greatest value published so far.
+
+The first tick gives the value itself. Every later tick gives the greatest
+value so far, including equal results. Once the input publishes a NaN,
+every result from that tick on is NaN.
+
+Type Args:
+    T: `i64` or `f64`.
+
+Args:
+    value: The stream to track.
+
+Returns:
+    The greatest value so far, or NaN once a NaN has been seen.
+
+Ticks:
+    At each tick of `value`.
+
+Validity:
+    Valid from the first tick of `value`.
+
+Examples:
+    ~~~hgl
+    assert eval cumulative_max(value: [1, 3, 2, 3, 5]) == [1, 3, 3, 3, 5]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-19, STDSTREAM-20, STDSTREAM-28
+*/
+export fn cumulative_max<T>(value: T) -> T requires T in {i64, f64} {
+    state best: tuple<T>? = null
+    when {
+        let before = best
+        # `value != value` is true of a NaN alone, which then stays.
+        let next = if before == null || value > before[0] || value != value { value } else { before[0] }
+        best = (next,)
+        return next
+    }
+}
+
+/**
+The least value published so far.
+
+The first tick gives the value itself. Every later tick gives the least
+value so far, including equal results. Once the input publishes a NaN,
+every result from that tick on is NaN.
+
+Type Args:
+    T: `i64` or `f64`.
+
+Args:
+    value: The stream to track.
+
+Returns:
+    The least value so far, or NaN once a NaN has been seen.
+
+Ticks:
+    At each tick of `value`.
+
+Validity:
+    Valid from the first tick of `value`.
+
+Examples:
+    ~~~hgl
+    assert eval cumulative_min(value: [2.0, 3.0, 1.0, 1.5]) == [2.0, 2.0, 1.0, 1.0]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-19, STDSTREAM-20, STDSTREAM-28
+*/
+export fn cumulative_min<T>(value: T) -> T requires T in {i64, f64} {
+    state best: tuple<T>? = null
+    when {
+        let before = best
+        let next = if before == null || value < before[0] || value != value { value } else { before[0] }
+        best = (next,)
+        return next
+    }
+}
+
+/**
+A decision that switches on and off at two limits.
+
+The decision starts false. With all inputs valid and no NaN, it becomes
+true at or above `high`, then false at or below `low`. If both comparisons
+hold, false wins. If neither holds or any input is NaN, the decision keeps
+its previous value. Both limits can change. To report changes, use
+`dedup(hysteresis(score, 0.5, 2.0))`.
+
+Type Args:
+    T: `i64` or `f64`.
+
+Args:
+    value: The stream to compare with the limits.
+    low: The inclusive limit for switching off.
+    high: The inclusive limit for switching on.
+
+Returns:
+    The current decision.
+
+Ticks:
+    At each tick of any input once all three are valid, including repeated results.
+
+Validity:
+    Valid from the first evaluation with all three inputs valid.
+
+Examples:
+    ~~~hgl
+    assert eval hysteresis(value: [2], low: [2], high: [2]) == [false]
+    ~~~
+
+Rules:
+    STD-17, STDSTREAM-21, STDSTREAM-22, STDSTREAM-28
+*/
+export fn hysteresis<T>(value: T, low: T, high: T) -> bool requires T in {i64, f64} {
+    state on: bool = false
+    when valid(value) && valid(low) && valid(high) {
+        if value == value && low == low && high == high {
+            if value >= high { on = true }
+            if value <= low { on = false }
+        }
+        return on
+    }
+}
