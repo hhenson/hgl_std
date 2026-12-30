@@ -16,11 +16,11 @@ fn flags(prices: dict<str, f64>) -> dict<str, bool> => map(above, prices)
 When an instrument returns, its weighted mean, sum and high start with its new
 price. The instrument that stayed keeps its running values.
 
-Rules:
-    STDSTREAM-33, STDSTREAM-5, STDSTREAM-19, STDSTREAM-23
-
 Status:
     proposed
+
+Rules:
+    STDSTREAM-33, STDSTREAM-5, STDSTREAM-19, STDSTREAM-23
 */
 test a_key_that_returns_starts_anew {
     assert eval smoothed(prices: [
@@ -58,11 +58,11 @@ On a returning instrument's first tick, lag waits for another value, dedup
 publishes even if the value matches the old last value, and hysteresis starts
 off between the limits.
 
-Rules:
-    STDSTREAM-33, STDSTREAM-16, STDSTREAM-18, STDSTREAM-21
-
 Status:
     proposed
+
+Rules:
+    STDSTREAM-33, STDSTREAM-16, STDSTREAM-18, STDSTREAM-21
 */
 test first_ticks_after_a_return {
     assert eval before(prices: [
