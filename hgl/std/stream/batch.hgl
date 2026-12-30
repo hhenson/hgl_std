@@ -1,0 +1,60 @@
+module std.stream part batch
+
+/**
+Collect the values published between ticks of a trigger.
+
+Each trigger tick gives the values published since the previous trigger tick
+or since the start, oldest first. Equal values and published nulls count.
+A value published in the trigger's cycle begins the next batch. An interval
+with no publications gives an empty list, even before the first value.
+
+`sample(bar, price)` gives the price held at the tick of `bar`, including
+that cycle's trade. That trade belongs to the next batch. Batch holds every
+value until the trigger ticks. If the trigger never ticks, it holds them all.
+
+Type Args:
+    T: The type of each value in the batch.
+
+Args:
+    trigger: The signal whose ticks close a batch and begin the next.
+    value: The stream whose publications are collected whole.
+
+Returns:
+    The closed batch as one list value, `atomic<list<T>>`.
+
+Ticks:
+    At every tick of `trigger`, including consecutive empty batches.
+
+Validity:
+    Valid from the first tick of `trigger`, even before `value` publishes.
+
+Examples:
+    ~~~hgl
+    use std.collection::{max, sum}
+
+    fn bar_high(bar: bool, price: f64) -> f64 => max(batch(bar, price))
+    fn bar_volume(bar: bool, size: f64) -> f64 => sum(batch(bar, size))
+
+    assert eval bar_high(bar: [_, _, true, _, _, true], price: [10.0, 12.0, 11.0, 9.0, _, _]) == [_, _, 12.0, _, _, 11.0]
+    assert eval bar_volume(bar: [_, _, true, _, _, true, true, true], size: [1.0, 2.0, 4.0, 8.0, _, _, _, _]) == [_, _, 3.0, _, _, 12.0, 0.0, 0.0]
+    ~~~
+
+Rules:
+    STD-17, STD-38, STDSTREAM-29, STDSTREAM-30
+*/
+export fn batch<T>(trigger: signal, value: atomic<T>) -> atomic<list<T>> {
+    # The values since the last tick of `trigger`, oldest first.
+    state held: list<T> = []
+    # Neither input need be valid: values gather before the first tick of `trigger`,
+    # and `trigger` may tick before `value` has published.
+    when valid([]) {
+        if modified(trigger) {
+            let closed = held
+            held = []
+            # A value of this very cycle begins the next batch.
+            if modified(value) { append(held, value) }
+            return closed
+        }
+        if modified(value) { append(held, value) }
+    }
+}

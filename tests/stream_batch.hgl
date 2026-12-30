@@ -1,0 +1,74 @@
+module std_tests.stream_batch
+
+use std.collection::{max, min, sum}
+use std.stream::{batch}
+use std.testing::{tick_offsets}
+
+const fn not_a_number(value: f64) -> bool => value != value
+
+fn gathered(beat: bool, value: i64) -> atomic<list<i64>> => batch(beat, value)
+fn words(beat: bool, word: str) -> atomic<list<str>> => batch(beat, word)
+fn maybe(beat: bool, value: i64?) -> atomic<list<i64?>> => batch(beat, value)
+fn counted(beat: bool, value: i64) -> i64 => len(batch(beat, value))
+
+/** The use case: the high, the low and the volume of each bar of trades. */
+fn bar_high(bar: bool, price: f64) -> f64 => max(batch(bar, price))
+fn bar_low(bar: bool, price: f64) -> f64 => min(batch(bar, price))
+fn bar_volume(bar: bool, size: f64) -> f64 => sum(batch(bar, size))
+fn bar_has_no_high(bar: bool, price: f64) -> bool => not_a_number(bar_high(bar, price))
+
+const fn first_of(values: list<f64>) -> f64 => if len(values) == 0 { 0.0 / 0.0 } else { values[0] }
+const fn last_of(values: list<f64>) -> f64 => if len(values) == 0 { 0.0 / 0.0 } else { values[len(values) - 1] }
+fn bar_open(bar: bool, price: f64) -> f64 => first_of(batch(bar, price))
+fn bar_close(bar: bool, price: f64) -> f64 => last_of(batch(bar, price))
+
+/**
+Batches preserve publication order, equal values and nulls. A value in the
+trigger's cycle begins the next batch. Every trigger tick emits a batch,
+including before the first value and across consecutive empty batches.
+
+Rules:
+    STDSTREAM-29, STDSTREAM-30
+
+Status:
+    proposed
+*/
+test batches {
+    let none: list<i64> = []
+
+    # STDSTREAM-29: what came since the tick of the trigger before, oldest first
+    assert eval gathered(beat: [_, _, true, _, true], value: [1, 2, _, 3, _]) == [_, _, [1, 2], _, [3]]
+    # every tick of the value counts, an equal one too; a cycle with no tick adds nothing
+    assert eval gathered(beat: [_, _, _, true], value: [5, 5, _, _]) == [_, _, _, [5, 5]]
+    assert eval words(beat: [_, true, _, true], word: ["a", "b", "b", _]) == [_, ["a"], _, ["b", "b"]]
+    assert eval maybe(beat: [_, true], value: [null, 1]) == [_, [null]]
+    # a value of the trigger's own cycle begins the next batch
+    assert eval gathered(beat: [_, true, true, true], value: [1, 2, 3, _]) == [_, [1], [2], [3]]
+
+    # STDSTREAM-30: a tick at every tick of the trigger, an empty list included, and one after another
+    assert eval gathered(beat: [true, _, true, true, true], value: [_, 1, _, _, _]) == [none, _, [1], none, none]
+    assert tick_offsets(eval gathered(beat: [true, true, true], value: [_, _, _])) == [0us, 1us, 2us]
+    assert eval counted(beat: [true, _, true, true], value: [_, 1, 2, _]) == [0, _, 1, 1]
+}
+
+/**
+Batch summaries give the open, high, low, close and volume of trade bars.
+A trade in the closing cycle starts the next bar. An empty bar has zero
+volume and a NaN high.
+
+Rules:
+    STDSTREAM-29, STDSTREAM-30, STDCOLLECTION-12, STDCOLLECTION-25
+
+Status:
+    proposed
+*/
+test bars {
+    # STDSTREAM-29, 30: bars close at the third and the sixth cycle; the trade of the third cycle belongs to the second bar
+    assert eval bar_high(bar: [_, _, true, _, _, true], price: [10.0, 12.0, 11.0, 9.0, _, _]) == [_, _, 12.0, _, _, 11.0]
+    assert eval bar_low(bar: [_, _, true, _, _, true], price: [10.0, 12.0, 11.0, 9.0, _, _]) == [_, _, 10.0, _, _, 9.0]
+    assert eval bar_open(bar: [_, _, true, _, _, true], price: [10.0, 12.0, 11.0, 9.0, _, _]) == [_, _, 10.0, _, _, 11.0]
+    assert eval bar_close(bar: [_, _, true, _, _, true], price: [10.0, 12.0, 11.0, 9.0, _, _]) == [_, _, 12.0, _, _, 9.0]
+    assert eval bar_volume(bar: [_, _, true, _, _, true, true, true], size: [1.0, 2.0, 4.0, 8.0, _, _, _, _]) == [_, _, 3.0, _, _, 12.0, 0.0, 0.0]
+    # a bar with no trade has a volume of zero and no high
+    assert eval bar_has_no_high(bar: [_, true, true], price: [10.0, _, _]) == [_, false, true]
+}
