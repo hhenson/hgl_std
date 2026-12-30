@@ -1,0 +1,87 @@
+module std_tests.stream_state
+
+use std.stream::{cumulative_max, cumulative_sum, dedup, ewm_mean, hysteresis, lag}
+
+fn smooth(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
+fn above(value: f64) -> bool => hysteresis(value, 1.0, 2.0)
+
+fn totals(prices: dict<str, f64>) -> dict<str, f64> => map(cumulative_sum, prices)
+fn smoothed(prices: dict<str, f64>) -> dict<str, f64> => map(smooth, prices)
+fn highs(prices: dict<str, f64>) -> dict<str, f64> => map(cumulative_max, prices)
+fn before(prices: dict<str, f64>) -> dict<str, f64> => map(lag, prices)
+fn changes(prices: dict<str, f64>) -> dict<str, f64> => map(dedup, prices)
+fn flags(prices: dict<str, f64>) -> dict<str, bool> => map(above, prices)
+
+/**
+When an instrument returns, its weighted mean, sum and high start with its new
+price. The instrument that stayed keeps its running values.
+
+Status:
+    proposed
+
+Rules:
+    STDSTREAM-33, STDSTREAM-5, STDSTREAM-19, STDSTREAM-23
+*/
+test a_key_that_returns_starts_anew {
+    assert eval smoothed(prices: [
+        {"a": 1.0, "b": 8.0},
+        delta<dict<str, f64>>(updated: {"a": 4.0}),
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"b": 2.0}),
+        delta<dict<str, f64>>(updated: {"a": 8.0}),
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+    ]) == [
+        {"a": 1.0, "b": 8.0},
+        {"a": 3.0, "b": 8.0},
+        {"b": 8.0},
+        {"b": 4.0},
+        {"a": 8.0, "b": 4.0},
+        {"a": 4.0, "b": 4.0},
+    ]
+    assert eval totals(prices: [
+        {"a": 1.0, "b": 10.0},
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"b": 20.0}),
+        delta<dict<str, f64>>(updated: {"a": 4.0}),
+    ]) == [{"a": 1.0, "b": 10.0}, {"a": 3.0, "b": 10.0}, {"b": 10.0}, {"b": 30.0}, {"a": 4.0, "b": 30.0}]
+    assert eval highs(prices: [
+        {"a": 5.0, "b": 1.0},
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(updated: {"a": 3.0, "b": 0.5}),
+    ]) == [{"a": 5.0, "b": 1.0}, {"b": 1.0}, {"a": 2.0, "b": 1.0}, {"a": 3.0, "b": 1.0}]
+}
+
+/**
+On a returning instrument's first tick, lag waits for another value, dedup
+publishes even if the value matches the old last value, and hysteresis starts
+off between the limits.
+
+Status:
+    proposed
+
+Rules:
+    STDSTREAM-33, STDSTREAM-16, STDSTREAM-18, STDSTREAM-21
+*/
+test first_ticks_after_a_return {
+    assert eval before(prices: [
+        {"a": 1.0},
+        delta<dict<str, f64>>(updated: {"a": 2.0}),
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"a": 3.0}),
+        delta<dict<str, f64>>(updated: {"a": 4.0}),
+    ]) == [_, {"a": 1.0}, delta<dict<str, f64>>(removed: {"a",}), _, {"a": 3.0}]
+    assert eval changes(prices: [
+        {"a": 1.0},
+        delta<dict<str, f64>>(updated: {"a": 1.0}),
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"a": 1.0}),
+    ]) == [{"a": 1.0}, _, delta<dict<str, f64>>(removed: {"a",}), {"a": 1.0}]
+    assert eval flags(prices: [
+        {"a": 3.0},
+        delta<dict<str, f64>>(updated: {"a": 1.5}),
+        delta<dict<str, f64>>(removed: {"a",}),
+        delta<dict<str, f64>>(updated: {"a": 1.5}),
+    ]) == [{"a": true}, {"a": true}, delta<dict<str, bool>>(removed: {"a",}), {"a": false}]
+}
