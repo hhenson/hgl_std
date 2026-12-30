@@ -135,6 +135,7 @@ test numerical_range {
     assert covariance([1e16, 1.0, -1e16, -1.0], [1.0, 1.0, 1.0, -3.0]) =={rel: 1e-15} 1.3333333333333333
 
     let smallest = 2.2250738585072014e-308 / 4503599627370496.0
+    assert mean([1e308, 1e308, -1e308, -1e308, smallest, smallest, smallest, smallest, smallest]) == smallest
     assert variance([-1.5e-162, 1.5e-162]) == smallest
     assert covariance{ddof: 0}([-1e308, -1e308, 1.7e308], [0.0, 0.0, smallest]) =={rel: 1e-15} 2.964393875047479e-16
 }

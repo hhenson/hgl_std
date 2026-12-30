@@ -19,14 +19,25 @@ const fn addition_error(total: f64, term: f64, next: f64) -> f64 {
 const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     var total = 0.0
     var correction = 0.0
+    var unscaled_remainder = 0.0
     for value in values {
-        let offset = value / scale - origin
+        let scaled = value / scale
+        # Power-of-two division can round subnormal terms. Collect the lost
+        # bits in the original units so they can survive cancellation.
+        if scale != 1.0 && magnitude(scaled) < 2.2250738585072014e-308 {
+            unscaled_remainder += value - scaled * scale
+        }
+        let offset = scaled - origin
         let next = total + offset
         correction += addition_error(total, offset, next)
         total = next
     }
     let count = convert<f64>(len(values))
     if scale != 1.0 {
+        if unscaled_remainder != 0.0 {
+            let restored = (total + correction) * scale
+            if finite(restored) { return (restored + unscaled_remainder) / count }
+        }
         let factor = scale / count
         return total * factor + correction * factor
     }
