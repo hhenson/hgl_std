@@ -4,6 +4,8 @@ module std.collection
 errors {
     /** The two lists of `covariance`, or of `correlation`, differ in length (STDCOLLECTION-24, STDCOLLECTION-29). */
     "std.collection.length",
+    /** The `q` of `quantile` is not within 0 and 1 (STDCOLLECTION-35). */
+    "std.collection.quantile_range",
 }
 
 /**
