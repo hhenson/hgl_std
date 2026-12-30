@@ -109,11 +109,11 @@ operator sum<C, V>(items: C) -> V
   members or of a dictionary's values; of none, zero.
 - **STDCOLLECTION-13.** Agreed (STD-34). As a connection, it writes at each
   tick of its collection the lift is given (FN-6).
-- **STDCOLLECTION-14.** Proposed. The first candidates are value
-  candidates, each a `const fn` (STD-37), for `list<V>` and `dict<K, V>`,
-  with `V` an `i64` or an `f64`. The list candidate also takes a fixed
-  list as its own type (TYPE-10). A value function reads the sum of the
-  members the collection holds.
+- **STDCOLLECTION-14.** Proposed. The candidates are value candidates, each a `const fn`
+  (STD-37), for `list<V>`, `list<V, N>` and `dict<K, V>`, with `V` an `i64` or an `f64`. A fixed
+  list has candidates of its own, so that a list written of connections, `[a, b]`, is a fixed
+  list and is given to the lift as one (STDCOLLECTION-18), as it is for `mean`
+  (STDCOLLECTION-21). A value function reads the sum of the members the collection holds.
 - **STDCOLLECTION-15.** Proposed. A set has no candidate yet, and no set
   holds an `f64` (TYPE-1). A call that gives a set rejects.
 - **STDCOLLECTION-16.** Proposed. Every member is added from zero, the zero
@@ -132,7 +132,7 @@ operator sum<C, V>(items: C) -> V
   | Collection | The lift is given it | What is added |
   | --- | --- | --- |
   | `list<V>` | Where it is `valid` (FN-12) | Every position. One that holds no value is NaN for an `f64`, and so is the sum; for an `i64` the read fails the node (`value.unset_read`, TIME-1) |
-  | `list<V, N>` | Where it is `all_valid` (FN-12) | Every position |
+  | `list<V, N>`, `[a, b]` among them | Where it is `all_valid` (FN-12) | Every position |
   | `dict<K, V>` | Where it is `valid` (FN-12) | The value of each entry that has one (TIME-1) |
 
 - **STDCOLLECTION-19.** Proposed. On a connection `sum` is evaluated at each

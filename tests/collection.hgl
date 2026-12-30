@@ -217,3 +217,45 @@ test sum_of_a_fixed_list_waits_for_every_position {
         delta<list<f64, 2>>(updated: {1: 2.0}),
     ]) == [_, 3.5]
 }
+
+fn total_of_two(a: f64, b: f64) -> f64 => sum([a, b])
+
+fn count_of_three(a: i64, b: i64, c: i64) -> i64 => sum([a, b, c])
+
+fn total_with_a_constant(a: f64) -> f64 => sum([a, 1.0])
+
+/**
+`sum` of `[a, b]` of connections is the sum of a fixed list: it writes nothing
+until every position has a value, for an `f64` and for an `i64`, and then at
+each tick of any of them.
+
+Rules:
+    STD-19, STD-37, STDCOLLECTION-14, STDCOLLECTION-18, STDCOLLECTION-19
+
+Status:
+    proposed
+*/
+test sum_of_connections_waits_for_each {
+    assert eval total_of_two(a: [1.0, _, 5.0], b: [_, 2.0, _]) == [_, 3.0, 7.0]
+    assert eval count_of_three(a: [1, _, _, 5], b: [_, 2, _, _], c: [_, _, 4, _]) == [_, _, 7, 11]
+    assert eval total_with_a_constant(a: [_, 2.5]) == [_, 3.5]
+}
+
+/**
+The candidates for a fixed list add its members in order, and give zero for a
+fixed list of none.
+
+Rules:
+    STDCOLLECTION-12, STDCOLLECTION-14, STDCOLLECTION-16, STDCOLLECTION-18
+
+Status:
+    proposed
+*/
+test sum_adds_a_fixed_list_of_any_size {
+    let pair: list<i64, 2> = [4, 5]
+    assert sum(pair) == 9
+    let parts: list<f64, 3> = [0.5, 0.25, 0.25]
+    assert sum(parts) == 1.0
+    let none: list<f64, 0> = []
+    assert sum(none) == 0.0
+}
