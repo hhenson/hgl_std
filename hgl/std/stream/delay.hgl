@@ -33,18 +33,11 @@ Raises:
 
 Examples:
     ~~~hgl
-    use std.testing::{tick_offsets, tick_values}
-
     fn five_minutes_ago(price: f64) -> f64 => delay{by: 5m}(price)
     fn change_over_five_minutes(price: f64) -> f64 => price - delay{by: 5m}(price)
 
-    let found = eval five_minutes_ago(price: [1s: 10.0, 2m: 11.0, 6m: 12.5])
-    assert tick_values(found) == [10.0, 11.0, 12.5]
-    assert tick_offsets(found) == [5m + 1s, 7m, 11m]
-
-    let change = eval change_over_five_minutes(price: [1s: 10.0, 2m: 11.0, 6m: 12.5])
-    assert tick_values(change) == [1.0, 2.5, 1.5, 0.0]
-    assert tick_offsets(change) == [5m + 1s, 6m, 7m, 11m]
+    assert eval five_minutes_ago(price: [1s: 10.0, 2m: 11.0, 6m: 12.5]) == [301s: 10.0, 7m: 11.0, 11m: 12.5]
+    assert eval change_over_five_minutes(price: [1s: 10.0, 2m: 11.0, 6m: 12.5]) == [301s: 1.0, 6m: 2.5, 7m: 1.5, 11m: 0.0]
     ~~~
 
 Rules:
