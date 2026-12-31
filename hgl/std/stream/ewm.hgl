@@ -155,20 +155,24 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
                      else { 0.0 }
         let second = if half_life != null { factor } else { 1.0 }
         let partial = second * weight
-        let prior = if before != null && half_life != null { exp(exponent) * weight } else { factor * partial }
+        let decay = if before != null && half_life != null { exp(exponent) } else { factor }
+        let prior = decay * weight
         weight = prior + 1.0
 
         # Two mathematical weights can be positive even when the prior rounds to zero.
         let has_history = before != null && (half_life != null || factor > 0.0)
         let previous = average
         let off = (value - previous) - residual
+        # A subnormal decay loses precision before weighting the sample.
+        # In that case use the factored offset update below.
+        let normal_decay = decay >= 2.2250738585072014e-308
         if is_nan(previous) || !is_finite(value * value) {
             average = 0.0 / 0.0
             residual = 0.0
         } else if !has_history {
             average = value
             residual = 0.0
-        } else if prior > 0.0 && ((previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0)) {
+        } else if normal_decay && ((previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0)) {
             # Combine opposite signs before division to preserve cancellation.
             let numerator = ewm_numerator(previous, prior, value) + residual * prior
             average = numerator / weight

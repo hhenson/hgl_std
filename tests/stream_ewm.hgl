@@ -95,6 +95,10 @@ test ewm_by_time {
     # A sample of 2^500 still contributes 2^-700 after 1200 half-lives.
     let tiny = eval mean_time(value: [1s: 3.273390607896142e150, 2401s: 0.0])
     assert all_close(tick_values(tiny), [3.273390607896142e150, 1.90109156629516e-211])
+    # Across 1074.5 half-lives, the first sample contributes 2^-574.5.
+    # Subtract the new sample magnitude 2^-576 before rounding the mean.
+    let opposite = eval mean_time(value: [1s: 3.273390607896142e150, 2150s: -4.043174611952195e-174])
+    assert all_close(tick_values(opposite), [3.273390607896142e150, 7.3926501305785445e-174])
     # Opposite samples of magnitude 2^500 give a weighted squared distance of 2^-38.
     let distant = eval biased_second(value: [1s: 3.273390607896142e150, 1041s: -3.273390607896142e150])
     assert all_close(tick_values(distant), [0.0, 3.637978807091713e-12])
