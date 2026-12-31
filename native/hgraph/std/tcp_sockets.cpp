@@ -436,6 +436,7 @@ public:
         bool stopping = false;
         bool room = false;
         std::int64_t forwarded = 0;
+        std::int64_t last_piece = 0;
         std::optional<TcpNews> unclaimed;
         std::vector<Cycle> cycles;
         std::vector<LetGo> let_go;
@@ -466,8 +467,11 @@ public:
         const bool stopping = mail_.stopping;
         Mail taken = std::exchange(mail_, Mail{});
         mail_.stopping = stopping;
+        if (offer_ && (stopping || cancelled(taken.cycles))) {
+            taken.unclaimed = std::exchange(offer_, {});
+            busy_ = false;
+        }
         taken.room = !busy_;
-        if (stopping) taken.unclaimed = std::exchange(offer_, {});
         return taken;
     }
 
@@ -532,12 +536,17 @@ public:
                 before_claim();
                 lock.lock();
                 if (mail_.stopping) return;
+                if (!offer_) continue;  // retracted while waiting
             }
             // Claim and stop are ordered by this lock. Only a claimed item
             // belongs in the history seen by the next start.
             auto news = std::exchange(offer_, {});
             const auto number = news->stream;
             note(*news);
+            if (news->piece && news->piece->last && news->token) {
+                mail_.last_piece = number;
+                say();
+            }
             lock.unlock();
             output.give(std::move(*news));
             news.reset();
@@ -555,6 +564,15 @@ public:
         offer_.emplace(std::move(news));
         offered_.notify_one();
         return true;
+    }
+
+    // A new high must precede any data the sender has yet to claim.
+    std::optional<TcpNews> before_pressure() {
+        const std::lock_guard lock(mutex_);
+        if (!offer_ || !offer_->piece || !offer_->token) return {};
+        busy_ = false;
+        say();
+        return std::exchange(offer_, {});
     }
 
     // ---- From the socket's thread ----
@@ -594,6 +612,25 @@ public:
     }
 
 private:
+    // Under the same lock as claim. Leave unrelated offers in place so
+    // continuous traffic on other streams cannot keep revoking a turn.
+    bool cancelled(const std::vector<Cycle>& cycles) const {
+        for (const auto& cycle : cycles) {
+            const auto& said = cycle.said;
+            if (offer_->piece && offer_->token) {
+                const auto includes = [&](const auto& numbers) {
+                    return std::find(numbers.begin(), numbers.end(), offer_->stream) != numbers.end();
+                };
+                if (includes(said.pause) || includes(said.leave) ||
+                    includes(said.close) || includes(said.finish)) return true;
+            }
+            for (const auto& on : said.unlisten) {
+                if ((offer_->accepted && offer_->accepted->on == on) || offer_->not_listening == on) return true;
+            }
+        }
+        return false;
+    }
+
     struct Gauge {
         Unsent unsent = 0;           // sent by the program, and not with the system yet
         std::uint64_t word = 0;
@@ -680,12 +717,14 @@ struct Stream {
     std::string why;       // the last one did not answer
 
     // What comes.
+    std::int64_t after_open = 0;  // last opening that must precede these bytes
     bool receiving = false;
     bool used = false;  // the program has received it, or has sent on it
     bool paused = false;
     std::deque<TcpBlock> held;  // read, and not given yet
     std::size_t held_bytes = 0;
     std::size_t queued = 0;     // `held_bytes`, and the piece whose token is out (STDSOCKET-2)
+    std::optional<TcpNews> deferred;  // retracted data still counts against queued
     bool piece_out = false;     // the token of the last piece is out
     bool bytes_wait = false;    // in the system, while nothing here takes them
     bool read_over = false;     // the other side's end was read
@@ -702,6 +741,7 @@ struct Stream {
     bool shut = false;       // this side has ended
     // Until a high is offered, repeated crossings need only that high
     // and the final low. The list keeps the low stable across other streams.
+    std::size_t pending_lows = 0;
     std::uint64_t pending_high = 0;
     std::list<TcpNews>::iterator pending_low;
     bool pressed = false;    // the last word on its pressure is `true`
@@ -803,6 +843,19 @@ private:
             }
             // Not before: a start that is stopped at once leaves it to the next one.
             if (first) tell_of_the_start_before();
+            if (mail.unclaimed) {
+                if (mail.unclaimed->piece) {
+                    defer(std::move(*mail.unclaimed));
+                } else {
+                    news_.push_front(std::move(*mail.unclaimed));
+                    if (const auto& on = news_.front().not_listening) {
+                        failed_listeners_.emplace(std::pair{on->host, on->port}, news_.begin());
+                    }
+                }
+            }
+            if (mail.last_piece) {
+                if (auto* stream = find(mail.last_piece)) mark_end(*stream);
+            }
             for (const auto& each : mail.let_go) let_go(each);
             for (auto& each : mail.cycles) do_cycle(std::move(each));
             for (auto& each : mail.answers) answer(std::move(each));
@@ -890,8 +943,14 @@ private:
     void give_what_fits() {
         while (!news_.empty()) {
             auto& next = news_.front();
-            if (next.pressure == true) {
-                if (auto* stream = find(next.stream)) stream->pending_high = 0;
+            if (sender_.joinable()) data_turn_ = !next.piece || !next.token;
+            if (next.opened || next.accepted) {
+                last_open_ = next.stream;
+            } else if (next.pressure) {
+                if (auto* stream = find(next.stream)) {
+                    if (*next.pressure) stream->pending_high = 0;
+                    else --stream->pending_lows;
+                }
             }
             if (next.over) incoming_.erase(next.stream);
             if (next.not_listening) {
@@ -946,6 +1005,7 @@ private:
         // The answers go before anything else of the cycle (STDSOCKET-29), and the first
         // connection is asked for once all of it is done.
         for (auto& each : said.connect) connect(std::move(each), cycle.at);
+        const auto opened = said.connect.empty() ? 0 : carried_.last_number;
         for (const auto& on : said.listen) listen(on);
         for (const auto& on : said.unlisten) {
             // An unoffered failure and its removal belong only to this
@@ -955,6 +1015,7 @@ private:
                 news_.erase(failed->second, std::next(failed->second, 2));
                 failed_listeners_.erase(failed);
             }
+            cancel_accepts(on);
             std::erase_if(listeners_, [&](const Listener& each) {
                 if (each.on != on) return false;
                 carried_.searches->cancel(each.search);
@@ -966,13 +1027,17 @@ private:
                 if (Stream* stream = find(number)) change(*stream);
             }
         };
-        each_of(said.receive, [](Stream& stream) {
+        each_of(said.receive, [opened](Stream& stream) {
+            if (!stream.receiving) stream.after_open = std::max(stream.after_open, opened);
             stream.receiving = stream.used = true;
             stream.bytes_wait = false;
         });
         each_of(said.leave, [](Stream& stream) { stream.receiving = false; });
         each_of(said.pause, [](Stream& stream) { stream.paused = true; });
-        each_of(said.resume, [](Stream& stream) { stream.paused = false; stream.bytes_wait = false; });
+        each_of(said.resume, [opened](Stream& stream) {
+            if (stream.paused) stream.after_open = std::max(stream.after_open, opened);
+            stream.paused = stream.bytes_wait = false;
+        });
         for (std::size_t at = 0; at < said.send.size(); ++at) {
             if (Stream* stream = find(said.send[at].stream)) {
                 send(*stream, std::move(said.send[at]), cycle.weighed[at]);
@@ -1029,6 +1094,7 @@ private:
 
     // Also those that a failure left with the system.
     void drop_held(Stream& stream) {
+        stream.deferred.reset();
         stream.queued -= stream.held_bytes;
         stream.held.clear();
         stream.held_bytes = 0;
@@ -1046,7 +1112,7 @@ private:
     Stream& add(std::string place) {
         const std::int64_t number = ++carried_.last_number;
         Stream& stream = streams_[number];
-        stream.number = number;
+        stream.number = stream.after_open = number;
         stream.place = std::move(place);
         mailbox_->open(number);
         return stream;
@@ -1248,6 +1314,24 @@ private:
         const TcpAddress on = listener.on;
         std::erase_if(listeners_, [&](const Listener& each) { return each.on == on; });
         not_listening(on, why);
+    }
+
+    // A later subscription at this address must not inherit peers
+    // accepted for the previous one, even if they have already closed.
+    void cancel_accepts(const TcpAddress& on) {
+        std::set<std::int64_t> retired;
+        for (const auto& item : news_) {
+            if (!item.accepted || item.accepted->on != on) continue;
+            retired.insert(item.stream);
+            incoming_.erase(item.stream);
+            if (auto* stream = find(item.stream)) {
+                release(*stream, true);
+                end(*stream);
+            }
+        }
+        if (!retired.empty()) {
+            std::erase_if(news_, [&](const TcpNews& item) { return retired.contains(item.stream); });
+        }
     }
 
     bool can_accept() const {
@@ -1647,11 +1731,15 @@ private:
                              (stream.pressed ||
                               waiting >= static_cast<std::size_t>(options_.pressure_high_mark));
         if (pressed == stream.pressed) return;
+        if (pressed && sender_.joinable()) {
+            if (auto piece = mailbox_->before_pressure()) defer(std::move(*piece));
+        }
         stream.pressed = pressed;
         if (pressed && stream.pending_high) {
             // Nothing observed the intervening low. Reuse the original
             // token so its release acknowledges the current pressure.
             news_.erase(stream.pending_low);
+            --stream.pending_lows;
             mailbox_->word(stream.number, stream.pending_high);
             return;
         }
@@ -1665,16 +1753,38 @@ private:
             news.token = std::make_shared<Token>(mailbox_, LetGo{stream.number, 0}, word);
         }
         news_.push_back(std::move(news));
-        if (!pressed && stream.pending_high) stream.pending_low = std::prev(news_.end());
+        if (!pressed) {
+            ++stream.pending_lows;
+            if (stream.pending_high) stream.pending_low = std::prev(news_.end());
+        }
     }
 
     static bool gives_the_failure(const Stream& stream) {
         return !stream.piece_out && stream.held.empty();
     }
 
-    void deliver(Stream& stream, bool room) {
-        if (stream.over || stream.piece_out || (stream.finishing && !stream.failure)) return;
-        if (stream.held.empty()) {
+    void defer(TcpNews&& piece) {
+        if (auto* stream = find(piece.stream)) stream->deferred.emplace(std::move(piece));
+    }
+
+    // Alternate data and control when both are ready. A piece cannot
+    // pass its own opening or an earlier update for the same stream.
+    bool can_give_data(const Stream& stream, bool room) const {
+        if (!room || !stream.receiving || stream.paused || telling_) return false;
+        if (!sender_.joinable()) return true;
+        return (data_turn_ || news_.empty()) && stream.after_open <= last_open_ && !stream.pending_lows;
+    }
+
+    void deliver(Stream& stream, bool& room) {
+        if (stream.over || (stream.finishing && !stream.failure)) return;
+        if (stream.piece_out) {
+            if (stream.deferred && can_give_data(stream, room)) {
+                news_.push_front(std::move(*stream.deferred));
+                stream.deferred.reset();
+                last_piece_ = stream.number;
+                room = false;
+            }
+        } else if (stream.held.empty()) {
             if (stream.failure) {
                 TcpNews news = news_of(stream.number);
                 news.failure = *stream.failure;
@@ -1684,9 +1794,11 @@ private:
             } else if (stream.read_over && !stream.end_given) {
                 give_piece(stream, {{}, true});
             }
-        } else if (stream.receiving && !stream.paused && telling_ == 0 && room &&
-                   (!sender_.joinable() || news_.empty())) {
-            if (sender_.joinable()) last_piece_ = stream.number;
+        } else if (can_give_data(stream, room)) {
+            if (sender_.joinable()) {
+                last_piece_ = stream.number;
+                room = false;
+            }
             TcpPiece piece;
             std::size_t size = 0;
             while (!stream.held.empty() && size + stream.held.front().size <= options_.max_piece) {
@@ -1706,15 +1818,20 @@ private:
         }
     }
 
+    void mark_end(Stream& stream) {
+        stream.end_given = true;
+        if (stream.end_asked) begin_to_wait(stream);
+    }
+
     void give_piece(Stream& stream, TcpPiece&& piece, std::size_t size = 0) {
         TcpNews news = news_of(stream.number);
-        if (piece.last) {
-            stream.end_given = true;
-            if (stream.end_asked) begin_to_wait(stream);
-        }
+        // A last piece with bytes can still be retracted until claim.
+        const bool retractable = size && sender_.joinable();
+        if (piece.last && !retractable) mark_end(stream);
         news.piece = std::move(piece);
         if (size > 0) news.token = std::make_shared<Token>(mailbox_, LetGo{stream.number, size}, 0);
-        news_.push_back(std::move(news));
+        if (retractable) news_.push_front(std::move(news));
+        else news_.push_back(std::move(news));
     }
 
     // ---- The wait ----
@@ -1866,6 +1983,8 @@ private:
     bool again_ = false;           // a write goes on in the next turn, without a wait
     std::map<std::pair<std::string, std::int64_t>, std::list<TcpNews>::iterator> failed_listeners_;
     std::set<std::int64_t> incoming_;
+    std::int64_t last_open_ = 0;
+    bool data_turn_ = false;
     std::int64_t last_piece_ = 0;
     std::list<TcpNews> news_;
     std::thread sender_;

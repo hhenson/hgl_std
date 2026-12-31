@@ -100,6 +100,10 @@ public:
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [this] { return said_; });
     }
+    bool within(std::chrono::seconds timeout) {
+        std::unique_lock lock(mutex_);
+        return changed_.wait_for(lock, timeout, [this] { return said_; });
+    }
 private:
     std::mutex mutex_;
     std::condition_variable changed_;
@@ -3326,20 +3330,138 @@ void a_long_cycle() {
     for (auto& pair : pairs) ::close(pair[1]);
 }
 
-// The sender holds an opening with the failure and removal still queued.
-// A free listener slot must still accept a peer and notice its first byte.
-void a_listener_beside_pending_news() {
+// Replenish the control backlog at each handoff. Both kinds must
+// progress while there are still many refusals left to report.
+void data_beside_refusals() {
+    Script script;
+    int pair[2];
+    local_pair(pair);
+    Signal read;
+    script.options.pending_socket = [&] { return pair[0]; };
+    script.options.max_piece = 1;
+    script.options.on_place = [&](TcpPlace place) {
+        if (place.kind == TcpPlace::read) read.say();
+    };
     Holds output;
     output.hold(1);
+    TcpSockets sockets(script.options, output);
+    sockets.start();
+    TcpCommands start;
+    start.connect.push_back({{}, {"127.0.0.1", 80}});
+    start.connect.push_back({{}, {"127.0.0.1", 0}});
+    start.receive.push_back(1);
+    sockets.send(std::move(start));
+    need(::write(pair[1], "abcdefgh", 8) == 8, "readable stream");
+    CHECK(read.within(5s));
+    Said seen;
+    for (std::size_t n = 1; n <= 17; ++n) {
+        seen = output.wait_for(n);
+        if (seen.size() != n) break;
+        TcpCommands more;
+        more.connect.push_back({{}, {"127.0.0.1", 0}});
+        sockets.send(std::move(more));
+        output.release_tokens();
+        if (n < 17) output.hold(n + 1);
+    }
+    output.hold(0);
+    CHECK(seen.size() >= 2 && seen[0] == "1 opened" && seen[1] == "2 opened");
+    std::string bytes;
+    for (const auto& line : seen) {
+        if (line.starts_with("1 ") && line.size() == 3) bytes += line.back();
+    }
+    CHECK(bytes == "abcdefgh");
+    CHECK(std::find(seen.begin(), seen.end(), "2 over") != seen.end());
+    ::close(pair[1]);
+}
+
+// The first piece is already offered when the graph changes its
+// eligibility. It must remain intact and wait for resume or token release.
+void a_piece_before_claim() {
+    for (bool pause : {true, false}) {
+        Script script;
+        int pair[2];
+        local_pair(pair);
+        Signal offered;
+        Signal proceed;
+        Signal wrote;
+        script.options.pending_socket = [&] { return pair[0]; };
+        script.options.pressure_high_mark = pause ? 2 : 1;
+        script.options.pressure_low_mark = 0;
+        script.options.before_claim = [&, calls = 0]() mutable {
+            if (++calls != 2) return;
+            offered.say();
+            proceed.wait();
+        };
+        script.options.on_place = [&](TcpPlace place) {
+            if (place.kind == TcpPlace::wrote) wrote.say();
+        };
+        Holds output;
+        TcpSockets sockets(script.options, output);
+        sockets.start();
+        TcpCommands start;
+        start.connect.push_back({{}, {"127.0.0.1", 80}});
+        start.receive.push_back(1);
+        need(::write(pair[1], "a", 1) == 1, "piece before claim");
+        need(::shutdown(pair[1], SHUT_WR) == 0, "last piece");
+        sockets.send(std::move(start));
+        CHECK(offered.within(5s));
+        TcpCommands change;
+        if (pause) {
+            change.pause.push_back(1);
+            change.connect.push_back({{}, {"127.0.0.1", 0}});
+        }
+        change.send.push_back({1, data_of("x"), false});
+        sockets.send(std::move(change));
+        CHECK(wrote.within(5s));
+        proceed.say();
+        Said expected{"1 opened"};
+        if (pause) expected.insert(expected.end(), {"2 opened", "2 std.socket.connect", "2 over"});
+        else expected.insert(expected.end(), {"1 true", "1 false"});
+        CHECK(output.wait_for(expected.size()) == expected);
+        if (pause) {
+            TcpCommands resume;
+            resume.resume.push_back(1);
+            sockets.send(std::move(resume));
+        } else {
+            output.release_tokens();
+        }
+        expected.push_back("1 a");
+        CHECK(output.wait_for(expected.size()) == expected);
+        ::close(pair[1]);
+    }
+}
+
+// The sender holds an opening with the failure and removal still queued.
+// A free listener slot must still accept a peer and notice its first byte.
+enum class CancelListener { never, queued, before_claim };
+
+void pending_listener(CancelListener when) {
+    const bool cancel = when != CancelListener::never;
+    Holds output;
+    output.hold(1);
+    Signal offered;
+    Signal proceed;
     std::mutex mutex;
     std::condition_variable changed;
     std::int64_t port = 0;
     bool kept = false;
+    bool released = false;
+    int listening = 0;
     TcpSocketsOptions options;
     options.max_connections = 1;
+    options.before_claim = [&, calls = 0]() mutable {
+        if (when == CancelListener::before_claim && ++calls == 4) {
+            offered.say();
+            proceed.wait();
+        }
+    };
     options.on_place = [&](TcpPlace place) {
         const std::lock_guard lock(mutex);
-        if (place.kind == TcpPlace::listening) port = place.number;
+        if (place.kind == TcpPlace::listening) {
+            port = place.number;
+            ++listening;
+        }
+        if (place.kind == TcpPlace::released && place.number == 2) released = true;
         if (place.kind == TcpPlace::kept && place.number == 2) kept = true;
         changed.notify_all();
     };
@@ -3355,9 +3477,33 @@ void a_listener_beside_pending_news() {
     auto far = far_to(port);
     CHECK(far->send("x"));
     CHECK(changed.wait_for(lock, 5s, [&] { return kept; }));
+    if (cancel) {
+        lock.unlock();
+        if (when == CancelListener::before_claim) {
+            output.hold(0);
+            CHECK(offered.within(5s));
+        }
+        TcpCommands leave;
+        leave.unlisten.push_back({"127.0.0.1", 0});
+        sockets.send(std::move(leave));
+        TcpCommands again;
+        again.listen.push_back({"127.0.0.1", 0});
+        sockets.send(std::move(again));
+        lock.lock();
+        CHECK(changed.wait_for(lock, 5s, [&] { return released && listening == 2; }));
+    }
+    const auto current = port;
     lock.unlock();
+    auto replacement = cancel ? far_to(current) : nullptr;
+    proceed.say();
     output.hold(0);
-    CHECK((output.wait_for(4) == Said{"1 opened", "1 std.socket.connect", "1 over", "2"}));
+    CHECK((output.wait_for(4) == Said{"1 opened", "1 std.socket.connect", "1 over", cancel ? "3" : "2"}));
+}
+
+void a_listener_beside_pending_news() {
+    pending_listener(CancelListener::never);
+    pending_listener(CancelListener::queued);
+    pending_listener(CancelListener::before_claim);
 }
 
 // Stop before the sender claims a listener failure. The next start
@@ -4007,6 +4153,8 @@ struct Test {
 const Test units[] = {
     TEST(a_wide_byte_count),
     TEST(a_long_cycle),
+    TEST(data_beside_refusals),
+    TEST(a_piece_before_claim),
     TEST(a_stop_before_claim),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
