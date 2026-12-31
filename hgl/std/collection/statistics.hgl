@@ -15,6 +15,21 @@ const fn addition_error(total: f64, term: f64, next: f64) -> f64 {
     return (term - next) + total
 }
 
+const fn upper_bits(value: f64) -> f64 {
+    let shifted = 134217729.0 * value
+    return shifted - (shifted - value)
+}
+
+# Split each factor in two halves whose products are exact (Dekker, 1971).
+const fn multiplication_error(left: f64, right: f64, product: f64) -> f64 {
+    let left_high = upper_bits(left)
+    let left_low = left - left_high
+    let right_high = upper_bits(right)
+    let right_low = right - right_high
+    let high_error = left_high * right_high - product
+    return (high_error + left_high * right_low + left_low * right_high) + left_low * right_low
+}
+
 # Recover the low bits lost at each addition before dividing by the count.
 const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     var total = 0.0
@@ -81,13 +96,19 @@ const fn divisor(count: i64, ddof: i64) -> f64 {
     return convert<f64>(count - ddof)
 }
 
+# A power of two divides exactly unless the quotient is subnormal. Placing the
+# largest member near 1e145 keeps products finite and leaves small ones room.
 const fn scale_of(values: list<f64>) -> f64 {
-    var scale = 0.0
+    var largest = 0.0
     for value in values {
         let size = magnitude(value)
-        if size > scale { scale = size }
+        if size > largest { largest = size }
     }
-    if scale == 0.0 { return 1.0 }
+    var scale = 1.0
+    if largest == 0.0 { return scale }
+    # The factors are 2^32 and 2^-32.
+    while largest / scale > 1e150 { scale *= 4294967296.0 }
+    while largest / scale < 1e140 && scale > 1e-290 { scale *= 2.3283064365386963e-10 }
     return scale
 }
 
@@ -117,6 +138,7 @@ const fn corrected_product(
         let next_left = left_residue + left_off
         let next_right = right_residue + right_off
         product_error += addition_error(products, product, next_products)
+        product_error += multiplication_error(left_off, right_off, product)
         left_error += addition_error(left_residue, left_off, next_left)
         right_error += addition_error(right_residue, right_off, next_right)
         products = next_products
@@ -127,6 +149,25 @@ const fn corrected_product(
     return (products - correction) + product_error
 }
 
+# The corrected sum of products divided by the count, rescaled if needed.
+const fn moment_of(
+    left: list<f64>, right: list<f64>, left_centre: f64, right_centre: f64, count: f64
+) -> f64 {
+    let total = corrected_product(left, right, left_centre, right_centre, 1.0, 1.0)
+    # Rescale subnormal sums too, so individual products can contribute before
+    # rounding to the precision of the final result.
+    if finite(total) && magnitude(total) >= 2.2250738585072014e-308 { return total / count }
+
+    let left_scale = scale_of(left)
+    let right_scale = scale_of(right)
+    let scaled = corrected_product(left, right, left_centre, right_centre, left_scale, right_scale) / count
+    let scale = left_scale * right_scale
+    if finite(scale) && scale >= 2.2250738585072014e-308 { return scaled * scale }
+    # The combined scale is out of range, so apply the larger one first.
+    if left_scale >= right_scale { return (scaled * left_scale) * right_scale }
+    return (scaled * right_scale) * left_scale
+}
+
 const fn variance_of(values: list<f64>, ddof: i64) -> f64 {
     let n = len(values)
     let count = divisor(n, ddof)
@@ -134,16 +175,9 @@ const fn variance_of(values: list<f64>, ddof: i64) -> f64 {
     let centre = mean_of(values)
     if !finite(centre) { return no_number() }
 
-    var total = corrected_product(values, values, centre, centre, 1.0, 1.0)
-    var scale = 1.0
-    # Rescale subnormal sums too, so individual squares can contribute before
-    # rounding to the precision of the final result.
-    if !finite(total) || magnitude(total) < 2.2250738585072014e-308 {
-        scale = scale_of(values)
-        total = corrected_product(values, values, centre, centre, scale, scale)
-    }
-    if total <= 0.0 { return 0.0 }
-    return (total / count * scale) * scale
+    let found = moment_of(values, values, centre, centre, count)
+    if found <= 0.0 { return 0.0 }
+    return found
 }
 
 const fn covariance_of(left: list<f64>, right: list<f64>, ddof: i64) -> f64
@@ -155,19 +189,7 @@ const fn covariance_of(left: list<f64>, right: list<f64>, ddof: i64) -> f64
     let left_centre = mean_of(left)
     let right_centre = mean_of(right)
     if !finite(left_centre) || !finite(right_centre) { return no_number() }
-
-    let total = corrected_product(left, right, left_centre, right_centre, 1.0, 1.0)
-    if finite(total) { return total / count }
-    let left_scale = scale_of(left)
-    let right_scale = scale_of(right)
-    let scaled = corrected_product(left, right, left_centre, right_centre, left_scale, right_scale) / count
-    # Opposite scale directions can be combined without overflowing or
-    # underflowing before they are applied to the normalized covariance.
-    if (left_scale < 1.0 && right_scale > 1.0) || (right_scale < 1.0 && left_scale > 1.0) {
-        return scaled * (left_scale * right_scale)
-    }
-    if left_scale <= right_scale { return (scaled * left_scale) * right_scale }
-    return (scaled * right_scale) * left_scale
+    return moment_of(left, right, left_centre, right_centre, count)
 }
 
 const fn values_of<K>(items: dict<K, f64>) -> list<f64> {

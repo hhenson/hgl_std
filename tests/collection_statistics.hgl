@@ -144,7 +144,37 @@ test numerical_range {
         smallest, smallest, smallest, smallest, smallest, smallest, smallest,
     ]) == 0.0
     assert variance([-1.5e-162, 1.5e-162]) == smallest
+    assert covariance([-1.5e-162, 1.5e-162], [-1.5e-162, 1.5e-162]) == smallest
+    assert covariance([-1.5e-162, 1.5e-162], [1.5e-162, -1.5e-162]) == -smallest
     assert covariance{ddof: 0}([-1e308, -1e308, 1.7e308], [0.0, 0.0, smallest]) =={rel: 1e-15} 2.964393875047479e-16
+}
+
+/**
+Checks covariance where the products cancel except for the bits that rounding drops.
+
+Rules:
+    STD-40, STDCOLLECTION-24, STDCOLLECTION-26
+*/
+test covariance_of_cancelling_products {
+    # Each a * b is 1 - 2^-54, so the products add up to -2^-53.
+    let bit = 7.450580596923828e-9
+    let residue = 1.1102230246251565e-16
+    let a = 1.0 + bit
+    let b = 1.0 - bit
+    assert covariance([a, 1.0, -a, -1.0], [b, -1.0, -b, 1.0]) == -residue / 3.0
+
+    # Scale one list by 2^1000 and the other by 2^100, so that the products overflow.
+    let large = 1.0715086071862673e301
+    let small = 1.2676506002282294e30
+    let left = [a * large, large, -a * large, -large]
+    let right = [b * small, -small, -b * small, small]
+    assert covariance([large, -large], [small, -small]) == 1.0 / 0.0
+    assert covariance(left, right) == -residue / 3.0 * large * small
+
+    # Tiny products remain after products of ordinary size cancel.
+    let mixed = [1.0, 1.0, -1.0, -1.0, 1e-160, -1e-160]
+    let other = [1.0, -1.0, 1.0, -1.0, 3e-160, -3e-160]
+    assert covariance{ddof: 0}(mixed, other) == 1e-320
 }
 
 /**
