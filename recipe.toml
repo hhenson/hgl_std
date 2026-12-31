@@ -69,10 +69,56 @@ export PATH="$HGL_SDK_HGRAPH_DEPS/bin:$PATH"
 exec toolchain/bin/hgl test --target hgraph
 EOF
 chmod +x "$pack/toolchain/test"
+# TEMP-MEASURE (hgl_std#203): prints wall, CPU and the peak of each kind of process. Not for landing.
+cat > "$pack/toolchain/measure" <<'EOF'
+#!/usr/bin/env python3
+import os, resource, subprocess, sys, threading, time
+peak, most, over = {}, {}, threading.Event()
+def look():
+    while not over.wait(0.2):
+        info = {}
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/status") as status:
+                    row = dict(line.rstrip("\\n").split(":", 1) for line in status if ":" in line)
+                info[int(pid)] = (row["Name"].strip(), int(row["PPid"]), int(row["VmHWM"].split()[0]), int(row["VmRSS"].split()[0]))
+            except (OSError, KeyError, ValueError):
+                continue
+        ours, grown = {os.getpid()}, True
+        while grown:
+            more = {pid for pid, row in info.items() if row[1] in ours} - ours
+            ours |= more
+            grown = bool(more)
+        count, held = {}, {}
+        for pid in ours & set(info):
+            name, _, high, now = info[pid]
+            peak[name] = max(peak.get(name, 0), high)
+            count[name] = count.get(name, 0) + 1
+            held[name] = held.get(name, 0) + now
+        held["ALL"] = sum(held.values())
+        for name in held:
+            old = most.get(name, (0, 0))
+            most[name] = (max(old[0], count.get(name, 0)), max(old[1], held[name]))
+granted = {name: os.environ.get(name) for name in ("CMAKE_BUILD_PARALLEL_LEVEL", "HGL_AI_JOBS", "CARGO_BUILD_JOBS")}
+print("measure: jobs", granted, "processors", len(os.sched_getaffinity(0)), flush=True)
+begin = time.monotonic()
+watcher = threading.Thread(target=look)
+watcher.start()
+status = subprocess.call(sys.argv[1:])
+over.set()
+watcher.join()
+used = resource.getrusage(resource.RUSAGE_CHILDREN)
+print(f"measure: {sys.argv[1:]} wall {time.monotonic() - begin:.0f}s cpu {used.ru_utime + used.ru_stime:.0f}s largest process {used.ru_maxrss >> 10} MiB")
+for name, (number, kib) in sorted(most.items(), key=lambda item: -item[1][1])[:12]:
+    print(f"measure: {name}: one {peak.get(name, 0) >> 10} MiB, at a time {number}, together {kib >> 10} MiB")
+sys.stdout.flush()
+sys.exit(status if status >= 0 else 1)
+EOF
+chmod +x "$pack/toolchain/measure"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
 '''
 platforms = ["linux"]
-# socket-live-change in tests.toml consumes both archives on all of its paths.
+# Every step of tests.toml that reads this archive starts for some of these.
 paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
@@ -121,8 +167,7 @@ chmod +x "$out/run"
 tar -cf "$out.tar" -C "$HGL_AI_BUILD_DIR" native-test-programs
 '''
 platforms = ["linux"]
-# socket-live-change also needs this archive for peer fixture or script changes.
-paths = ["native/**", "tests/native/**", "tests/data/socket_peer_live.hgl.in", "scripts/socket-live", "scripts/socket-peer", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+paths = ["native/**", "tests/native/**", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 4
 time = "10m"
 parser = "lines"

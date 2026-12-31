@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """All integration tests, with the peers of std.socket's: the step `tests-live` of
-tests.toml. Run from the top of the tree that std-pack.tar is unpacked in, which has
+tests.toml. With `--socket-only`, the tests of std.socket alone: `socket-live-change`,
+whose copy of the project has no other test to build or run. Run from the top of the tree that std-pack.tar is unpacked in, which has
 tests/ and scripts/ too.
 
 Each test of tests/data/socket_peer_live.hgl.in has a peer here of the same name, and
@@ -351,11 +352,15 @@ def start_peers():
 
 
 def main():
+    if sys.argv[1:] not in ([], ["--socket-only"]):
+        sys.exit("error: socket-live: usage: scripts/socket-live [--socket-only]")
+    socket_only = bool(sys.argv[1:])
     top = Path.cwd()
     with tempfile.TemporaryDirectory(prefix="socket-live-", dir=top) as directory:
         project = Path(directory)
-        for tree in ("hgl", "native", "tests"):
+        for tree in ("hgl", "native") if socket_only else ("hgl", "native", "tests"):
             shutil.copytree(top / tree, project / tree)
+        (project / "tests").mkdir(exist_ok=True)
         shutil.copy(top / "hgl.toml", project)
         (project / "toolchain").symlink_to(top / "toolchain")
 
