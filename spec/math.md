@@ -150,9 +150,11 @@ assert eval place(score: [100.0, _, 100.0]) == [0.5, _, 0.5]
 `const fn product_error(left: f64, right: f64) -> f64`
 
 - **STDMATH-25.** Proposed. `product_error` is the exact product of `left` and `right` less the
-  `f64` that `left * right` gives. It is exact while each factor is below 1e300 in size and the
-  product is zero or between 1e-290 and 1e300 in size. A NaN or an infinite factor gives NaN, and
-  so may a factor or a product beyond those limits. It is HGL over core's arithmetic and needs no
+  `f64` that `left * right` gives. It is exact where each factor is below 1e300 in size and either
+  a factor is zero or the exact product is between 1e-290 and 1e300 in size. For a smaller product
+  no `f64` may hold the difference, and the result is approximate: 2^-1074 times 0.5 rounds to
+  zero and loses 2^-1075. A NaN or an infinite factor gives NaN, and so may a factor or a product
+  too large for those limits. It is HGL over core's arithmetic and needs no
   native. The library's own statistics restore with it what a product lost, after large terms
   have cancelled (STD-40): `ewm_mean`, `variance`, `covariance` and `quantile`.
 

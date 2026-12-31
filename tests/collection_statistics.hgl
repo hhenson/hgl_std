@@ -180,6 +180,21 @@ test covariance_of_cancelling_products {
     let t = 8.673617379884035e-19
     assert covariance{ddof: 0}([a, -a, t, -t, a, -a], [b, -b, t, -t, -b, b]) =={rel: 1e-15} t * t / 3.0
 
+    # The exact results lie just above, on and just below half the smallest
+    # subnormal, and on one and a half of it.
+    let smallest = 5e-324
+    let above = [2.222758749485078e-162, -2.222758749485078e-162]
+    assert covariance{ddof: 0}(above, [1.1113793747425386e-162, -1.1113793747425386e-162]) == smallest
+    assert covariance{ddof: 0}(above, [-1.1113793747425386e-162, 1.1113793747425386e-162]) == -smallest
+    let power = [2.2227587494850775e-162, -2.2227587494850775e-162]
+    assert covariance{ddof: 0}(power, [1.1113793747425387e-162, -1.1113793747425387e-162]) == 0.0
+    assert covariance{ddof: 0}(power, [1.1113793747425386e-162, -1.1113793747425386e-162]) == 0.0
+    assert covariance{ddof: 0}(power, [3.334138124227616e-162, -3.334138124227616e-162]) == 2.0 * smallest
+    # The same just above the midpoint, from a large and a tiny list.
+    let larger = [8.673617379884037e-19, -8.673617379884037e-19]
+    let tiny = [2.8480945388892175e-306, -2.8480945388892175e-306]
+    assert covariance{ddof: 0}(larger, tiny) == smallest
+
     # Large members paired with zeros take no part in the result.
     let wide = [1e308, -1e308, 0.0, 0.0, 1e-200, -1e-200]
     let apart = [0.0, 0.0, 1e150, -1e150, 1e-100, -1e-100]

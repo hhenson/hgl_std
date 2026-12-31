@@ -272,7 +272,7 @@ test a_second_reader_gets_the_last_piece_first {
     bind tcp_service
     bind memory_network
     assert eval read_by(to: [0us: HERE], said: [10us: "a", 20us: "b", 60us: "c"], readers: [
-        5us: {"x": ""}, 40us: delta<dict<str, str>>(updated: ["y": ""]), 50us: delta<dict<str, str>>(removed: {"x",}),
+        5us: {"x": ""}, 40us: delta<dict<str, str>>(updated: {"y": ""}), 50us: delta<dict<str, str>>(removed: {"x",}),
     ], tick: []) == [500us: "x:a x:b y:b y:c"]
 }
 
@@ -290,7 +290,7 @@ test a_stream_that_is_over_gives_an_error_to_a_late_reader {
     bind tcp_service
     bind memory_network
     assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
-        40us: {"x": ""}, 50us: delta<dict<str, str>>(removed: {"x",}), 60us: delta<dict<str, str>>(updated: ["y": ""]),
+        40us: {"x": ""}, 50us: delta<dict<str, str>>(removed: {"x",}), 60us: delta<dict<str, str>>(updated: {"y": ""}),
     ], tick: [30us: true]) == [500us: "x:!std.socket.closed y:!std.socket.closed"]
 }
 
@@ -317,7 +317,7 @@ test a_late_reader_of_a_watched_stream_gets_the_error_alone {
     bind tcp_service
     bind memory_network
     assert eval read_and_watched(to: [0us: HERE], said: [10us: "a"], readers: [
-        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 50us: delta<dict<str, str>>(updated: ["y": ""]),
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 50us: delta<dict<str, str>>(updated: {"y": ""}),
     ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
 }
 
@@ -336,16 +336,16 @@ test a_reader_that_comes_with_the_end_hears_one_thing {
     bind tcp_service
     bind memory_network
     assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
-        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 31us: delta<dict<str, str>>(updated: ["y": ""]),
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 31us: delta<dict<str, str>>(updated: {"y": ""}),
     ], tick: [30us: true]) == [500us: "x:a y:a"]
     assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
-        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 32us: delta<dict<str, str>>(updated: ["y": ""]),
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 32us: delta<dict<str, str>>(updated: {"y": ""}),
     ], tick: [30us: true]) == [500us: "x:a y:a"]
     assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
-        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 33us: delta<dict<str, str>>(updated: ["y": ""]),
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 33us: delta<dict<str, str>>(updated: {"y": ""}),
     ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
     assert eval read_by(to: [0us: HERE], said: [10us: "a"], readers: [
-        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 34us: delta<dict<str, str>>(updated: ["y": ""]),
+        5us: {"x": ""}, 20us: delta<dict<str, str>>(removed: {"x",}), 34us: delta<dict<str, str>>(updated: {"y": ""}),
     ], tick: [30us: true]) == [500us: "x:a y:!std.socket.closed"]
 }
 
@@ -394,13 +394,13 @@ test the_pressure_of_a_stream_that_is_over_is_told_once {
     bind tcp_service
     bind memory_network
     assert eval pressed_by(to: [0us: HERE], pressers: [
-        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 32us: delta<dict<str, str>>(updated: ["q": ""]),
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 32us: delta<dict<str, str>>(updated: {"q": ""}),
     ], tick: [30us: true]) == [500us: "p:free q:free"]
     assert eval pressed_by(to: [0us: HERE], pressers: [
-        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 33us: delta<dict<str, str>>(updated: ["q": ""]),
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 33us: delta<dict<str, str>>(updated: {"q": ""}),
     ], tick: [30us: true]) == [500us: "p:free q:free"]
     assert eval pressed_by(to: [0us: HERE], pressers: [
-        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 50us: delta<dict<str, str>>(updated: ["q": ""]),
+        5us: {"p": ""}, 20us: delta<dict<str, str>>(removed: {"p",}), 50us: delta<dict<str, str>>(updated: {"q": ""}),
     ], tick: [30us: true]) == [500us: "p:free q:free"]
 }
 

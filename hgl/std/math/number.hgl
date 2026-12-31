@@ -47,14 +47,17 @@ export const fn is_finite(value: f64) -> bool => value - value == 0.0
 /**
 Gives what rounding took from a product.
 
-The product of two `f64` is rounded to the nearest `f64`. The difference between
-the exact product and `left * right` is itself an `f64`, and this gives it. Add
-it after large terms have cancelled to keep the digits that the product lost.
+The product of two `f64` is rounded to the nearest `f64`. Within the limits below
+the difference between the exact product and `left * right` is itself an `f64`,
+and this gives it. Add it after large terms have cancelled to keep the digits
+that the product lost.
 On a connection, the function is lifted and evaluated at each tick of an input.
 
-The result is exact while each factor is below 1e300 in size and the product is
-zero or between 1e-290 and 1e300 in size. A NaN or an infinite factor gives NaN,
-and so may a factor or a product beyond those limits.
+The result is exact where each factor is below 1e300 in size and either a factor
+is zero or the exact product is between 1e-290 and 1e300 in size. For a smaller
+product no `f64` may hold the difference, and the result is approximate. A NaN
+or an infinite factor gives NaN, and so may a factor or a product too large for
+those limits.
 
 Args:
     left: The first factor.

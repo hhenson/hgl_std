@@ -145,6 +145,20 @@ const fn tier_sum(values: list<f64>, tier: i64) -> list<f64> {
     return parts
 }
 
+const fn floor_of(value: f64) -> f64 => convert<f64>(convert<i64>(value, rounding: .floor))
+
+# The exact sum over the divisor, rounded once to a whole number of the smallest
+# subnormals. A step is that subnormal in the units of the sum, and found is the
+# quotient to within a quarter step. So only the midpoint above whole can be
+# near, and the exact sum tells the side. A tie goes to the even neighbour.
+const fn subnormal_of(parts: list<f64>, divided_by: f64, found: f64, step: f64) -> f64 {
+    let whole = floor_of(found / step - 0.25)
+    let side = total_of(with_product(parts, -divided_by, whole + 0.5, step))
+    let odd = whole != 2.0 * floor_of(whole * 0.5)
+    if side > 0.0 || (side == 0.0 && odd) { return (whole + 1.0) * 5e-324 }
+    return whole * 5e-324
+}
+
 # The moment as (n * sum(x * y) - sum(x) * sum(y)) / (n * count), with the
 # numerator exact until the division. The products of two tiers have a level
 # from 0 to 4, each 2^700 times the one below.
@@ -180,7 +194,16 @@ const fn exact_moment(left: list<f64>, right: list<f64>, count: f64) -> f64 {
             level = level - 1
         }
     }
-    var found = total_of(parts) / (members * count)
+    let divided_by = members * count
+    var found = total_of(parts) / divided_by
+    # Rounding above and again on leaving the units could lose a subnormal
+    # result. The steps are 2^326 and 2^-374, and the limits 2^50 steps.
+    if level == 0 && magnitude(found) < 1.5391408670466593e113 {
+        return subnormal_of(parts, divided_by, found, 1.3670317029893825e98)
+    }
+    if level == 1 && magnitude(found) < 2.926047721682624e-98 {
+        return subnormal_of(parts, divided_by, found, 2.598852441411225e-113)
+    }
     while level > 2 {
         found *= 5.260135901548374e210
         level = level - 1
