@@ -1,11 +1,9 @@
 module std.collection part statistics
 
-use std.math::{product_error}
+use std.math::{is_finite, is_nan, product_error}
 
 # NaN has no literal (NUM-3).
 const fn no_number() -> f64 => 0.0 / 0.0
-
-const fn finite(value: f64) -> bool => value - value == 0.0
 
 const fn magnitude(value: f64) -> f64 {
     if value < 0.0 { return -value }
@@ -44,7 +42,7 @@ const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     if scale != 1.0 {
         if unscaled_remainder != 0.0 {
             let restored = (total + correction) * scale
-            if finite(restored) { return (restored + unscaled_remainder) / count }
+            if is_finite(restored) { return (restored + unscaled_remainder) / count }
         }
         let factor = scale / count
         return total * factor + correction * factor
@@ -58,7 +56,7 @@ const fn mean_of(values: list<f64>) -> f64 {
     var nonfinite = 0.0
     var origin = first
     for value in values {
-        if finite(value) {
+        if is_finite(value) {
             # For mixed signs, shifting to zero preserves small members.
             if (first >= 0.0 && value < 0.0) || (first <= 0.0 && value > 0.0) {
                 origin = 0.0
@@ -67,18 +65,18 @@ const fn mean_of(values: list<f64>) -> f64 {
             nonfinite += value
         }
     }
-    if !finite(nonfinite) { return nonfinite }
+    if !is_finite(nonfinite) { return nonfinite }
     let offset = average_offsets(values, origin, 1.0)
     if offset == 0.0 { return origin }
     let average = origin + offset
-    if finite(average) { return average }
+    if is_finite(average) { return average }
 
     # Halve the terms only as much as needed. Normalizing by the largest
     # member can erase small terms that survive cancellation of large ones.
     var scale = 2.0
     for attempt in 0..<64 {
         let scaled_average = average_offsets(values, 0.0, scale)
-        if finite(scaled_average) { return scaled_average }
+        if is_finite(scaled_average) { return scaled_average }
         scale *= 2.0
     }
     return no_number()
@@ -263,7 +261,7 @@ const fn moment_of(
     # added, or where a product left the range of normal numbers. A NaN or an
     # infinity fails the comparisons.
     let extent = product_size + left_size * right_size / convert<f64>(n)
-    if finite(total) && size >= 1e-290 && size >= magnitude(correction) && size >= 1e-8 * extent {
+    if is_finite(total) && size >= 1e-290 && size >= magnitude(correction) && size >= 1e-8 * extent {
         return total / count
     }
     return exact_moment(left, right, count)
@@ -274,7 +272,7 @@ const fn variance_of(values: list<f64>, ddof: i64) -> f64 {
     let count = divisor(n, ddof)
     if n == 0 || count <= 0.0 { return no_number() }
     let centre = mean_of(values)
-    if !finite(centre) { return no_number() }
+    if !is_finite(centre) { return no_number() }
 
     let found = moment_of(values, values, centre, centre, count)
     if found <= 0.0 { return 0.0 }
@@ -289,7 +287,7 @@ const fn covariance_of(left: list<f64>, right: list<f64>, ddof: i64) -> f64
     if n == 0 || count <= 0.0 { return no_number() }
     let left_centre = mean_of(left)
     let right_centre = mean_of(right)
-    if !finite(left_centre) || !finite(right_centre) { return no_number() }
+    if !is_finite(left_centre) || !is_finite(right_centre) { return no_number() }
     return moment_of(left, right, left_centre, right_centre, count)
 }
 
@@ -302,14 +300,14 @@ const fn values_of<K>(items: dict<K, f64>) -> list<f64> {
 const fn greatest_of(values: list<f64>) -> f64 {
     if len(values) == 0 { return no_number() }
     var best = values[0]
-    for value in values { if value > best || value != value { best = value } }
+    for value in values { if value > best || is_nan(value) { best = value } }
     return best
 }
 
 const fn least_of(values: list<f64>) -> f64 {
     if len(values) == 0 { return no_number() }
     var best = values[0]
-    for value in values { if value < best || value != value { best = value } }
+    for value in values { if value < best || is_nan(value) { best = value } }
     return best
 }
 

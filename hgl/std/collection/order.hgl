@@ -1,5 +1,7 @@
 module std.collection part order
 
+use std.math::{is_nan}
+
 # The positions of `values` in ascending order of their values, equal values in the
 # order of their positions: a merge sort from runs of one, n log n comparisons
 # whatever the input. No member is a NaN.
@@ -41,7 +43,7 @@ const fn ranks_of(values: list<f64>) -> list<f64> {
     var ranks: list<f64> = []
     var ordered = true
     for value in values {
-        if value != value { ordered = false }
+        if is_nan(value) { ordered = false }
         append(ranks, 0.0 / 0.0)
     }
     if !ordered { return ranks }
