@@ -60,7 +60,7 @@ const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f6
     let order = ascending_positions(values)
     let count = convert<f64>(n)
     # Measure from the nearest member, where the side of the place matters.
-    var nearest = convert<i64>(offset_of(count, q, 0.0) + 0.5, rounding: .floor)
+    var nearest: i64 = convert<i64>(offset_of(count, q, 0.0) + 0.5, rounding: .floor)
     if nearest < 0 { nearest = 0 }
     if nearest > n - 1 { nearest = n - 1 }
     let offset = offset_of(count, q, convert<f64>(nearest))
