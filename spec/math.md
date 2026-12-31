@@ -217,12 +217,18 @@ impl const fn log{base: f64}(value: Ratio) -> f64
 - **STDMATH-25.** Proposed. `nan()` gives a quiet NaN and `inf()` positive
   infinity. Both are constants in a graph. Test classification, repeat
   calls and negation of infinity.
-- **STDMATH-26.** Proposed. `round` gives the nearest multiple of the
-  required finite positive step, ties to an even multiple (the example
-  gives 1.5). Preserve the sign of zero. Pass NaN and infinities through.
+- **STDMATH-26.** Proposed. For finite input choose the mathematically
+  nearest integer multiple of the required finite positive step. Break
+  ties toward the even multiplier (the example gives 1.5). Convert that
+  exact multiple to `f64` by rounding to nearest, ties to even. Overflow
+  gives signed infinity. A zero result takes the input sign. Pass NaN
+  and infinities through.
   Fail with `std.math.round_step` for either zero, negatives, infinities
   and NaN as step. Test both tie directions and signs, adjacent values,
-  exact multiples and a finite value whose quotient would overflow.
+  exact multiples and quotient overflow (1e308 with step 1e-308 still
+  gives 1e308). Separately test result overflow (1.7e308 with step 1e308
+  selects twice the step and gives positive infinity, and its negative
+  gives negative infinity).
 - **STDMATH-27.** Proposed. `pow` raises base to exponent (the example
   gives 3.0). Require STDMATH-30. Test integer and fractional powers,
   odd and even exponents on negative bases, overflow and underflow.

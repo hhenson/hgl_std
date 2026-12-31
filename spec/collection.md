@@ -204,6 +204,8 @@ program adds a candidate for a type of its own as the [library shape](library.md
 
 ### standard_deviation and correlation
 
+Both operations are specified below and remain undeclared.
+
 `operator standard_deviation<C, V>{ddof: i64 = 1}(values: C) -> V`,
 `operator correlation<C, V>(left: C, right: C) -> V`
 

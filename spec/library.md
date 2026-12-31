@@ -278,7 +278,10 @@ By default the library declares none (STD-2). Those it declares are those of
   is a documented NumPy or pandas compatibility option. Name it for its effect,
   as in `median_unbiased`.
 - **STD-46.** Proposed. With too few samples for a defined result, give NaN
-  for a number, null for a place or key, an empty collection for a collection.
+  for a numeric result that supports it, null for a place, key or optional
+  extremum, and an empty collection for a collection. On empty input
+  `min` and `max` give NaN for `f64` and null for other ordered types
+  ([STDCOLLECTION-37](collection.md#order-and-position)).
   A temporal statistic writes nothing. An empty sum has a defined identity.
 - **STD-47.** Proposed. Keep four states distinct. A lift waits for validity.
   Null is deliberate absence, passed through or without a candidate. NaN is
@@ -343,7 +346,7 @@ fn balance(change: i64) -> i64 => stream::cumulative_sum(change)
 ```
 
 `sum` is an operator, so `examples.ledger` adds its candidate for a list of
-`Money`. `cumulative_sum` is a function: it already takes any type that has
+`Money`. Under agreed STD-34, `cumulative_sum` is a function taking any type that has
 `+`, held whole. Deliberate rejection: `export fn map(value: i64) -> i64`
 in a module of the library, a prelude name (`name.duplicate`, UNIT-12). Not
 admitted in a module of the library, though the language takes each:

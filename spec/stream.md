@@ -2,8 +2,16 @@
 
 Status: STDSTREAM-1 to STDSTREAM-44. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
-2026-12-11; the rest are **proposed**. `cumulative_sum` and `sample` are
-declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
+2026-12-11. The other rules are **proposed**.
+
+The module declares eleven exports. The [root](../hgl/std/stream.hgl)
+declares the two agreed operations, `cumulative_sum` and `sample`.
+[History](../hgl/std/stream/history.hgl) declares `lag`, `dedup`, `cumulative_max`,
+`cumulative_min` and `hysteresis`. The remaining parts declare
+[`batch`](../hgl/std/stream/batch.hgl), [`delay`](../hgl/std/stream/delay.hgl),
+[`ewm_mean` and `ewm_variance`](../hgl/std/stream/ewm.hgl).
+The eight [routing and timing](#routing-and-timing) additions are proposed
+and undeclared. Examples are not executed.
 
 `std.stream` is the contract page of the module (STD-16). The
 [library shape](library.md) says what a module is.
@@ -24,7 +32,6 @@ controls activation, so each is a temporal function or operator.
 
 `cumulative_sum` and `sample` have agreed contracts (STD-34). The rules for
 `lag`, `dedup`, `cumulative_max`, `cumulative_min` and `hysteresis` are proposed.
-The remaining examples illustrate the module's scope (STD-33, STD-8).
 
 ## Rules
 
@@ -50,7 +57,7 @@ fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
 
 - **STDSTREAM-4.** Agreed (STD-34). `cumulative_sum` is a function: one body
   serves every `T` that has `add_(T, T) -> T` (STD-17). It is HGL over core's
-  `state` and `+`.
+  `state` and `+`. STDSTREAM-34 proposes replacing this single body.
 - **STDSTREAM-5.** Agreed (STD-34). It gives the sum of the values `value`
   has published, and writes at each tick of `value`.
 - **STDSTREAM-6.** Proposed. The first value `value` publishes is the
@@ -262,11 +269,23 @@ not, it is silent.
 
 ### Running statistics
 
-- **STDSTREAM-34.** Proposed. For `f64`, compensate `cumulative_sum` at every
-  prefix under [STDCOLLECTION-40](collection.md). Hold a running total and
+- **STDSTREAM-34.** Proposed change to STDSTREAM-4 and STD-34. Make
+  `cumulative_sum` an operator (STD-17). Select the concrete candidate for
+  `f64`. For every other T retain the generic body of STDSTREAM-6 and
+  STDSTREAM-8 with only the addition requirement.
+
+  ```hgl
+  operator cumulative_sum<T>(value: atomic<T>) -> atomic<T>
+  impl fn cumulative_sum(value: f64) -> f64
+  impl fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
+  ```
+
+  The concrete candidate uses addition and subtraction to compensate
+  every prefix under [STDCOLLECTION-40](collection.md). Hold a running total and
   correction across ticks, including a prefix whose rounded output loses the
   correction. Test `[1e16, 1.0, -1e16]` ending at 1.0, gaps and non-finites.
-  Elsewhere this is a running sum (SQL `SUM` over an expanding window).
+  Test a struct with only `add_` and check both candidates through generic
+  callers. Elsewhere this is a running sum (SQL `SUM` over an expanding window).
 - **STDSTREAM-35.** Proposed. Both running extrema take any ordered T
   (STD-43), holding one whole value each. Keep the earlier value on ties.
   Test a struct ordered by one field alone, ties, gaps and STDSTREAM-20.
@@ -340,6 +359,7 @@ fn trough(x: i64) -> i64 => cumulative_min(x)
 
 ## Core boundary
 
-`std.stream` is HGL over `state`, `+`, `modified`, `valid` and `all_valid`
-and needs no native (STD-2). It requires core's exports as their contracts
-state them.
+`std.stream` declares no native of its own (STD-2). Half-life decay in
+[`ewm_mean` and `ewm_variance`](../hgl/std/stream/ewm.hgl) calls `exp` and
+`ln`, so the provider must supply [std.math's natives](math.md#natives)
+`exp_f64` and `ln_f64`.

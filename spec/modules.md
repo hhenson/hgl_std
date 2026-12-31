@@ -49,6 +49,10 @@ the list it holds (FN-12), so `std.collection` serves it.
 
 ## Operations
 
+The table gives agreed STD-34. [STDSTREAM-34](stream.md#running-statistics)
+proposes replacing the single `cumulative_sum` function below with an
+operator for compensated `f64` sums and the existing generic addition.
+
 | Module | Declaration | Gives | Writes | Written over |
 | --- | --- | --- | --- | --- |
 | `std.stream` | `fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T` | The sum of the values `value` has published | At each tick of `value` | `state`, `+` |
@@ -79,9 +83,10 @@ fails at its trigger, and writes nothing.
 Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
 `std.collection`, `STDSOURCE` for `std.source`, `STDTESTING` for
 `std.testing`, `STDMATH` for `std.math`, `STDTEXT` for `std.text`,
-`STDFILE` for `std.file`, `STDSOCKET` for `std.socket`.
+`STDFILE` for `std.file`, `STDSOCKET` for `std.socket`, and proposed
+`STDLOG` for [`std.log`](log.md).
 
-`cumulative_sum`, `group_by`, `paced` and `every` are functions: one body serves
+Under agreed STD-34, `cumulative_sum`, `group_by`, `paced` and `every` are functions. One body serves
 every type (STD-17). `cumulative_sum` and `group_by` take what is held whole, an
 `atomic<T>`, which a scalar is; a collection, a tuple or a struct is given
 as an `atomic`. A tick of one publishes its whole value, a published null
