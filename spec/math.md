@@ -1,6 +1,6 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-9, STDMATH-16 to STDMATH-21, STDMATH-23 and STDMATH-24, proposed. The
+Status: STDMATH-1 to STDMATH-24, proposed. The
 name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
 NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
@@ -8,7 +8,9 @@ too are the names `ln` and `normal_cdf` (owner, 2026-12-22,
 [comment 110546](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110546)),
 and both settings of `normal_cdf` in braces
 ([comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)).
-`clip`, `exp`, `ln` and `normal_cdf` are declared in [std.math](../hgl/std/math.hgl)
+Agreed is `log` to a base given as a setting, `log{base: 10}(x)` (owner, 2026-12-22,
+[comment 110549](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110549)).
+`clip`, `exp`, `ln`, `log` and `normal_cdf` are declared in [std.math](../hgl/std/math.hgl)
 and tested in [tests/math.hgl](../tests/math.hgl). Their native declarations,
 where used, are in [the part `native`](../hgl/std/math/native.hgl).
 
@@ -24,6 +26,7 @@ Mathematics beyond core's basic operations (STD-33).
 | `const fn clip<T>(value: T, low: T, high: T) -> T` | `value`, kept between two limits |
 | `operator exp<T>(value: T) -> f64` | e to the power `value` |
 | `operator ln<T>(value: T) -> f64` | The natural logarithm of `value` |
+| `operator log<T>{base: f64}(value: T) -> f64` | The logarithm of `value` to the base `base` |
 | `const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64` | The fraction of a normal distribution at or below `value` |
 
 ## Rules
@@ -97,6 +100,49 @@ const fn price_after(start: f64, log_return: f64) -> f64 => start * exp(log_retu
 assert ln(price_after(100.0, 0.25) / 100.0) =={rel: 1e-12} 0.25
 ```
 
+### log
+
+```hgl
+impl const fn log{base: f64}(value: f64) -> f64
+    expect base > 0.0 && base != 1.0 raises "std.math.log_base"
+impl const fn log{base: f64}(value: i64) -> f64
+    expect base > 0.0 && base != 1.0 raises "std.math.log_base"
+```
+
+- **STDMATH-10.** Proposed. `log{base: 10}(1000.0)` is `3.0`: the logarithm of
+  the value to the base. `base` is a setting with no default, so every call
+  gives it, and `log(1000.0)` rejects (`argument.missing`, FN-18). The natural
+  logarithm is `ln`.
+- **STDMATH-11.** Proposed. `base` is an `f64`. A whole number is accepted:
+  `{base: 10}` and `{base: 10.0}` are the same.
+- **STDMATH-12.** Proposed. A base that is zero, below zero, 1 or NaN fails
+  with `std.math.log_base`, when FN-20 says. No logarithm has such a base.
+- **STDMATH-13.** Proposed. The value follows IEEE, as `ln` does:
+  `log{base: 10}(0.0)` is negative infinity, and `log{base: 10}(-1.0)` is NaN.
+  A base of positive infinity is taken, and the quotient of STDMATH-14 follows
+  IEEE too: a finite value above zero gives zero, and zero or infinity gives
+  NaN. Negative infinity is below zero, so STDMATH-12 covers it.
+- **STDMATH-14.** Proposed. Base 10 and base 2 are exact where the result is a
+  whole number: `log{base: 10}(1000.0)` is `3.0`, and `log{base: 2}(8.0)` is
+  `3.0`. The native uses the platform's `log10` and `log2` for them, and gives
+  the whole number itself for an exact power, whatever the platform rounds to.
+  For any other base it divides two natural logarithms, and the last digits can
+  differ between platforms: `log{base: 5}(125.0)` can be `3.0000000000000004`,
+  for example.
+- **STDMATH-15.** Proposed. In a graph `base` is fixed where the graph is
+  built, and a connection given to it rejects (`connection.as_constant`,
+  EXPR-14). For a base that changes, write `ln(value) / ln(base)`.
+
+The power of ten of a price:
+
+```hgl
+use std.math::{log}
+
+fn magnitude(price: f64) -> f64 => log{base: 10}(price)
+
+assert eval magnitude(price: [1000.0, _, 100.0]) == [3.0, _, 2.0]
+```
+
 ### normal_cdf
 
 ```hgl
@@ -128,12 +174,27 @@ fn place(score: f64) -> f64 => normal_cdf{mean: 100.0, standard_deviation: 15.0}
 assert eval place(score: [100.0, _, 100.0]) == [0.5, _, 0.5]
 ```
 
-### exp, ln and normal_cdf
+### exp, ln, log and normal_cdf
 
 - **STDMATH-20.** Proposed. The last digits of the natives can differ between
   platforms, so a test compares with a tolerance, `=={rel: 1e-12}`.
+  STDMATH-14 names the exact cases.
 - **STDMATH-21.** Proposed. On a connection each is its lift and nothing else
   (STD-19, FN-6), as STDMATH-6 says of `clip`.
+- **STDMATH-22.** Proposed. A module gives its own type a candidate of `exp`,
+  `ln` or `log`. A candidate declares the setting of its operator (GEN-6).
+
+```hgl
+use std.math::{log}
+
+struct Ratio {
+    over: f64
+    under: f64
+}
+
+impl const fn log{base: f64}(value: Ratio) -> f64
+    => log{base: base}(value.over) - log{base: base}(value.under)
+```
 
 ### is_nan and is_finite
 
@@ -153,6 +214,7 @@ platform computes (STD-8).
 ```hgl
 native const fn exp_f64(value: f64) -> f64
 native const fn ln_f64(value: f64) -> f64
+native const fn log_f64(value: f64, base: f64) -> f64
 native const fn standard_normal_cdf(value: f64) -> f64
 ```
 
@@ -162,6 +224,7 @@ All are private to `std.math`. A provider supplies:
 | --- | --- |
 | `exp_f64` | STDMATH-8, STDMATH-9 |
 | `ln_f64` | STDMATH-8, STDMATH-9 |
+| `log_f64` | STDMATH-13, STDMATH-14, for a base that `log` has checked |
 | `standard_normal_cdf` | STDMATH-18, for any `f64`: `normal_cdf` has applied the settings |
 
 None keeps state or does input or output. The provider for hgraph is
@@ -171,5 +234,5 @@ None keeps state or does input or output. The provider for hgraph is
 ## Core boundary
 
 `clip` is HGL over core's `<`, `>` and `<=`, and needs no native (STD-2). `exp`,
-`ln` and `normal_cdf` are HGL over the natives above, core's `convert` and its
+`ln`, `log` and `normal_cdf` are HGL over the natives above, core's `convert` and its
 arithmetic.
