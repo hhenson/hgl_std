@@ -63,6 +63,7 @@ struct TcpPiece_hgl
 
 struct TcpEvent_hgl
 {
+    ::hgraph::Int attempt_hgl;
     ::hgl_native::std_hgl::socket_hgl::n_::TcpConnect_hgl opened_hgl;
     ::hgl_native::std_hgl::socket_hgl::n_::TcpAccepted_hgl accepted_hgl;
     ::hgl_native::std_hgl::socket_hgl::n_::TcpAddress_hgl not_listening_hgl;
@@ -71,6 +72,7 @@ struct TcpEvent_hgl
 
     struct delta
     {
+        ::std::optional<::hgraph::Int> attempt_hgl{};
         ::std::optional<::hgl_native::std_hgl::socket_hgl::n_::TcpConnect_hgl> opened_hgl{};
         ::std::optional<::hgl_native::std_hgl::socket_hgl::n_::TcpAccepted_hgl> accepted_hgl{};
         ::std::optional<::hgl_native::std_hgl::socket_hgl::n_::TcpAddress_hgl> not_listening_hgl{};
@@ -89,6 +91,7 @@ struct TcpSend_hgl
 
 struct TcpCommands_hgl
 {
+    ::hgraph::Int attempt_hgl;
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::TcpAddress_hgl> listen_hgl;
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::TcpAddress_hgl> unlisten_hgl;
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::TcpConnect_hgl> connect_hgl;

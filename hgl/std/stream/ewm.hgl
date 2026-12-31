@@ -21,6 +21,59 @@ const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
     return given == 1 && good
 }
 
+# TwoSum recovers the rounding error of left + right in either order.
+const fn ewm_sum_error(left: f64, right: f64, total: f64) -> f64 {
+    let added = total - left
+    return (left - (total - added)) + (right - added)
+}
+
+# Scale a nonoverlapping expansion, smallest first (Shewchuk, 1997).
+# Fold each product's low bits into the running sum before its high bits.
+const fn ewm_scaled(parts: list<f64>, count: i64, factor: f64) -> list<f64> {
+    var result_parts: list<f64> = []
+    var carry = 0.0
+    for i in 0..<count {
+        let piece = parts[i]
+        let low = product_error(piece, factor)
+        let partial = carry + low
+        let first = ewm_sum_error(carry, low, partial)
+        if first != 0.0 { append(result_parts, first) }
+        let high = piece * factor
+        carry = partial + high
+        let second = ewm_sum_error(partial, high, carry)
+        if second != 0.0 { append(result_parts, second) }
+    }
+    if carry != 0.0 { append(result_parts, carry) }
+    return result_parts
+}
+
+# Grow the expansion by one sample, then pack it from the largest end.
+# Each nonzero residue begins at most half an ulp from the preceding sum.
+const fn ewm_packed(scaled: list<f64>, value: f64) -> list<f64> {
+    var errors: list<f64> = []
+    var carry = value
+    for piece in scaled {
+        let total = carry + piece
+        let lost = ewm_sum_error(carry, piece, total)
+        if lost != 0.0 { append(errors, lost) }
+        carry = total
+    }
+    var packed: list<f64> = []
+    for i in 0..<len(errors) {
+        let piece = errors[len(errors) - 1 - i]
+        let total = carry + piece
+        let lost = ewm_sum_error(carry, piece, total)
+        if lost == 0.0 {
+            carry = total
+        } else {
+            append(packed, total)
+            carry = lost
+        }
+    }
+    if carry != 0.0 { append(packed, carry) }
+    return packed
+}
+
 # Add the low part of the rounded product after cancellation, while the
 # numerator is still undivided.
 const fn ewm_numerator(x: f64, prior: f64, value: f64) -> f64 {
@@ -137,6 +190,17 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
     state at: datetime? = null
     state weight: f64 = 0.0
     state average: f64 = 0.0
+    # The undivided mean numerator spans exponents -1074 through at most
+    # 575 (samples below 2^512 and fewer than 2^64 ticks). Packed terms
+    # are separated by at least 52 bits, so 40 slots cover the range.
+    state parts: list<f64, 40> = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ]
+    state used: i64 = 0
+    state equal: bool = true
     state residual: f64 = 0.0
     state correction: f64 = 0.0
     state population: f64 = 0.0
@@ -172,6 +236,22 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
         } else if !has_history {
             average = value
             residual = 0.0
+            parts[0] = value
+            used = 1
+            equal = true
+        } else if !variance {
+            equal = equal && previous == value
+            var scaled = ewm_scaled(parts, used, if normal_decay { decay } else { factor })
+            if !normal_decay { scaled = ewm_scaled(scaled, len(scaled), second) }
+            let packed = ewm_packed(scaled, value)
+            used = len(packed)
+            var numerator = 0.0
+            for i in 0..<used {
+                let piece = packed[used - 1 - i]
+                parts[i] = piece
+                numerator += piece
+            }
+            if !equal { average = numerator / weight }
         } else if normal_decay && ((previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0)) {
             # Combine opposite signs before division to preserve cancellation.
             let numerator = ewm_numerator(previous, prior, value) + residual * prior

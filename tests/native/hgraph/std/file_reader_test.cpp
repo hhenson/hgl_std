@@ -77,7 +77,11 @@ class Trace : public FileOutput {
 public:
     explicit Trace(Signal& last) : last_(last) {}
 
-    void line(std::string&& text) override { given.push_back("ok " + text); }
+    std::function<void(std::string_view)> on_line;
+    void line(std::string&& text) override {
+        given.push_back("ok " + text);
+        if (on_line) on_line(text);
+    }
     void end() override { given.push_back("end"); }
     void failed(const FileFailure& failure) override {
         given.push_back("err " + failure.code);
@@ -170,9 +174,11 @@ struct Step {
 // events. At the last step the reader is stopped, unless that step is `closed`: then the
 // reader has failed, and ends itself. An event that is not the next step's stops the
 // reader too, so a wrong one fails a check and does not hang.
-Given follow(FileReaderOptions options, const std::vector<Step>& steps) {
+Given follow(FileReaderOptions options, const std::vector<Step>& steps,
+             std::function<void(std::string_view)> on_line = {}) {
     Signal over;
     Trace trace(over);
+    trace.on_line = std::move(on_line);
     FileReader* running = nullptr;
     std::size_t at = 0;
     bool stopped = false;
@@ -240,6 +246,86 @@ Read read_bytes(std::string_view bytes, std::size_t max_line_length = 64) {
     const Folder folder;
     write(folder.file("events"), bytes);
     return read_once(named(folder.file("events"), max_line_length));
+}
+
+void follow_a_static_file_with_zero_reported_size() {
+#ifdef __linux__
+    for (const char* name : {"/proc/version", "/sys/fs/cgroup/cgroup.controllers"}) {
+        struct stat info{};
+        if (::stat(name, &info) != 0 || info.st_size != 0) continue;
+        std::string line;
+        CHECK(std::getline(std::ifstream(name), line));
+        const auto end = "end " + std::to_string(line.size() + 1);
+        CHECK((follow(named(name, 4096), {{"opened 0"}, {end}, {end}}) ==
+               Given{"[connected]", "ok " + line}));
+    }
+#endif
+}
+
+void follow_a_cut_before_a_fast_append() {
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "a\nfrag");
+    auto options = named(name);
+    options.on_short = [&](int) { append(name, "fresh\n"); };
+    const Given given = follow(options, {{"opened 0"},
+                                         {"end 6", [&] { fs::resize_file(name, 0); }},
+                                         {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+}
+
+void follow_a_cut_during_the_first_read() {
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "");
+    auto options = named(name);
+    options.on_short = [&](int) { append(name, "fresh\n"); };
+    const Given given = follow(options, {{"opened 0", [&] { append(name, "a\nfrag"); }},
+                                         {"rewound 0"}, {"end 6"}},
+                               [&](std::string_view line) {
+                                   if (line == "a") fs::resize_file(name, 0);
+                               });
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+}
+
+void follow_probe_failure() {
+#ifdef __linux__
+    const std::string source = "/proc/version";
+    struct stat info{};
+    if (::stat(source.c_str(), &info) != 0 || info.st_size != 0) return;
+    std::string version;
+    std::getline(std::ifstream(source), version);
+    const auto length = std::to_string(version.size() + 1);
+    // Probe at EOF, then during replacement before and after opening the new file.
+    for (int fail_at : {1, 2, 3}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        fs::create_symlink(source, name);
+        auto options = named(name, 4096);
+        int probes = 0;
+        options.on_short = [&](int fd) {
+            if (++probes != fail_at) return;
+            if (fail_at == 3) CHECK(is_open(name));
+            // Make the next pread fail without freeing the reader's descriptor.
+            const int sink = ::open("/dev/null", O_WRONLY);
+            CHECK(sink >= 0);
+            if (sink >= 0) {
+                CHECK(::dup2(sink, fd) == fd);
+                CHECK(::close(sink) == 0);
+            }
+        };
+        std::vector<Step> steps{{"opened 0"}};
+        if (fail_at > 1) {
+            steps.push_back({"end " + length, [&] {
+                fs::remove(name);
+                write(name, "new\n");
+            }});
+        }
+        steps.push_back({"closed " + length, [&] { CHECK(!is_open(name)); }});
+        CHECK((follow(options, steps) == Given{"[connected]", "ok " + version, "err std.file.read"}));
+        CHECK(probes == fail_at);
+    }
+#endif
 }
 
 void check_1_read_once() {
@@ -944,6 +1030,10 @@ void a_stop_suppresses_later_status() {
 
 int main() {
     check_1_read_once();
+    follow_a_static_file_with_zero_reported_size();
+    follow_a_cut_before_a_fast_append();
+    follow_a_cut_during_the_first_read();
+    follow_probe_failure();
     failure_to_open();
     failure_to_read();
     checks_2_to_6_follow();

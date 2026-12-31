@@ -258,7 +258,7 @@ Examples:
         when modified(commands) && len(commands.listen) > 0 {
             let peer = TcpAddress(host: "127.0.0.1", port: 49152)
             return delta<dict<i64, TcpEvent>>(updated:
-                {1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)})
+                {1: delta<TcpEvent>(attempt: commands.attempt, accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)})
         }
     }
     adaptor scripted_listen serves tcp_channel {
@@ -502,7 +502,7 @@ Examples:
             if len(commands.listen) > 0 {
                 let peer = TcpAddress(host: "peer", port: 49152)
                 return delta<dict<i64, TcpEvent>>(updated:
-                    {1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)})
+                    {1: delta<TcpEvent>(attempt: commands.attempt, accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)})
             }
             if has(commands.close, 1) {
                 return delta<dict<i64, TcpEvent>>(removed: {1,})
@@ -615,7 +615,7 @@ that is over.
 
 Examples:
     ~~~hgl
-    let batch = TcpCommands(listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
+    let batch = TcpCommands(attempt: 1, listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
         unlisten: [], connect: [], receive: {,}, leave: {,}, pause: {,}, resume: {,},
         send: [], finish: {,}, close: {,})
     assert batch.listen[0].port == 9000 && len(batch.connect) == 0
@@ -626,6 +626,8 @@ Rules:
     STDSOCKET-25, STDSOCKET-26, STDSOCKET-29
 */
 export struct TcpCommands {
+    /** Identifies this batch of new listens. Echo with accepts and listen failures. */
+    attempt: i64
     /** Addresses to start listening on. */
     listen: list<TcpAddress>
     /** Addresses to stop listening on. */
@@ -666,7 +668,7 @@ Examples:
         when modified(send) && len(send.listen) > 0 {
             let failed = error(code: "std.socket.listen", message: "address in use")
             return delta<dict<i64, TcpEvent>>(updated:
-                {1: delta<TcpEvent>(not_listening: send.listen[0], received: err(failed))})
+                {1: delta<TcpEvent>(attempt: send.attempt, not_listening: send.listen[0], received: err(failed))})
         }
     }
     adaptor scripted_failure serves tcp_channel {
@@ -691,6 +693,8 @@ Rules:
     STDSOCKET-1, STDSOCKET-12, STDSOCKET-18, STDSOCKET-21, STDSOCKET-29
 */
 export struct TcpEvent {
+    /** Original listen batch for an accept or listen failure. */
+    attempt: i64
     /** Answers a `connect`, with its address and key. */
     opened: atomic<TcpConnect>
     /** A stream accepted at a listening address. */
@@ -729,13 +733,15 @@ Examples:
     ~~~hgl
     const LISTEN_AT: TcpAddress = TcpAddress(host: "127.0.0.1", port: 9000)
 
-    fn accepted_once() -> dict<i64, TcpEvent> {
-        let peer = TcpAddress(host: "peer", port: 49152)
-        yield 1ms: delta<dict<i64, TcpEvent>>(updated:
-            {1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: LISTEN_AT), pressure: false)})
+    fn accepted_once(send: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+        when modified(send) && len(send.listen) > 0 {
+            let peer = TcpAddress(host: "peer", port: 49152)
+            return delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(
+                attempt: send.attempt, accepted: TcpAccepted(peer: peer, on: send.listen[0]), pressure: false)})
+        }
     }
     adaptor scripted_channel serves tcp_channel {
-        tcp_channel = accepted_once()
+        tcp_channel = accepted_once(tcp_channel.send)
     }
     fn incoming_count() -> i64 => len(tcp_listen(LISTEN_AT).streams)
     const fn counts(seen: list<tuple<datetime, i64>>) -> list<i64> => [for item in seen: item[1]]
