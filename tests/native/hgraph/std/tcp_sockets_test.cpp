@@ -3374,16 +3374,13 @@ void data_beside_refusals() {
     ::close(pair[1]);
 }
 
-// Stop the socket after an offer so the sender must inspect the
-// cancellation before the socket can take the next batch of mail.
-struct SenderFirst {
+// Hold the socket thread once, just before it enters poll.
+struct WaitAtPoll {
     std::atomic<bool> armed = false;
     Signal waiting;
     Signal resume;
-    Signal retracted;
 
     void install(TcpSocketsOptions& options) {
-        options.on_retraction = [&] { retracted.say(); };
         options.on_place = [this, previous = std::move(options.on_place)](TcpPlace place) {
             if (previous) previous(place);
             if (place.kind == TcpPlace::waiting && armed.exchange(false)) {
@@ -3399,9 +3396,22 @@ struct SenderFirst {
         CHECK(waiting.within(5s));
     }
 
+    void release() { resume.say(); }
+};
+
+// The sender must inspect the cancellation before the socket can take
+// the next batch of mail.
+struct SenderFirst : WaitAtPoll {
+    Signal retracted;
+
+    void install(TcpSocketsOptions& options) {
+        WaitAtPoll::install(options);
+        options.on_retraction = [this] { retracted.say(); };
+    }
+
     void release() {
         CHECK(retracted.within(5s));
-        resume.say();
+        WaitAtPoll::release();
     }
 };
 
@@ -3713,16 +3723,9 @@ void a_stop_lets_go_of_what_was_sent() {
     Peer peer;
     peer.listen();
     Holds output;
-    Signal waiting;
-    Signal resume;
-    std::atomic<bool> hold = false;
+    WaitAtPoll gate;
     TcpSocketsOptions options;
-    options.on_place = [&](TcpPlace place) {
-        if (place.kind == TcpPlace::waiting && hold.exchange(false)) {
-            waiting.say();
-            resume.wait();
-        }
-    };
+    gate.install(options);
     TcpSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
@@ -3732,9 +3735,7 @@ void a_stop_lets_go_of_what_was_sent() {
     const auto far = peer.accept();
     CHECK(far->send("a"));
     output.wait_for(2);  // it is open, and the piece has the token
-    hold = true;
-    sockets.send({});
-    waiting.wait();
+    gate.hold(sockets);
     const auto gone = std::make_shared<Signal>();
     Bytes data = bytes_of({some_bytes(MiB)});
     data.owner = std::shared_ptr<const void>(data.owner.get(), [gone, held = data.owner](const void*) mutable {
@@ -3754,7 +3755,7 @@ void a_stop_lets_go_of_what_was_sent() {
     stopped.send.push_back({1, TcpData::share(Repeated{13, counts}), false});
     sockets.send(std::move(stopped));
     CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
-    resume.say();
+    gate.release();
     gone->wait();
     CHECK(owner.expired());
 }
