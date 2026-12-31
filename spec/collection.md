@@ -288,6 +288,7 @@ program adds a candidate for a type of its own as the [library shape](library.md
 ## Core boundary
 
 `std.collection` is HGL over `delta_value`, a dictionary's delta, `for` and
-`+`, and needs no native (STD-2). It requires core's exports as their
+`+`, with `product_error` of [`std.math`](math.md) for its statistics, and needs
+no native (STD-2). It requires core's exports as their
 contracts state them. An operation of the Position category waits for core's
 `len`, `in` and `remove`.
