@@ -1,5 +1,6 @@
 module std_tests.stream_ewm
 
+use std.math::{is_nan}
 use std.stream::{ewm_mean, ewm_variance}
 use std.testing::{tick_offsets, tick_values}
 
@@ -12,25 +13,23 @@ const fn all_close(found: list<f64>, wanted: list<f64>) -> bool {
     return true
 }
 
-const fn not_a_number(value: f64) -> bool => value != value
-
 fn mean_half(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
 fn mean_span3(value: f64) -> f64 => ewm_mean{span: 3.0}(value)
 fn mean_quarter(value: f64) -> f64 => ewm_mean{alpha: 0.25}(value)
 fn mean_time(value: f64) -> f64 => ewm_mean{half_life: 2s}(value)
-fn mean_is_nan(value: f64) -> bool => not_a_number(ewm_mean{alpha: 0.5}(value))
+fn mean_is_nan(value: f64) -> bool => is_nan(ewm_mean{alpha: 0.5}(value))
 fn var_half(value: f64) -> f64 => ewm_variance{alpha: 0.5}(value)
 fn var_half_biased(value: f64) -> f64 => ewm_variance{alpha: 0.5, bias: true}(value)
 fn var_time(value: f64) -> f64 => ewm_variance{half_life: 2s}(value)
 fn var_second(value: f64) -> f64 => ewm_variance{half_life: 1s}(value)
 fn biased_second(value: f64) -> f64 => ewm_variance{half_life: 1s, bias: true}(value)
-fn biased_second_nan(value: f64) -> bool => not_a_number(biased_second(value))
+fn biased_second_nan(value: f64) -> bool => is_nan(biased_second(value))
 fn mean_one(value: f64) -> f64 => ewm_mean{alpha: 1.0}(value)
 fn var_one(value: f64) -> f64 => ewm_variance{alpha: 1.0}(value)
 fn var_span_one(value: f64) -> f64 => ewm_variance{span: 1.0}(value)
 fn biased_one(value: f64) -> f64 => ewm_variance{alpha: 1.0, bias: true}(value)
-fn mean_one_nan(value: f64) -> bool => not_a_number(mean_one(value))
-fn biased_one_nan(value: f64) -> bool => not_a_number(biased_one(value))
+fn mean_one_nan(value: f64) -> bool => is_nan(mean_one(value))
+fn biased_one_nan(value: f64) -> bool => is_nan(biased_one(value))
 fn none_given(value: f64) -> f64 => ewm_mean(value)
 fn two_given(value: f64) -> f64 => ewm_mean{alpha: 0.5, span: 3.0}(value)
 fn alpha_zero(value: f64) -> f64 => ewm_mean{alpha: 0.0}(value)
@@ -85,6 +84,7 @@ test ewm_by_time {
     assert all_close(tick_values(found), [1.0, 1.6666666666666667, 2.7989898732233307, 6.231625909141708])
     let spread = eval var_time(value: [1s: 1.0, 3s: 2.0, 4s: 4.0, 8s: 8.0])
     assert all_close(tick_values(spread), [0.5, 2.3882650037287254, 12.633342770859107])
+    assert eval mean_time(value: [1s: 2.0, 3s: -1.0]) == [1s: 2.0, 3s: 0.0]
     # After 60 half-lives the old weight is positive even though 1 + 2^-60 rounds to 1.
     assert all_close(tick_values(eval var_time(value: [1s: 0.0, 121s: 1.0])), [0.5])
     # The correction still cancels the earlier weight when 2^-1200 rounds to zero.
@@ -92,30 +92,12 @@ test ewm_by_time {
     # With weights 1/2 and 1 before the gap, the old population variance
     # is 2 and the old mean is 2. The corrected limit is (2 + (4 - 2)^2) / 2.
     assert all_close(tick_values(eval var_second(value: [1s: 0.0, 2s: 3.0, 1202s: 4.0])), [4.5, 3.0])
-    # A sample of 2^1000 still contributes 2^-200 after 1200 half-lives.
-    let tiny = eval mean_time(value: [1s: 1.0715086071862673e301, 2401s: 0.0])
-    assert all_close(tick_values(tiny), [1.0715086071862673e301, 6.223015277861142e-61])
-    # The squared distance times 2^-1040 is finite even though the distance overflows.
-    let extremes = eval biased_second(value: [1s: 1e308, 1041s: -1e308])
-    assert all_close(tick_values(extremes), [0.0, 3.395193265544436e303])
-}
-
-/**
-An overflowing variance from finite samples can decay back into range
-or vanish entirely. A published NaN persists across the same gap.
-
-Rules:
-    STDSTREAM-24, STDSTREAM-25, STDSTREAM-26
-*/
-test ewm_variance_recovery {
-    let found = tick_values(eval biased_second(value: [1s: 0.0, 2s: 1e160, 5002s: 0.0, 5003s: 1.0]))
-    assert len(found) == 4
-    assert found[1] == 1.0 / 0.0
-    assert found[2] == 0.0
-    assert found[3] =={rel: 1e-12} 0.2222222222222222
-    # At 100 half-lives the second sample still contributes 2^-100 times 1e320.
-    let retained = tick_values(eval biased_second(value: [1s: 0.0, 2s: 1e160, 102s: 0.0]))
-    assert retained[2] =={rel: 1e-12} 7.888609052210118e289
+    # A sample of 2^500 still contributes 2^-700 after 1200 half-lives.
+    let tiny = eval mean_time(value: [1s: 3.273390607896142e150, 2401s: 0.0])
+    assert all_close(tick_values(tiny), [3.273390607896142e150, 1.90109156629516e-211])
+    # Opposite samples of magnitude 2^500 give a weighted squared distance of 2^-38.
+    let distant = eval biased_second(value: [1s: 3.273390607896142e150, 1041s: -3.273390607896142e150])
+    assert all_close(tick_values(distant), [0.0, 3.637978807091713e-12])
     let poisoned = eval biased_second_nan(value: [1s: 0.0 / 0.0, 5001s: 0.0, 5002s: 1.0])
     assert tick_values(poisoned) == [true, true, true]
 }
@@ -137,25 +119,23 @@ test ewm_zero_decay {
 }
 
 /**
-An infinite sample keeps its sign while it has positive weight, even
-after a long gap. Opposing infinities produce a persistent NaN.
+Samples whose squares are nonfinite poison subsequent published results.
 
 Rules:
     STDSTREAM-23, STDSTREAM-24, STDSTREAM-26
 */
-test ewm_infinite_mean {
+test ewm_out_of_range {
     let infinity: f64 = 1.0 / 0.0
-    assert eval mean_half(value: [infinity, -1.0]) == [infinity, infinity]
-    assert eval mean_half(value: [-infinity, 1.0]) == [-infinity, -infinity]
-    assert eval mean_half(value: [1.0, infinity, infinity]) == [1.0, infinity, infinity]
-    assert eval mean_is_nan(value: [infinity, -infinity, 1.0]) == [false, true, true]
-    assert eval mean_time(value: [1s: infinity, 10001s: -1.0]) == [1s: infinity, 10001s: infinity]
-    assert eval mean_one(value: [infinity, -1.0]) == [infinity, -1.0]
+    assert eval mean_is_nan(value: [infinity, -1.0]) == [true, true]
+    assert eval mean_is_nan(value: [-infinity, 1.0]) == [true, true]
+    assert eval mean_one_nan(value: [1.0, 1e155, 2.0]) == [false, true, true]
+    assert eval biased_one_nan(value: [1e155, 1.0]) == [true, true]
+    assert tick_offsets(eval var_one(value: [1e155, 1.0])) == []
 }
 
 /**
-Opposite extremes have a finite mean. Large offsets preserve unit
-differences, and scaling the variance keeps a large finite result.
+Opposite signs can nearly cancel. Large common offsets preserve unit
+differences, and the variance remains finite for large in-range samples.
 
 Rules:
     STDSTREAM-23, STDSTREAM-25, STDSTREAM-26
@@ -163,13 +143,17 @@ Rules:
 test ewm_large_values {
     assert eval mean_half(value: [1e16, -4999999999999997.0]) == [1e16, 2.0]
     assert eval mean_quarter(value: [9007199254740991.0, -6755399441055745.0]) == [9007199254740991.0, -1.0]
-    assert all_close(tick_values(eval mean_half(value: [1e308, -1e308])), [1e308, -3.333333333333333e307])
+    assert all_close(tick_values(eval mean_half(value: [1e154, -1e154])), [1e154, -3.333333333333333e153])
     # Subtracting 2^52 from every sample gives [0, 1, 1] with the same variances.
     let corrected = eval var_half(value: [4503599627370496.0, 4503599627370497.0, 4503599627370497.0])
     let biased = eval var_half_biased(value: [4503599627370496.0, 4503599627370497.0, 4503599627370497.0])
     assert all_close(tick_values(corrected), [0.5, 3.0 / 14.0])
     assert all_close(tick_values(biased), [0.0, 2.0 / 9.0, 6.0 / 49.0])
-    assert all_close(tick_values(eval var_half(value: [0.0, 0.0, 1.6e154])), [0.0, 1.0971428571428572e308])
+    assert all_close(tick_values(eval var_half(value: [0.0, 0.0, 1.3e154])), [0.0, 7.242857142857143e307])
+    # The corrected result can overflow while the population stays finite.
+    let recovered = tick_values(eval var_second(value: [1s: 1e154, 2s: -1e154, 102s: 0.0]))
+    assert recovered[0] == 1.0 / 0.0
+    assert recovered[1] =={rel: 1e-12} 5e307
 }
 
 /**

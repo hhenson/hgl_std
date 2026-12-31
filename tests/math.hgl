@@ -1,6 +1,6 @@
 module std_tests.math
 
-use std.math::{clip, exp, ln, log, normal_cdf}
+use std.math::{clip, exp, is_nan, ln, log, normal_cdf}
 use std.math as module_math
 
 fn clipped(value: i64, const low: i64, const high: i64) -> i64 => clip(value, low, high)
@@ -190,7 +190,7 @@ Status:
 */
 test clip_of_nan_is_nan {
     let kept = clip_real(0.0 / 0.0, 0.0, 10.0)
-    assert kept != kept
+    assert is_nan(kept)
 }
 
 /**
@@ -280,11 +280,11 @@ test exp_and_ln_follow_ieee {
     assert ln(0) == -infinity
     assert ln(infinity) == infinity
     let below_zero = ln(-1.0)
-    assert below_zero != below_zero
+    assert is_nan(below_zero)
     let whole_below_zero = ln(-1)
-    assert whole_below_zero != whole_below_zero
+    assert is_nan(whole_below_zero)
     let not_a_number = exp(0.0 / 0.0)
-    assert not_a_number != not_a_number
+    assert is_nan(not_a_number)
 }
 
 /**
@@ -372,13 +372,13 @@ test log_follows_ieee {
     assert log{base: 10}(0) == -infinity
     assert log{base: 10}(infinity) == infinity
     let to_ten = log{base: 10}(-1.0)
-    assert to_ten != to_ten
+    assert is_nan(to_ten)
     let to_two = log{base: 2}(-1.0)
-    assert to_two != to_two
+    assert is_nan(to_two)
     let to_five = log{base: 5}(-1.0)
-    assert to_five != to_five
+    assert is_nan(to_five)
     let not_a_number = log{base: 10}(0.0 / 0.0)
-    assert not_a_number != not_a_number
+    assert is_nan(not_a_number)
 }
 
 /**
@@ -395,9 +395,9 @@ test log_takes_an_infinite_base {
     let infinity: f64 = 1.0 / 0.0
     assert log_real{base: infinity}(8.0) == 0.0
     let of_zero = log_real{base: infinity}(0.0)
-    assert of_zero != of_zero
+    assert is_nan(of_zero)
     let of_infinity = log_real{base: infinity}(infinity)
-    assert of_infinity != of_infinity
+    assert is_nan(of_infinity)
     assert raises("std.math.log_base") { log_real{base: -infinity}(8.0) }
 }
 

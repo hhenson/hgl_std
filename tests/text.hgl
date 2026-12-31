@@ -340,6 +340,8 @@ test contains_and_starts_with_follow_find {
     assert starts_with("abc", "")
     assert !starts_with("abc", "b")
     assert !starts_with("ab", "abc")
+    assert starts_with("éclair", "éc")
+    assert !starts_with("éêclair", "ê")
 }
 
 /**

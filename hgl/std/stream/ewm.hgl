@@ -1,14 +1,6 @@
 module std.stream part ewm
 
-use std.math::{exp, ln}
-
-# By how much every earlier weight shrinks at a tick `gap` after the one before.
-const fn ewm_decay(gap: duration, alpha: f64?, span: f64?, half_life: duration?) -> f64 {
-    if alpha != null { return 1.0 - alpha }
-    if span != null { return 1.0 - 2.0 / (span + 1.0) }
-    if half_life != null { return exp(ln(0.5) * (gap / half_life)) }
-    return 0.0
-}
+use std.math::{exp, is_finite, is_nan, ln}
 
 # Exactly one is given, and it is in range. A NaN fails every comparison, so it is refused.
 const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
@@ -20,19 +12,13 @@ const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
     }
     if span != null {
         given += 1
-        good = good && span >= 1.0 && span - span == 0.0
+        good = good && span >= 1.0 && is_finite(span)
     }
     if half_life != null {
         given += 1
         good = good && half_life > 0s
     }
     return given == 1 && good
-}
-
-# Near underflow, apply decay in four factors. Even after the full decay
-# rounds to zero, its product with a sample or squared distance can matter.
-const fn ewm_quarter_decay(gap: duration, half_life: duration) -> f64 {
-    return exp(ln(0.5) * (0.25 * (gap / half_life)))
 }
 
 # Dekker's split at 27 bits recovers the low part of a rounded product.
@@ -49,42 +35,23 @@ const fn ewm_numerator(x: f64, prior: f64, value: f64) -> f64 {
     return (product + value) + (low_x * low_prior - remainder)
 }
 
-# Combine opposite signs before division. If necessary scale both samples
-# by 2^-54 to leave room for the split and the accumulated weight.
-const fn ewm_average(previous: f64, value: f64, prior: f64, total: f64) -> f64 {
-    if prior == 0.0 && previous == previous { return value }
-    # Positive weights preserve the sign of infinity. Add nonfinite inputs
-    # directly so only opposing infinities or an existing NaN give NaN.
-    if previous - previous != 0.0 || value - value != 0.0 { return previous + value }
-    if (previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0) {
-        if previous > 1e291 || previous < -1e291 {
-            let scale = 18014398509481984.0
-            return (ewm_numerator(previous / scale, prior, value / scale) / total) * scale
-        }
-        return ewm_numerator(previous, prior, value) / total
-    }
-    let off = value - previous
-    if prior < 1.0 { return value - off * (prior / total) }
-    return previous + off / total
-}
-
 /**
 The exponentially weighted mean of all values published so far.
 
 Each new value gets weight one. Earlier weights shrink by a factor of
 `1 - alpha` per tick, with `alpha = 2 / (span + 1)` for a given span.
 With `half_life`, they halve over each such interval of evaluation time.
-The first tick gives the value itself. The first few means differ from
+The first tick gives the value itself if its square is finite. The first few means differ from
 the recursion `y = (1 - alpha) * y + alpha * x`, which gives the first
 value extra weight.
 
 For decay d and new value x, the total weight becomes `W = d * W + 1`.
 The mean moves from m to `m + (x - m) / W`. Equal values therefore keep
-their exact mean. A NaN makes this and every later mean NaN.
+their exact mean. A value whose square is nonfinite makes this and every later mean NaN.
 
 Wilder's smoothing over N uses `alpha: 1.0 / N`. The RiskMetrics variance
-of returns r is `ewm_mean{alpha: 0.06}(r * r)`. Once core declares `sqrt`,
-the standard deviation is `sqrt` of the variance from `ewm_variance`.
+of returns r is `ewm_mean{alpha: 0.06}(r * r)`. Apply core's `sqrt` to the
+result of `ewm_variance` to get the corresponding standard deviation.
 
 Args:
     alpha: The fraction of each earlier weight lost per tick, in (0, 1].
@@ -117,37 +84,7 @@ Rules:
 */
 export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half_life: duration? = null}(value: f64) -> f64
     expect ewm_settings(alpha, span, half_life) raises "std.stream.ewm_decay"
-{
-    inject clock
-    state at: datetime? = null
-    state weight: f64 = 0.0
-    state average: f64 = 0.0
-    when {
-        let now = clock.evaluation_time
-        let before = at
-        at = now
-        let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
-        if before != null && half_life != null && decay < 1e-300 {
-            let scale = ewm_quarter_decay(now - before, half_life)
-            # At this scale the new total weight rounds to one.
-            # Even if scale rounds to zero, time decay remains positive.
-            let carried = if average - average == 0.0 { average * scale * weight * scale * scale * scale } else { average }
-            average = value + carried
-            weight = 1.0
-            return average
-        }
-        let prior = decay * weight
-        weight = prior + 1.0
-        average = ewm_average(average, value, prior, weight)
-        return average
-    }
-}
-
-# Apply the multiplier before restoring the units of an overflowing variance.
-const fn ewm_history(population: f64, scaled: f64, multiplier: f64) -> f64 {
-    if population == 1.0 / 0.0 { return scaled * multiplier * 1e156 * 1e156 }
-    return population * multiplier
-}
+    => ewm_update{alpha: alpha, span: span, half_life: half_life, variance: false, bias: false}(value)
 
 /**
 The exponentially weighted variance of all values published so far.
@@ -160,10 +97,11 @@ For decay d and new value x, let m be the old mean and p the fraction
 of the new total weight held by earlier values. The weighted sum of
 squared distances becomes `S = d * S + p * (x - m) * (x - m)`.
 Equal values give exactly zero variance.
-A NaN makes every variance from then on NaN.
+A value whose square is nonfinite makes every published variance from then on NaN.
 
-With `bias: true`, the first tick gives zero. Otherwise the first tick
-publishes nothing because a single value has no spread.
+With `bias: true`, a first sample whose square is finite gives zero.
+With `bias: false`, the first tick publishes nothing because a single
+value has no spread.
 
 Args:
     alpha: The fraction of each earlier weight lost per tick, in (0, 1].
@@ -199,92 +137,72 @@ Rules:
 */
 export fn ewm_variance{const alpha: f64? = null, const span: f64? = null, const half_life: duration? = null, const bias: bool = false}(value: f64) -> f64
     expect ewm_settings(alpha, span, half_life) raises "std.stream.ewm_decay"
-{
+    => ewm_update{alpha: alpha, span: span, half_life: half_life, variance: true, bias: bias}(value)
+
+fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
+              const variance: bool, const bias: bool}(value: f64) -> f64 {
     inject clock
     state at: datetime? = null
     state weight: f64 = 0.0
-    state correction: f64 = 0.0
     state average: f64 = 0.0
     state residual: f64 = 0.0
+    state correction: f64 = 0.0
     state population: f64 = 0.0
-    # Population variance in units of (1e156)^2 when the result overflows.
-    # A later decay can bring that same finite history back into range.
-    state scaled_population: f64 = 0.0
     when {
         let now = clock.evaluation_time
         let before = at
         at = now
-        let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
-        let old_weight = weight
-        let prior = decay * old_weight
+
+        # Factor time decay so a weighted sample can remain representable
+        # even when the decay alone rounds to zero.
+        let exponent = if before != null && half_life != null { ln(0.5) * ((now - before) / half_life) } else { 0.0 }
+        let factor = if before == null { 0.0 }
+                     else if half_life != null { exp(0.5 * exponent) }
+                     else if alpha != null { 1.0 - alpha }
+                     else if span != null { 1.0 - 2.0 / (span + 1.0) }
+                     else { 0.0 }
+        let second = if half_life != null { factor } else { 1.0 }
+        let partial = second * weight
+        let prior = if before != null && half_life != null { exp(exponent) * weight } else { factor * partial }
         weight = prior + 1.0
-        let fraction = prior / weight
+
+        # Two mathematical weights can be positive even when the prior rounds to zero.
+        let has_history = before != null && (half_life != null || factor > 0.0)
         let previous = average
         let off = (value - previous) - residual
-        let old_population = population
-        let infinity: f64 = 1.0 / 0.0
-        let old_scaled = if old_population == infinity { scaled_population } else { old_population / 1e156 / 1e156 }
-        if before != null && half_life != null && decay < 1e-300 {
-            # Time decay is positive even when it underflows. Scale before
-            # subtracting opposite extremes, then square the scaled distance.
-            let scale = ewm_quarter_decay(now - before, half_life)
-            let scaled = if off - off == 0.0 { off * scale } else { value * scale - previous * scale }
-            let distance = scaled * scale
-            let factor = scale * (scale * 1e156)
-            let carried = if old_population == infinity {
-                (old_scaled * factor) * (old_weight * factor)
-            } else {
-                old_population * scale * old_weight * scale * scale * scale
-            }
-            population = carried + (distance * old_weight) * distance
-            if population == infinity {
-                let small = distance / 1e156
-                scaled_population = old_scaled * prior + (small * old_weight) * small
-            }
-            average = value - distance * old_weight * scale * scale
+        if is_nan(previous) || !is_finite(value * value) {
+            average = 0.0 / 0.0
             residual = 0.0
-            correction = 2.0 * prior
-            if bias { return population }
-            # After cancelling the common fraction, W rounds to 1 and
-            # the divisor rounds to 2 regardless of the earlier weights.
-            return ewm_history(old_population, old_scaled, 0.5) + (off * 0.5) * off
-        }
-        if prior == 0.0 {
-            # Zero weight erases finite history, but a NaN stays in both states.
-            average = ewm_average(previous, value, prior, weight)
+        } else if !has_history {
+            average = value
             residual = 0.0
-            correction = 0.0
-            population = average - average
-            if bias { return population }
+        } else if prior > 0.0 && ((previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0)) {
+            # Combine opposite signs before division to preserve cancellation.
+            let numerator = ewm_numerator(previous, prior, value) + residual * prior
+            average = numerator / weight
+            residual = 0.0
         } else {
-            # Keep the part of the mean update lost to rounding for the next
-            # deviation, especially when samples share a large common offset.
+            # Retain the roundoff of the mean update for the next deviation.
             let base = if prior < 1.0 { value } else { previous }
-            let step = if prior < 1.0 { -off * fraction } else { residual + off / weight }
-            if off - off == 0.0 {
-                average = base + step
-                residual = (base - average) + step
-            } else {
-                average = ewm_average(previous, value, prior, weight)
-                residual = 0.0
-            }
+            let step = if prior < 1.0 { -(off * factor) * (partial / weight) } else { residual + off / weight }
+            average = base + step
+            residual = (base - average) + step
+        }
+        if !variance { return average }
 
-            # Track (W² - V) / W directly, even when W rounds to 1.
-            let divisor = decay * correction + 2.0
-            correction = fraction * divisor
-
-            # S / W = fraction * (old population variance + off² / W).
-            # For S / correction, cancel fraction first and scale each
-            # term before multiplying so neither S * W nor off² is needed.
-            let carried = ewm_history(old_population, old_scaled, fraction)
-            population = carried + (fraction * off) * (off / weight)
-            if population == infinity {
-                let small = if off - off == 0.0 { off / 1e156 } else { value / 1e156 - previous / 1e156 }
-                scaled_population = old_scaled * fraction + (fraction * small) * (small / weight)
-            }
+        # Track (W² - V) / W directly, even when W rounds to one.
+        let divisor = (correction * second) * factor + 2.0
+        correction = prior / weight * divisor
+        let old_population = population
+        if is_nan(average) {
+            population = average
+            if bias || has_history { return average }
+        } else {
+            population = (old_population * factor) * (partial / weight) +
+                         (off * factor) * ((off / weight) * (partial / weight))
             if bias { return population }
-            let history = ewm_history(old_population, old_scaled, weight / divisor)
-            return history + (off / divisor) * off
+            # Cancel the earlier fraction before applying the correction.
+            if has_history { return old_population * (weight / divisor) + (off / divisor) * off }
         }
     }
 }
