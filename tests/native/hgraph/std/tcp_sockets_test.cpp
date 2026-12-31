@@ -3151,6 +3151,9 @@ public:
         std::unique_lock lock(mutex_);
         std::string line = std::to_string(news.stream);
         if (news.opened) line += " opened";
+        if (news.pressure && !news.opened && !news.accepted && !news.failure) {
+            line += *news.pressure ? " true" : " false";
+        }
         if (news.piece) {
             line += " ";
             for (const auto& block : news.piece->blocks) line.append(block.buffer->data(), block.size);
@@ -3176,7 +3179,7 @@ public:
     }
     Said wait_for(std::size_t calls) {
         std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return said_.size() >= calls; });
+        CHECK(changed_.wait_for(lock, 5s, [&] { return said_.size() >= calls; }));
         return said_;
     }
 
@@ -3188,28 +3191,62 @@ private:
     std::vector<std::shared_ptr<void>> tokens_;
 };
 
+void local_pair(int (&pair)[2]) {
+    need(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
+    need(::fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0, "nonblocking pair");
+}
+
+// Log before the first write, while SIZE_MAX shared bytes and one more wait.
+void a_wide_byte_count() {
+    Script script;
+    Repeated::Counts counts;
+    int pair[2];
+    local_pair(pair);
+    script.options.pending_socket = [&] { return pair[0]; };
+    script.options.turn_bytes = 5;
+    script.options.notice_after = 0s;
+    {
+        Program program(script.options);
+        program.start();
+        TcpCommands start;
+        start.connect.push_back({{}, {"127.0.0.1", 80}});
+        start.send.push_back({1, TcpData::share(Repeated{std::numeric_limits<std::size_t>::max(), counts}), false});
+        start.send.push_back({1, data_of("a"), false});
+        program.ask(std::move(start));
+        program.wait_place(TcpPlace::wrote, 1);
+        CHECK(program.lines("18446744073709551616 bytes wait for it") == 1);
+    }
+    ::close(pair[1]);
+}
+
 // A full connector holds the first piece. Use local pairs in place of TCP so
 // neither the network nor a clock decides when the second stream can move.
 void a_long_cycle() {
     Script script;
     int pairs[2][2];
-    for (auto& pair : pairs) {
-        need(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
-        need(::fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0, "nonblocking pair");
-    }
+    for (auto& pair : pairs) local_pair(pair);
     int next = 0;
     script.options.pending_socket = [&] { return pairs[next++][0]; };
     script.options.max_queued_bytes = 1;
+    script.options.pressure_low_mark = 0;
+    script.options.pressure_high_mark = 2;
     std::mutex mutex;
     std::condition_variable changed;
     int reads = 0;
-    bool wrote = false;
+    int writes = 0;
+    int forwarded = 0;
+    int settled = 0;
     script.options.on_place = [&](TcpPlace place) {
-        if (place.number != 2) return;
         const std::lock_guard lock(mutex);
-        if (place.kind == TcpPlace::read) ++reads;
-        if (place.kind == TcpPlace::wrote) wrote = true;
+        if (place.kind == TcpPlace::forwarded) ++forwarded;
+        if (place.kind == TcpPlace::waiting) settled = forwarded;
+        if (place.number == 2 && place.kind == TcpPlace::read) ++reads;
+        if (place.number == 2 && place.kind == TcpPlace::wrote) ++writes;
         changed.notify_all();
+    };
+    const auto until = [&](auto ready) {
+        std::unique_lock lock(mutex);
+        CHECK(changed.wait_for(lock, 5s, ready));
     };
     Holds output;
     output.hold(3);
@@ -3224,24 +3261,126 @@ void a_long_cycle() {
         output.wait_for(3);
         script.micros += 1'000'000;
         need(::write(pairs[1][1], "bc", 2) == 2, "second write");
-        TcpCommands send;
-        send.send.push_back({2, data_of("x"), false});
-        sockets.send(std::move(send));
-        {
-            std::unique_lock lock(mutex);
-            // Only a watchdog. The cycle ends explicitly below.
-            changed.wait_for(lock, 2s, [&] { return reads && wrote; });
-            CHECK(reads == 1);
-            CHECK(wrote);
+        int sent = 0;
+        const auto write = [&](TcpCommands commands, const std::string& bytes) {
+            commands.send.push_back({2, data_of(bytes), false});
+            sockets.send(std::move(commands));
+            ++sent;
+            until([&] { return writes >= sent; });
+            char got[2]{};
+            const auto n = ::recv(pairs[1][1], got, sizeof got, MSG_DONTWAIT);
+            CHECK(n == static_cast<ssize_t>(bytes.size()) && std::string_view(got, n) == bytes);
+        };
+        write({}, "x");
+        until([&] { return reads == 1; });
+
+        // Pause after b was read. Drain the sender, then use a refusal
+        // as a marker. No piece may precede it while paused.
+        TcpCommands pause;
+        pause.pause.push_back(2);
+        write(std::move(pause), "y");
+        output.hold(4);
+        until([&] { return settled >= 3; });
+        TcpCommands refuse;
+        refuse.connect.push_back({{}, {"127.0.0.1", 0}});
+        sockets.send(refuse);
+        Said expected{"1 opened", "2 opened", "1 a", "3 opened"};
+        CHECK(output.wait_for(4) == expected);
+
+        // Resume with the sender still held. Each write crosses both
+        // marks in its own turn. Only one high and final low need delivery.
+        TcpCommands resume;
+        resume.resume.push_back(2);
+        write(std::move(resume), "z");
+        for (int i = 0; i < 32; ++i) write({}, "xy");
+        sockets.send(refuse);
+        // Listener failures belong to the current subscription. Dropping
+        // the subscription must also release its unoffered events.
+        for (int port = -1; port >= -8; --port) {
+            TcpCommands listen;
+            listen.listen.push_back({"127.0.0.1", port});
+            sockets.send(std::move(listen));
+            TcpCommands leave;
+            leave.unlisten.push_back({"127.0.0.1", port});
+            write(std::move(leave), "x");
         }
-        char byte = 0;
-        CHECK(::recv(pairs[1][1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'x');
         output.hold(0);
-        CHECK((output.wait_for(4) == Said{"1 opened", "2 opened", "1 a", "2 b"}));
-        output.release_tokens();  // no command or clock tick to wake the reader
-        CHECK((output.wait_for(5) == Said{"1 opened", "2 opened", "1 a", "2 b", "2 c"}));
+        expected.insert(expected.end(), {"3 std.socket.connect", "3 over", "2 true", "2 false",
+                                         "4 opened", "4 std.socket.connect", "4 over"});
+        CHECK(output.wait_for(expected.size()) == expected);
+        until([&] { return settled >= static_cast<int>(expected.size()); });
+        output.release_tokens();  // pressure acknowledged, b may now leave
+        expected.push_back("2 b");
+        CHECK(output.wait_for(expected.size()) == expected);
+        // The socket drained the completion wake for b and returned to
+        // poll. Only the token release below can let it read c.
+        until([&] { return settled >= static_cast<int>(expected.size()); });
+        {
+            const std::lock_guard lock(mutex);
+            CHECK(reads == 1);
+        }
+        output.release_tokens();
+        expected.push_back("2 c");
+        CHECK(output.wait_for(expected.size()) == expected);
     }
     for (auto& pair : pairs) ::close(pair[1]);
+}
+
+// The sender holds an opening with the failure and removal still queued.
+// A free listener slot must still accept a peer and notice its first byte.
+void a_listener_beside_pending_news() {
+    Holds output;
+    output.hold(1);
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::int64_t port = 0;
+    bool kept = false;
+    TcpSocketsOptions options;
+    options.max_connections = 1;
+    options.on_place = [&](TcpPlace place) {
+        const std::lock_guard lock(mutex);
+        if (place.kind == TcpPlace::listening) port = place.number;
+        if (place.kind == TcpPlace::kept && place.number == 2) kept = true;
+        changed.notify_all();
+    };
+    TcpSockets sockets(options, output);
+    sockets.start();
+    TcpCommands start;
+    start.connect.push_back({{}, {"127.0.0.1", 0}});
+    start.listen.push_back({"127.0.0.1", 0});
+    sockets.send(std::move(start));
+    output.wait_for(1);
+    std::unique_lock lock(mutex);
+    CHECK(port != 0);
+    auto far = far_to(port);
+    CHECK(far->send("x"));
+    CHECK(changed.wait_for(lock, 5s, [&] { return kept; }));
+    lock.unlock();
+    output.hold(0);
+    CHECK((output.wait_for(4) == Said{"1 opened", "1 std.socket.connect", "1 over", "2"}));
+}
+
+// Stop before the sender claims a listener failure. The next start
+// reports the address with a new key, without an old delivery after stop.
+void a_stop_before_claim() {
+    Script script;
+    Signal offered;
+    Signal resume;
+    script.options.before_claim = [&] {
+        offered.say();
+        resume.wait();
+    };
+    Holds output;
+    TcpSockets sockets(script.options, output);
+    sockets.start();
+    TcpCommands commands;
+    commands.listen.push_back({"127.0.0.1", -1});
+    sockets.send(std::move(commands));
+    offered.wait();
+    sockets.stop();
+    resume.say();
+    sockets.start();
+    CHECK((output.wait_for(2) == Said{"2 std.socket.listen not listening", "2 over"}));
 }
 
 // After a stop no more is given than the call that is under way, and the next start tells the
@@ -3866,7 +4005,9 @@ struct Test {
 
 #define TEST(name) {#name, name}
 const Test units[] = {
+    TEST(a_wide_byte_count),
     TEST(a_long_cycle),
+    TEST(a_stop_before_claim),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
     TEST(unanswered_addresses),
@@ -3878,6 +4019,7 @@ const Test units[] = {
 };
 
 const Test live[] = {
+    TEST(a_listener_beside_pending_news),
     TEST(a_stream_that_the_program_opens),
     TEST(a_stream_that_comes_in),
     TEST(bytes_sent_before_the_connection),

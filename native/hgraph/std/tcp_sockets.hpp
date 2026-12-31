@@ -166,6 +166,7 @@ struct TcpPlace {
         kept,       // bytes of the stream have arrived, and stay with the system: nothing takes them
         quiet,      // a persistent hangup is left out of the wait until reading resumes
         released,   // the stream's connection is closed
+        forwarded,  // the socket took the sender's completion wakeup
         waiting,    // all that could be done is done: it waits for the network, or to be told
     };
     Kind kind;
@@ -210,6 +211,8 @@ struct TcpSocketsOptions {
     std::function<std::chrono::steady_clock::time_point()> manual_time;
     // In place of a nonblocking connect, give the socket ownership of a pending descriptor.
     std::function<int()> pending_socket;
+    // Tests can stop between an offer and its claim on the sender thread.
+    std::function<void()> before_claim;
 };
 
 class TcpSockets {
