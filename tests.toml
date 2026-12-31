@@ -10,9 +10,12 @@ name = "tests-cpp"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/measure toolchain/test"
 platforms = ["linux"]
 paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
-# The tester gives CMAKE_BUILD_PARALLEL_LEVEL the jobs that it grants, here and below.
+# The tester gives CMAKE_BUILD_PARALLEL_LEVEL the jobs that it grants, here and below:
+# 8 unless the host sets another number. One compiler process of the generated code
+# takes up to 1290 MiB (measured), so each job has 1536 MiB and eight have 12 GiB.
 env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache-after", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
-memcap_gb = 16
+memcap_gb = 12
+memory_per_job_mib = 1536
 time = "40m"
 parser = "hgl-test"
 needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
@@ -23,10 +26,11 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 name = "tests-live"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live"
 platforms = ["linux"]
-on = ["nightly", "workflow-dispatch"]
+# TEMP-MEASURE on = ["nightly", "workflow-dispatch"]
 paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "recipe.toml", "tests.toml"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
-memcap_gb = 16
+memcap_gb = 12
+memory_per_job_mib = 1536
 time = "40m"
 parser = "hgl-test"
 needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
@@ -40,7 +44,8 @@ platforms = ["linux"]
 on = ["nightly", "workflow-dispatch"]
 paths = ["hgl/**", "native/**", "scripts/socket-peer", "recipe.toml", "tests.toml"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
-memcap_gb = 16
+memcap_gb = 12
+memory_per_job_mib = 1536
 time = "40m"
 parser = "lines"
 patterns = { error = ['^socket-peer: error: .+$', '^error(\[[A-Za-z0-9]+\])?: .+$'] }
@@ -65,7 +70,7 @@ needs = ["tool:g++-15"]
 name = "socket-live-change"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/measure scripts/socket-live --socket-only"
 platforms = ["linux"]
-on = ["pull-request"]
+# TEMP-MEASURE on = ["pull-request"]
 paths = [
     "native/hgraph/std/socket.cpp",
     "native/hgraph/std/socket.hpp",
@@ -76,7 +81,8 @@ paths = [
     "scripts/test-live",
 ]
 env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache-after", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
-memcap_gb = 16
+memcap_gb = 12
+memory_per_job_mib = 1536
 time = "40m"
 parser = "hgl-test"
 needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
@@ -85,7 +91,7 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 name = "socket-peer-change"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/measure scripts/socket-peer"
 platforms = ["linux"]
-on = ["pull-request"]
+# TEMP-MEASURE on = ["pull-request"]
 paths = [
     "native/hgraph/std/socket.cpp",
     "native/hgraph/std/socket.hpp",
@@ -94,7 +100,8 @@ paths = [
     "scripts/socket-peer",
 ]
 env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache-after", CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
-memcap_gb = 16
+memcap_gb = 12
+memory_per_job_mib = 1536
 time = "40m"
 parser = "lines"
 patterns = { error = ['^socket-peer: error: .+$', '^error(\[[A-Za-z0-9]+\])?: .+$'] }
@@ -105,7 +112,7 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 name = "native-socket-live"
 run = "tar -xf artifacts/native-cpp-programs/native-test-programs.tar && scripts/native-socket-live"
 platforms = ["linux"]
-on = ["pull-request", "nightly", "workflow-dispatch"]
+# TEMP-MEASURE on = ["pull-request", "nightly", "workflow-dispatch"]
 paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 4
 time = "10m"
@@ -131,7 +138,7 @@ needs = ["tool:g++-15"]
 name = "tests-cpp-before"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/measure toolchain/test"
 platforms = ["linux"]
-on = ["workflow-dispatch"]
+# TEMP-MEASURE on = ["workflow-dispatch"]
 paths = ["tests.toml"]
 env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache-before", CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 16
@@ -143,7 +150,7 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 name = "socket-before"
 run = "tar -xf artifacts/compiler/std-pack.tar && tar -xf artifacts/native-cpp-programs/native-test-programs.tar && toolchain/measure scripts/socket-live && toolchain/measure scripts/socket-peer && toolchain/measure scripts/native-socket-live"
 platforms = ["linux"]
-on = ["workflow-dispatch"]
+# TEMP-MEASURE on = ["workflow-dispatch"]
 paths = ["tests.toml"]
 env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache-before", CXX = "g++-15", CMAKE_BUILD_PARALLEL_LEVEL = "1", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 16
