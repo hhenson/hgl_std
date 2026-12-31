@@ -16,6 +16,10 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
 
 namespace hgl_std {
 // Named, because file.cpp includes this file: a class of an unnamed namespace in a
@@ -75,8 +79,7 @@ struct FileReader::Run {
     std::vector<char> buffer;
     File file;
     File next_file;                // replacement held open while draining `file`
-    bool size_confirmed = false;  // a nonempty read ended at the reported size
-    off_t reported_size = 0;       // last size observed for this file
+    std::optional<bool> probe_size;  // whether this filesystem can report a synthetic size
     std::uint64_t offset = 0;      // how far `file` has been read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
@@ -148,9 +151,8 @@ struct FileReader::Run {
     }
 
     // Takes a file to be read from byte zero. No text of another file is before it.
-    void begin(File&& next, const struct stat& found) {
-        size_confirmed = false;
-        reported_size = found.st_size;
+    void begin(File&& next) {
+        probe_size.reset();
         file = std::move(next);
         restart();
         event(FileEvent::opened);
@@ -191,26 +193,36 @@ struct FileReader::Run {
     enum class Size { unchanged, rewound, failed };
 
     Size check_size(const struct stat& now, Opened* pending = nullptr) {
-        const auto previous = std::exchange(reported_size, now.st_size);
-        const auto size = static_cast<std::uint64_t>(now.st_size);
-        if (offset != 0 && size == offset) size_confirmed = true;
-        if (size >= offset) return Size::unchanged;
+        if (static_cast<std::uint64_t>(now.st_size) >= offset) return Size::unchanged;
+        const auto failed = [&](int error) {
+            if (pending) *pending = {};
+            read_failed(error);
+            return Size::failed;
+        };
+        // On ordinary files the observed cut is conclusive, even on the first
+        // read. A probe could see a later append and hide the truncation.
+        if (!probe_size.has_value()) {
+#ifdef __linux__
+            struct statfs fs{};
+            int result;
+            do {
+                result = ::fstatfs(file.descriptor(), &fs);
+            } while (result < 0 && errno == EINTR);
+            if (result < 0) return failed(errno);
+            probe_size = fs.f_type == PROC_SUPER_MAGIC || fs.f_type == SYSFS_MAGIC ||
+                         fs.f_type == DEBUGFS_MAGIC || fs.f_type == TRACEFS_MAGIC;
+#else
+            probe_size = false;
+#endif
+        }
         if (options.on_short) options.on_short(file.descriptor());
-        // A decrease is conclusive even if a writer has already appended again.
-        // Only probe if the size has never matched the data and we read
-        // beyond it without seeing a decrease, as on procfs (STDFILE-6).
-        if (!size_confirmed && now.st_size >= previous) {
+        if (*probe_size) {
             char byte;
             ssize_t count;
             do {
                 count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset - 1));
             } while (count < 0 && errno == EINTR);
-            if (count < 0) {
-                const int error = errno;
-                if (pending) *pending = {};
-                read_failed(error);
-                return Size::failed;
-            }
+            if (count < 0) return failed(errno);
             if (count > 0) return Size::unchanged;
         }
         restart();
@@ -291,7 +303,7 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
-                begin(std::move(first.file), first.found);
+                begin(std::move(first.file));
                 if (stopped()) return false;
                 output.status(FileStatus::connected);
                 return true;
@@ -331,7 +343,7 @@ struct FileReader::Run {
                 }
                 File ready = std::move(next_file);
                 close();
-                begin(std::move(ready), next->found);
+                begin(std::move(ready));
                 continue;
             }
             if (!wait()) return;

@@ -68,13 +68,17 @@ out:
 hgl test --target hgraph --integration-only
 ```
 
-The release steps `tests-live`, `socket-peer` and `native-socket-live` run on
-nightly and manual dispatch, and ordinary runs report them as skipped.
-`socket-live-change` runs all three suites on Linux when a pull request changes
-one of the socket provider or live test paths listed in [tests.toml](tests.toml).
+The release steps `tests-live`, `socket-peer` and `native-socket-live` run at
+night, for a release and on manual dispatch. A pull request starts the socket
+parts that use a changed file, on Linux: `socket-live-change` (the integration
+tests of `std.socket` alone), `socket-peer-change` and `native-socket-live`. A
+change of the provider, `tcp_sockets.cpp` or `tcp_sockets.hpp`, starts all
+three. A change of the HGL of `std.socket` starts the first two. The paths of
+each are in [tests.toml](tests.toml).
 
 `scripts/socket-live` supplies peers for `tests/data/socket_peer_live.hgl.in`
-and runs the HGL integration suite. `scripts/socket-peer` exercises the echo
+and runs the HGL integration suite, or with `--socket-only` the tests of
+`std.socket`. `scripts/socket-peer` exercises the echo
 server and client against real peers. `scripts/native-socket-live` runs the
 loopback cases of the packed C++ test program.
 

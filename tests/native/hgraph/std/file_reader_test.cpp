@@ -77,7 +77,11 @@ class Trace : public FileOutput {
 public:
     explicit Trace(Signal& last) : last_(last) {}
 
-    void line(std::string&& text) override { given.push_back("ok " + text); }
+    std::function<void(std::string_view)> on_line;
+    void line(std::string&& text) override {
+        given.push_back("ok " + text);
+        if (on_line) on_line(text);
+    }
     void end() override { given.push_back("end"); }
     void failed(const FileFailure& failure) override {
         given.push_back("err " + failure.code);
@@ -170,9 +174,11 @@ struct Step {
 // events. At the last step the reader is stopped, unless that step is `closed`: then the
 // reader has failed, and ends itself. An event that is not the next step's stops the
 // reader too, so a wrong one fails a check and does not hang.
-Given follow(FileReaderOptions options, const std::vector<Step>& steps) {
+Given follow(FileReaderOptions options, const std::vector<Step>& steps,
+             std::function<void(std::string_view)> on_line = {}) {
     Signal over;
     Trace trace(over);
+    trace.on_line = std::move(on_line);
     FileReader* running = nullptr;
     std::size_t at = 0;
     bool stopped = false;
@@ -265,6 +271,20 @@ void follow_a_cut_before_a_fast_append() {
     const Given given = follow(options, {{"opened 0"},
                                          {"end 6", [&] { fs::resize_file(name, 0); }},
                                          {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+}
+
+void follow_a_cut_during_the_first_read() {
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "");
+    auto options = named(name);
+    options.on_short = [&](int) { append(name, "fresh\n"); };
+    const Given given = follow(options, {{"opened 0", [&] { append(name, "a\nfrag"); }},
+                                         {"rewound 0"}, {"end 6"}},
+                               [&](std::string_view line) {
+                                   if (line == "a") fs::resize_file(name, 0);
+                               });
     CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
 }
 
@@ -1012,6 +1032,7 @@ int main() {
     check_1_read_once();
     follow_a_static_file_with_zero_reported_size();
     follow_a_cut_before_a_fast_append();
+    follow_a_cut_during_the_first_read();
     follow_probe_failure();
     failure_to_open();
     failure_to_read();
