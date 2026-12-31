@@ -1,11 +1,11 @@
 # std.source
 
-Status: proposed, STDSOURCE-1 to STDSOURCE-8, but for STDSOURCE-5, which is
+Status: proposed, STDSOURCE-1 to STDSOURCE-9, but for STDSOURCE-5, which is
 agreed (owner, 2026-12-18,
 [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
 `paced` and `every` are declared in [std.source](../hgl/std/source.hgl), with
 their tests in [tests/source.hgl](../tests/source.hgl) (STD-32, STD-36). The
-other seven rules stay proposed until the owner agrees them. Its timing
+other eight rules stay proposed until the owner agrees them. Its timing
 rests on SOURCE-2 and SOURCE-3 of the language, whose sentences are proposed
 but for those that begin "Agreed:". The [modules](modules.md) page lists the
 module among the library's.
@@ -112,6 +112,24 @@ END-5), and the library adds nothing to it.
   not written. The library adds no tolerance, rounding, clamp or fallback
   to a time (STD-21): a target the language cannot form fails as
   SOURCE-2 says.
+
+### Alignment
+
+- **STDSOURCE-9.** Proposed extension of STD-34 and STDSOURCE-6.
+  `fn every{const origin: datetime? = null}(const period: duration) -> datetime`.
+  Omitted or null keeps the current first tick. With an origin, take
+  the first `origin + k × period` strictly after start, for integer k
+  of either sign, then advance by period. Hold one next time. No input
+  ticks can collide and no NaN or error is admitted. STDSOURCE-7 and
+  STDSOURCE-8 still apply. Compare a periodic timer with a phase.
+
+```hgl
+fn aligned() -> datetime => every{origin: @2026-01-05T09:30:00Z}(period: 1m)
+```
+
+Test start at 09:30:20 UTC (first tick 09:31), on the grid, before the
+origin by several periods, omitted and null origin, invalid period,
+time overflow and a run ending exactly at the first tick.
 
 ## Examples
 

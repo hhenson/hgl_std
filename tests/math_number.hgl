@@ -1,6 +1,6 @@
 module std_tests.math_number
 
-use std.math::{is_finite, is_nan}
+use std.math::{is_finite, is_nan, product_error}
 use std.stream::{cumulative_sum}
 
 /** The use case: only values that are numbers reach what follows. */
@@ -11,6 +11,8 @@ fn finite_only(value: f64) -> f64 {
 fn total_of_numbers(value: f64) -> f64 => cumulative_sum(finite_only(value))
 
 fn flagged(value: f64) -> bool => is_nan(value)
+
+fn lost(left: f64, right: f64) -> f64 => product_error(left, right)
 
 /**
 `is_nan` is true of a NaN alone, and `is_finite` of every number that is neither a
@@ -46,4 +48,28 @@ test number_tests_on_a_stream {
     let nan = 0.0 / 0.0
     assert eval flagged(value: [1.0, nan, _, 2.0]) == [false, true, _, false]
     assert eval total_of_numbers(value: [1.0, nan, 1.0 / 0.0, 2.0]) == [1.0, _, _, 3.0]
+}
+
+/**
+`product_error` is the exact product less the rounded one, also lifted.
+
+Rules:
+    STDMATH-25
+*/
+test product_errors {
+    let nan = 0.0 / 0.0
+    let infinity = 1.0 / 0.0
+    # (1 + 2^-27) (1 - 2^-27) is 1 - 2^-54, which rounds to one.
+    let bit = 7.450580596923828e-9
+    let quarter = 5.551115123125783e-17
+    assert (1.0 + bit) * (1.0 - bit) == 1.0
+    assert product_error(1.0 + bit, 1.0 - bit) == -quarter
+    assert product_error(-1.0 - bit, 1.0 - bit) == quarter
+    # The square of 1 + 2^-27 is 1 + 2^-26 + 2^-54.
+    assert product_error(1.0 + bit, 1.0 + bit) == quarter
+    assert product_error(3.0, 5.0) == 0.0
+    assert product_error(0.0, 1e299) == 0.0
+    assert is_nan(product_error(nan, 1.0))
+    assert is_nan(product_error(infinity, 1.0))
+    assert eval lost(left: [3.0, 0.1], right: [10.0, _]) == [0.0, quarter]
 }
