@@ -250,15 +250,15 @@ Read read_bytes(std::string_view bytes, std::size_t max_line_length = 64) {
 
 void follow_a_static_file_with_zero_reported_size() {
 #ifdef __linux__
-    const std::string name = "/proc/version";
-    struct stat info{};
-    if (::stat(name.c_str(), &info) != 0 || info.st_size != 0) return;
-    std::string version;
-    std::getline(std::ifstream(name), version);
-    CHECK(!version.empty());
-    const auto end = "end " + std::to_string(version.size() + 1);
-    CHECK((follow(named(name, 4096), {{"opened 0"}, {end}, {end}}) ==
-           Given{"[connected]", "ok " + version}));
+    for (const char* name : {"/proc/version", "/sys/fs/cgroup/cgroup.controllers"}) {
+        struct stat info{};
+        if (::stat(name, &info) != 0 || info.st_size != 0) continue;
+        std::string line;
+        CHECK(std::getline(std::ifstream(name), line));
+        const auto end = "end " + std::to_string(line.size() + 1);
+        CHECK((follow(named(name, 4096), {{"opened 0"}, {end}, {end}}) ==
+               Given{"[connected]", "ok " + line}));
+    }
 #endif
 }
 

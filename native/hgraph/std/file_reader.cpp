@@ -210,7 +210,8 @@ struct FileReader::Run {
             } while (result < 0 && errno == EINTR);
             if (result < 0) return failed(errno);
             probe_size = fs.f_type == PROC_SUPER_MAGIC || fs.f_type == SYSFS_MAGIC ||
-                         fs.f_type == DEBUGFS_MAGIC || fs.f_type == TRACEFS_MAGIC;
+                         fs.f_type == DEBUGFS_MAGIC || fs.f_type == TRACEFS_MAGIC ||
+                         fs.f_type == CGROUP_SUPER_MAGIC || fs.f_type == CGROUP2_SUPER_MAGIC;
 #else
             probe_size = false;
 #endif
