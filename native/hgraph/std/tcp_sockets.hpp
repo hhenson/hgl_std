@@ -134,11 +134,13 @@ struct TcpNews {
     std::shared_ptr<void> token;
 };
 
-// All of it is called on the socket's own thread, with no lock held.
+// Called with no lock held. A blocking output gets its own thread for give,
+// so log can run alongside it on the socket thread.
 class TcpSocketsOutput {
 public:
     virtual ~TcpSocketsOutput() = default;
-    // Waits until there is room, or until the output is closed. It may call `send` at any
+    virtual bool may_wait() const { return true; }
+    // Only a blocking output may wait for room. It may call `send` at any
     // time. That does nothing once a `stop`, the next `start` or the destructor ends the
     // start that this news is of.
     virtual void give(TcpNews&& news) = 0;
@@ -159,6 +161,7 @@ struct TcpPlace {
         listening,  // `number` is the port
         asked,      // a connection is asked for, and its answer is waited for next
         full,       // the system takes no more bytes of the stream for now
+        read,       // bytes of the stream were read from the system
         wrote,      // the system took bytes of the stream
         kept,       // bytes of the stream have arrived, and stay with the system: nothing takes them
         quiet,      // a persistent hangup is left out of the wait until reading resumes
@@ -213,7 +216,7 @@ class TcpSockets {
 public:
     // Opens nothing and starts no thread. `output` outlives the socket.
     TcpSockets(TcpSocketsOptions options, TcpSocketsOutput& output);
-    // Stops, and waits for the socket's thread, which waits for no network then. The output
+    // Stops and joins the socket and sender threads without waiting for the network. The output
     // must not hold `give` back by then.
     ~TcpSockets();
 
@@ -227,7 +230,7 @@ public:
     // the network. Only a `send` from inside `give` may come beside another call.
 
     // Also after a `stop`. What was open before is then told as broken, and what listened
-    // as failed. It waits for the thread of the start before, as the destructor does. Throws
+    // as failed. It joins the previous threads, as the destructor does. Throws
     // `std::system_error` where the system has no pipe, queue or thread for it, and
     // `std::invalid_argument` where `refusal` has something to say.
     void start();

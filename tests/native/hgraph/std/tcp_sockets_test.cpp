@@ -515,7 +515,7 @@ public:
     // Set before the start.
     bool receives = true;           // it receives each stream from the first
     int lag = 0;                    // cycles by which what it sends comes later
-    std::size_t max_pending = 10'000;
+    std::size_t max_pending = 0;  // zero: take every offer
 
     // As the connector does: a start, a stop and a send are never at the same time. A test
     // starts again only while the socket has nothing to give.
@@ -671,10 +671,11 @@ public:
 
     // ---- From the socket ----
 
+    bool may_wait() const override { return max_pending != 0; }
     void give(TcpNews&& news) override {
         std::unique_lock lock(mutex_);
         if (!closed_) check(news);
-        changed_.wait(lock, [this] { return closed_ || pending_.size() < max_pending; });
+        changed_.wait(lock, [this] { return closed_ || !max_pending || pending_.size() < max_pending; });
         if (closed_) {
             lock.unlock();
             news.token.reset();
@@ -3143,13 +3144,17 @@ void a_start_after_an_end_was_given() {
     CHECK((program.said(1) == Said{"accepted", "end", "err std.socket.write", "over"}));
 }
 
-// Holds one call of `give` back, and writes all of them down. It lets no token go.
+// Holds one call of `give` back, and writes all of them down. It holds tokens until released.
 class Holds final : public TcpSocketsOutput {
 public:
     void give(TcpNews&& news) override {
         std::unique_lock lock(mutex_);
         std::string line = std::to_string(news.stream);
         if (news.opened) line += " opened";
+        if (news.piece) {
+            line += " ";
+            for (const auto& block : news.piece->blocks) line.append(block.buffer->data(), block.size);
+        }
         if (news.failure) line += " " + news.failure->code;
         if (news.not_listening) line += " not listening";
         if (news.over) line += " over";
@@ -3165,6 +3170,10 @@ public:
         holds_ = number;
         changed_.notify_all();
     }
+    void release_tokens() {
+        const std::lock_guard lock(mutex_);
+        tokens_.clear();
+    }
     Said wait_for(std::size_t calls) {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [&] { return said_.size() >= calls; });
@@ -3178,6 +3187,62 @@ private:
     Said said_;
     std::vector<std::shared_ptr<void>> tokens_;
 };
+
+// A full connector holds the first piece. Use local pairs in place of TCP so
+// neither the network nor a clock decides when the second stream can move.
+void a_long_cycle() {
+    Script script;
+    int pairs[2][2];
+    for (auto& pair : pairs) {
+        need(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "socketpair");
+        need(::fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0, "nonblocking pair");
+    }
+    int next = 0;
+    script.options.pending_socket = [&] { return pairs[next++][0]; };
+    script.options.max_queued_bytes = 1;
+    std::mutex mutex;
+    std::condition_variable changed;
+    int reads = 0;
+    bool wrote = false;
+    script.options.on_place = [&](TcpPlace place) {
+        if (place.number != 2) return;
+        const std::lock_guard lock(mutex);
+        if (place.kind == TcpPlace::read) ++reads;
+        if (place.kind == TcpPlace::wrote) wrote = true;
+        changed.notify_all();
+    };
+    Holds output;
+    output.hold(3);
+    {
+        TcpSockets sockets(script.options, output);
+        sockets.start();
+        TcpCommands start;
+        start.connect.resize(2, {{}, {"127.0.0.1", 80}});
+        start.receive = {1, 2};
+        sockets.send(std::move(start));
+        need(::write(pairs[0][1], "a", 1) == 1, "first write");
+        output.wait_for(3);
+        script.micros += 1'000'000;
+        need(::write(pairs[1][1], "bc", 2) == 2, "second write");
+        TcpCommands send;
+        send.send.push_back({2, data_of("x"), false});
+        sockets.send(std::move(send));
+        {
+            std::unique_lock lock(mutex);
+            // Only a watchdog. The cycle ends explicitly below.
+            changed.wait_for(lock, 2s, [&] { return reads && wrote; });
+            CHECK(reads == 1);
+            CHECK(wrote);
+        }
+        char byte = 0;
+        CHECK(::recv(pairs[1][1], &byte, 1, MSG_DONTWAIT) == 1 && byte == 'x');
+        output.hold(0);
+        CHECK((output.wait_for(4) == Said{"1 opened", "2 opened", "1 a", "2 b"}));
+        output.release_tokens();  // no command or clock tick to wake the reader
+        CHECK((output.wait_for(5) == Said{"1 opened", "2 opened", "1 a", "2 b", "2 c"}));
+    }
+    for (auto& pair : pairs) ::close(pair[1]);
+}
 
 // After a stop no more is given than the call that is under way, and the next start tells the
 // rest of what the start before it had to tell.
@@ -3276,7 +3341,17 @@ void a_stop_lets_go_of_what_was_sent() {
     Peer peer;
     peer.listen();
     Holds output;
-    TcpSockets sockets({}, output);
+    Signal waiting;
+    Signal resume;
+    std::atomic<bool> hold = false;
+    TcpSocketsOptions options;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind == TcpPlace::waiting && hold.exchange(false)) {
+            waiting.say();
+            resume.wait();
+        }
+    };
+    TcpSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
@@ -3285,11 +3360,9 @@ void a_stop_lets_go_of_what_was_sent() {
     const auto far = peer.accept();
     CHECK(far->send("a"));
     output.wait_for(2);  // it is open, and the piece has the token
-    output.hold(3);
-    said = {};
-    for (int each = 0; each < 2; ++each) said.connect.push_back({{}, {"127.0.0.1", 0}});
-    sockets.send(std::move(said));
-    output.wait_for(3);
+    hold = true;
+    sockets.send({});
+    waiting.wait();
     const auto gone = std::make_shared<Signal>();
     Bytes data = bytes_of({some_bytes(MiB)});
     data.owner = std::shared_ptr<const void>(data.owner.get(), [gone, held = data.owner](const void*) mutable {
@@ -3309,13 +3382,13 @@ void a_stop_lets_go_of_what_was_sent() {
     stopped.send.push_back({1, TcpData::share(Repeated{13, counts}), false});
     sockets.send(std::move(stopped));
     CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
-    output.hold(0);
+    resume.say();
     gone->wait();
     CHECK(owner.expired());
 }
 
-// A search that waits for a thread is not begun after a stop, though the socket's own thread is
-// held in `give` and has not heard of it. With the only thread it could hold up the next start.
+// A search that waits for a thread must not begin after a stop, even while
+// the sender is held in `give`. It could hold up the next start.
 void a_stop_while_a_search_waits() {
     const auto go = std::make_shared<Signal>();
     const auto begun = std::make_shared<Signal>();
@@ -3428,6 +3501,7 @@ void starts_that_follow_at_once() {
 // Tokens that outlive the socket.
 class Keeps final : public TcpSocketsOutput {
 public:
+    bool may_wait() const override { return false; }
     void give(TcpNews&& news) override {
         const std::lock_guard lock(mutex_);
         if (news.piece) got_ = true;
@@ -3538,6 +3612,7 @@ void a_connection_behind_the_last_bytes_of_one_that_broke() {
 // An output that answers from inside `give`, on the socket's own thread, as is allowed.
 class Answers final : public TcpSocketsOutput {
 public:
+    bool may_wait() const override { return false; }
     void give(TcpNews&& news) override {
         TcpCommands said;
         if (news.accepted) said.receive.push_back(news.stream);
@@ -3611,6 +3686,7 @@ void answers_from_inside_give_while_it_starts_again() {
 // Lets go of all that comes.
 class Drops final : public TcpSocketsOutput {
 public:
+    bool may_wait() const override { return false; }
     void give(TcpNews&& news) override {
         const std::lock_guard lock(mutex_);
         if (news.piece) got_ = true;
@@ -3665,7 +3741,7 @@ void stops_in_the_middle() {
     for (int kind = 0; kind < 4; ++kind) {
         if (kind == 0 && !is_silent) continue;
         Program program({}, [](TcpNews&, TcpCommands&) {});
-        program.max_pending = kind == 3 ? 1 : 10'000;
+        program.max_pending = kind == 3 ? 1 : 0;
         program.start();
         program.listen();
         auto fars = come_in(program, 1);
@@ -3790,6 +3866,7 @@ struct Test {
 
 #define TEST(name) {#name, name}
 const Test units[] = {
+    TEST(a_long_cycle),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
     TEST(unanswered_addresses),
