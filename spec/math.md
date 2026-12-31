@@ -1,6 +1,6 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-24, proposed. The
+Status: STDMATH-1 to STDMATH-30, proposed. The
 name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
 NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
@@ -39,15 +39,15 @@ Mathematics beyond core's basic operations (STD-33).
 
 ```hgl
 const fn clip<T>(value: T, low: T, high: T) -> T
-    requires T in {i64, f64}
+    requires compare_(T, T) -> CmpResult
     expect low <= high raises "std.math.clip_range"
 ```
 
 - **STDMATH-2.** Proposed. `clip` gives `low` where `value` is below it,
   `high` where `value` is above it, and otherwise `value`. The limits are
   included, and may be equal.
-- **STDMATH-3.** Proposed. The three arguments have one type, `i64` or `f64`.
-  A call that mixes them, or gives another type, rejects.
+- **STDMATH-3.** Proposed. The three arguments have one type with `<=>`
+  (STD-43). Reject mixed types and types without an order.
 - **STDMATH-4.** Proposed. `low` above `high`, or a limit that is NaN, fails
   with `std.math.clip_range`, when FN-20 says. `clip` does not exchange
   crossed limits (STD-21).
@@ -57,8 +57,8 @@ const fn clip<T>(value: T, low: T, high: T) -> T
   one, an equal result included. A limit may be a connection too. A limit
   that ticks is a tick of the result, and one that crosses the other fails
   the node.
-- **STDMATH-7.** Proposed. `clip` is one function: one body serves both
-  types (STD-17).
+- **STDMATH-7.** Proposed. `clip` is one function: one body serves all
+  ordered types (STD-17).
 
 A sensor reading kept in its range:
 
@@ -205,9 +205,55 @@ impl const fn log{base: f64}(value: Ratio) -> f64
 - **STDMATH-24.** Proposed. `is_finite` is true where `value` is neither a NaN nor an infinity.
   Both are HGL over core's comparison and subtraction and need no native.
 
+### Special values, rounding and powers
+
+| Proposed declaration | Example | Related operation |
+| --- | --- | --- |
+| `const fn nan() -> f64` | `nan()` | C nan |
+| `const fn inf() -> f64` | `inf()` | C INFINITY |
+| `const fn round{step: f64}(value: f64) -> f64` | `round{step: 0.25}(1.375)` | Python round, here by increment |
+| `const fn pow(base: f64, exponent: f64) -> f64` | `pow(9.0, 0.5)` | C pow |
+
+- **STDMATH-25.** Proposed. `nan()` gives a quiet NaN and `inf()` positive
+  infinity. Both are constants in a graph. Test classification, repeat
+  calls and negation of infinity.
+- **STDMATH-26.** Proposed. `round` gives the nearest multiple of the
+  required finite positive step, ties to an even multiple (the example
+  gives 1.5). Preserve the sign of zero. Pass NaN and infinities through.
+  Fail with `std.math.round_step` for either zero, negatives, infinities
+  and NaN as step. Test both tie directions and signs, adjacent values,
+  exact multiples and a finite value whose quotient would overflow.
+- **STDMATH-27.** Proposed. `pow` raises base to exponent (the example
+  gives 3.0). Require STDMATH-30. Test integer and fractional powers,
+  odd and even exponents on negative bases, overflow and underflow.
+- **STDMATH-28.** Proposed. For finite exponents a negative finite nonzero
+  base with nonintegral exponent gives NaN. Either zero to a negative
+  power gives infinity, to a positive power zero. Infinite bases reverse
+  these magnitudes. Negative zero and negative infinity give negative
+  results only for odd integer exponents. For infinite exponents use the
+  limit by absolute base, 1 at unit magnitude. Any base to zero and 1
+  to any exponent give 1, even with NaN. Other NaN inputs give NaN.
+  Test these cases including signed zeros.
+- **STDMATH-29.** Proposed. These calls, `clip` and `log` hold nothing.
+  For calls with connections apply STDMATH-6, once for coincident ticks,
+  with no final write. No null or result unwrapping. Test an invalid input
+  becoming valid, equal ticks, a struct with only `<=>` for `clip`, and
+  STDMATH-10 through STDMATH-15 for `log` (Python `math.log` with base).
+  Include base 0.5, NaN input and an omitted base.
+
 ## Natives
 
-Each native is one that STD-23 admits. The behaviour is not core's: these are
+- **STDMATH-30.** Proposed, required for `pow`, **not agreed** (STD-8,
+  STD-23). Private `native const fn pow_f64(base: f64, exponent: f64) -> f64`.
+  The provider supplies platform real exponentiation for fractional growth
+  factors, with STDMATH-28 and STDMATH-20 precision for ordinary finite
+  results. No state, I/O or domain exception. This advanced operation
+  needs the platform's power function to handle negative bases and limits
+  directly. A composition of `exp` and `ln` does not cover that domain.
+
+### Existing surface
+
+Each existing native is one that STD-23 admits. The behaviour is not core's: these are
 advanced mathematics (STD-2), and the library writes no approximation of what a
 platform computes (STD-8).
 

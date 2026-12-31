@@ -1,6 +1,6 @@
 # std.collection
 
-Status: STDCOLLECTION-1 to STDCOLLECTION-36. Rules marked **agreed** restate
+Status: STDCOLLECTION-1 to STDCOLLECTION-40. Rules marked **agreed** restate
 the [operations table](modules.md) (STD-34, owner, 2026-12-11); the rest are
 **proposed**. `group_by` and `sum` are declared with their tests as soon as
 both are ready (STD-36), in
@@ -19,7 +19,7 @@ functions where possible, lifted onto connections (STD-37).
 | Building | A collection made from the values a program has | `group_by` |
 | Summary of members | One value from a collection's members | `sum`; a mean, the least, the greatest |
 | Order | The members in an order | An order |
-| Position | Where a member is. These need core's `len`, `in` and `remove`, not yet declared ([hgl_core#281](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_core/issues/281), [hgl-compiler#1339](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl-compiler/issues/1339)) | The position of a member |
+| Position | A position or key | `arg_max`, `arg_min` |
 
 A window needs no module: a `rolling_window` given to a value function is
 the list it holds (FN-12), so `std.collection` serves it.
@@ -122,7 +122,7 @@ operator sum<C, V>(items: C) -> V
   language does not fix (CTRL-12). The last digits of an `f64` sum of a
   dictionary may so differ between implementations. An empty collection gives
   zero.
-- **STDCOLLECTION-17.** Proposed. The sum is `+`'s and nothing else's: `sum`
+- **STDCOLLECTION-17.** Proposed. Except for `f64` (STDCOLLECTION-40), the sum is `+`'s and nothing else's: `sum`
   adds no guard against overflow or NaN (STD-21), and a failure of `+` fails
   the node.
 - **STDCOLLECTION-18.** Proposed. On a connection `sum` is the lift of its
@@ -185,7 +185,7 @@ program adds a candidate for a type of its own as the [library shape](library.md
   has a NaN or infinite member. It pairs by position: a program that gives it two windows reads
   both streams at the ticks of one clock first.
 - **STDCOLLECTION-25.** Proposed. `min` and `max` give the least and the greatest member. Of no
-  member each is NaN, and a NaN member makes each NaN. An infinity is a member as any other.
+  member of an `f64` collection each is NaN, and a NaN member makes each NaN. An infinity is a member as any other.
 - **STDCOLLECTION-26.** Proposed. Handle empty input and non-finite members under
   STDCOLLECTION-22 through STDCOLLECTION-24 before subtracting the first member. For `mean`,
   a NaN or a mixture of positive and negative infinity gives NaN. Infinities of just one sign
@@ -285,9 +285,70 @@ program adds a candidate for a type of its own as the [library shape](library.md
   numbers 1 to 20 a `q` of 0.05 gives 1.95 with it. New programs keep the default. The ends and
   the median are the same under both, and STDCOLLECTION-34 and 35 hold for both.
 
+### Order and position
+
+```hgl
+operator sort<C>{descending: bool = false}(values: C) -> C
+operator arg_max<C, P>(values: C) -> P
+operator arg_min<C, P>(values: C) -> P
+```
+
+- **STDCOLLECTION-37.** Proposed. For `list<T>`, `list<T, N>` and the
+  values of `dict<K, T>`, accept any T with `<=>` (STD-43). This extends
+  `min`, `max` and `rank` too. Require `compare_(T, T) -> CmpResult`
+  on generic candidates. Ranks remain `f64` in the input shape
+  (STDCOLLECTION-31), using n working positions (compare R `rank`).
+  For `min` and `max` keep their `f64` results (STDCOLLECTION-25).
+  For other T give `T?`, null on empty input, otherwise the first extremum.
+  Keep one best value during each scan (SQL MIN and MAX).
+  No implicit ordering of nulls or errors. Use STDCOLLECTION-21's lift and
+  window view, with core's unset reads for T. Read once per admitted cycle,
+  including simultaneous changes. Hold nothing across calls or at stop.
+- **STDCOLLECTION-38.** Proposed. `sort` returns a list of the same shape,
+  ascending unless `descending`. Preserve input order within ties and place
+  all NaNs last in either direction. An empty list stays empty. Reject a
+  dictionary. Allow n values of working storage. Compare Python `sorted`.
+- **STDCOLLECTION-39.** Proposed. `arg_max` and `arg_min` give the place
+  of the greatest and least value respectively, or of the first NaN for
+  either. P is `i64?` (zero-based list position) or `K?` (dictionary key).
+  Empty gives null. Take the first tie in traversal order, unspecified
+  among tied keys (CTRL-12). Keep one best pair during the scan.
+  Compare C++ `max_element` and `min_element`, which return iterators.
+
+```hgl
+const fn places(xs: list<i64>) -> list<f64> => rank(xs)
+const fn falling(xs: list<i64>) -> list<i64> => sort{descending: true}(xs)
+const fn winner(xs: dict<str, f64>) -> str? => arg_max(xs)
+const fn lowest(xs: list<f64>) -> i64? => arg_min(xs)
+const fn bounds(xs: list<i64>) -> tuple<i64?, i64?> => (min(xs), max(xs))
+```
+
+Test each supported shape empty and singleton, signed zero ties, infinities, multiple
+NaNs, both directions, a window after eviction and a struct with only
+`<=>` on one field. Check stability by a second field. Accept any tied
+dictionary key. Reject a type without comparison.
+
+### Accuracy of sums
+
+- **STDCOLLECTION-40.** Proposed. Compensate the `f64` sum in traversal
+  order, also at every prefix of [cumulative_sum](stream.md). Keep a
+  fixed number of scalars. For n finite terms with no overflow, let S be
+  their exact sum, A the sum of their absolute values and u = 2⁻⁵³.
+  Require absolute error at most `(2u + 4(nu)²) A` for `nu <= 1/2`,
+  including cancellation. Require zero for empty input. An infinite
+  running total stays infinite until an opposite infinity or NaN makes
+  it NaN. Never form a correction by subtracting infinities. NaN persists.
+  Report changed low digits in release notes (STD-27).
+
+```hgl
+const fn total(xs: list<f64>) -> f64 => sum(xs)
+```
+
+Test `[1e16, 1.0, -1e16]` giving 1.0, its reverse, repeated tiny terms,
+overflow, both infinity signs and STD-60 against exact sums. Check the
+bound for each dictionary traversal. Compare Python `math.fsum` by purpose.
+
 ## Core boundary
 
-`std.collection` is HGL over `delta_value`, a dictionary's delta, `for` and
-`+`, and needs no native (STD-2). It requires core's exports as their
-contracts state them. An operation of the Position category waits for core's
-`len`, `in` and `remove`.
+`std.collection` uses core's deltas, arithmetic, comparisons and collection
+operations. It needs no native (STD-2).
