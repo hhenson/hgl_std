@@ -1,10 +1,12 @@
 # std.text
 
-Status: STDTEXT-1 to STDTEXT-8 and STDTEXT-12 to STDTEXT-23, proposed. The names of the functions and
-their natives are agreed (owner, 2026-12-22,
+Status: STDTEXT-1 to STDTEXT-8 and STDTEXT-12 to STDTEXT-23, proposed. The function names
+in the 22 December ruling and the native names `split_text`, `find_text`, `trim_text`
+and `lower_text` are agreed (owner, 2026-12-22,
 [hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248),
 5 and 6). `find` for `bytes` and its native are agreed too (owner, 2026-12-24,
 [hgl_std#88, comment 161936](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88#issuecomment-161936)).
+The native name `starts_with_text` is proposed (STDTEXT-18).
 The functions are declared in
 [std.text](../hgl/std/text.hgl), their natives in
 [the part `native`](../hgl/std/text/native.hgl), and their tests are in
@@ -83,8 +85,9 @@ impl const fn find(sequence: bytes, sought: bytes) -> i64?
   sequence can take the name (STD-17). `std.text` has the candidates for `str`
   and `bytes`.
 - **STDTEXT-14.** Proposed. `contains` is true where `find` gives a position,
-  and `starts_with` where it gives 0. Both are true for an empty second
-  argument.
+  and `starts_with` is true where the prefix matches at position 0. Both
+  are true for an empty second argument. `starts_with` stops comparing at
+  the first difference or the end of the prefix.
 
 `split` divides at every separator. To divide at the first one only:
 
@@ -145,6 +148,7 @@ provides splitting, search, trimming and lowercase conversion.
 native const fn split_text(text: str, separator: str) -> list<str>
 native const fn find_text(text: str, sought: str) -> i64?
 native const fn find_bytes(data: bytes, sought: bytes) -> i64?
+native const fn starts_with_text(text: str, prefix: str) -> bool
 native const fn trim_text(text: str) -> str
 native const fn lower_text(text: str) -> str
 ```
@@ -152,9 +156,9 @@ native const fn lower_text(text: str) -> str
 - **STDTEXT-8.** Proposed. `split_text` is private to `std.text`. A native
   declaration takes no `expect` (FN-20), so `split` makes the check, and
   `split_text` is called with a separator that is not empty.
-- **STDTEXT-18.** Proposed. `find_text`, `find_bytes`, `trim_text` and
-  `lower_text` are private to `std.text` and do the work of `find`, `trim`
-  and `lower`.
+- **STDTEXT-18.** Proposed. `find_text`, `find_bytes`, `starts_with_text`,
+  `trim_text` and `lower_text` are private to `std.text` and do the work of
+  `find`, `starts_with`, `trim` and `lower`.
 
 A provider supplies:
 
@@ -163,6 +167,7 @@ A provider supplies:
 | `split_text` | STDTEXT-2, STDTEXT-3, STDTEXT-5, STDTEXT-6 |
 | `find_text` | STDTEXT-12, STDTEXT-13, STDTEXT-16 |
 | `find_bytes` | STDTEXT-12, STDTEXT-13, STDTEXT-16 |
+| `starts_with_text` | STDTEXT-14, STDTEXT-16 |
 | `trim_text` | STDTEXT-15 |
 | `lower_text` | STDTEXT-19 to STDTEXT-22 |
 

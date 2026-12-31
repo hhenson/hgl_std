@@ -1,10 +1,9 @@
 module std_tests.collection_rank
 
 use std.collection::{rank}
+use std.math::{is_nan}
 
 fn last4(value: f64) -> rolling_window<f64, 4> { when { return value } }
-
-const fn not_a_number(value: f64) -> bool => value != value
 
 fn cross(scores: dict<str, f64>) -> dict<str, f64> => rank(scores)
 fn legs(a: f64, b: f64, c: f64) -> list<f64, 3> => rank([a, b, c])
@@ -42,7 +41,7 @@ test ranks_of_members {
     # STDCOLLECTION-32: with a NaN no member has a rank
     let unplaced = rank([2.0, nan, 1.0])
     assert len(unplaced) == 3
-    assert not_a_number(unplaced[0]) && not_a_number(unplaced[1]) && not_a_number(unplaced[2])
+    assert is_nan(unplaced[0]) && is_nan(unplaced[1]) && is_nan(unplaced[2])
 
     # a fixed list keeps its size, and a dictionary its keys
     let triple: list<f64, 3> = [3.0, 1.0, 2.0]
