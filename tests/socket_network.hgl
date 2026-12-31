@@ -69,8 +69,8 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         for on in commands.listen {
             if on == TAKEN {
                 newest += 1
-                out = delta<dict<i64, TcpEvent>>(updated: [newest: delta<TcpEvent>(
-                    not_listening: on, received: failure("std.socket.listen"))])
+                out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
+                    not_listening: on, received: failure("std.socket.listen"))})
                 append(leaving, newest)
             } else if on == TAKEN_LATE {
                 newest += 1
@@ -82,7 +82,7 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
             newest += 1
             let near = newest
             other[near] = 0
-            out = delta<dict<i64, TcpEvent>>(updated: [near: delta<TcpEvent>(opened: asked, pressure: false)])
+            out = delta<dict<i64, TcpEvent>>(updated: {near: delta<TcpEvent>(opened: asked, pressure: false)})
             if get(listening, asked.to, false) {
                 newest += 1
                 other[near] = newest
@@ -91,8 +91,8 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
                     lag[newest] = LAG
                     late[newest] = asked.to
                 } else {
-                    out = delta<dict<i64, TcpEvent>>(updated: [newest: delta<TcpEvent>(
-                        accepted: TcpAccepted(peer: CLIENT, on: asked.to), pressure: false)])
+                    out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
+                        accepted: TcpAccepted(peer: CLIENT, on: asked.to), pressure: false)})
                 }
             } else {
                 append(to, near)
@@ -153,7 +153,7 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         var gone: dict<i64, bool> = {:}
         for stream in leaving {
             gone[stream] = true
-            if get(behind, stream, false) { out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(pressure: false)]) }
+            if get(behind, stream, false) { out = delta<dict<i64, TcpEvent>>(updated: {stream: delta<TcpEvent>(pressure: false)}) }
         }
         for stream, one in gone {
             if get(behind, stream, false) { remove(behind, stream) } else {
@@ -193,9 +193,9 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
                     }
                     if over && get(behind, stream, false) {
                         remove(behind, stream)
-                        out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(received: piece, pressure: false)])
+                        out = delta<dict<i64, TcpEvent>>(updated: {stream: delta<TcpEvent>(received: piece, pressure: false)})
                     } else {
-                        out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(received: piece)])
+                        out = delta<dict<i64, TcpEvent>>(updated: {stream: delta<TcpEvent>(received: piece)})
                     }
                     if over { append(next, stream) }
                 } else {
@@ -215,7 +215,7 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
                 moved = true
                 if !has(given, stream) {
                     behind[stream] = now
-                    out = delta<dict<i64, TcpEvent>>(updated: [stream: delta<TcpEvent>(pressure: now)])
+                    out = delta<dict<i64, TcpEvent>>(updated: {stream: delta<TcpEvent>(pressure: now)})
                 }
             }
         }
@@ -223,12 +223,12 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
             lag[number] = lag[number] - 1
             if lag[number] == 0 {
                 if on == TAKEN_LATE {
-                    out = delta<dict<i64, TcpEvent>>(updated: [number: delta<TcpEvent>(
-                        not_listening: on, received: failure("std.socket.listen"))])
+                    out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(
+                        not_listening: on, received: failure("std.socket.listen"))})
                     append(leaving, number)
                 } else {
-                    out = delta<dict<i64, TcpEvent>>(updated: [number: delta<TcpEvent>(
-                        accepted: TcpAccepted(peer: CLIENT, on: on), pressure: false)])
+                    out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(
+                        accepted: TcpAccepted(peer: CLIENT, on: on), pressure: false)})
                 }
             }
         }
