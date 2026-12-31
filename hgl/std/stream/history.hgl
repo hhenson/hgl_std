@@ -2,6 +2,10 @@ module std.stream part history
 
 use std.math::{is_nan}
 
+operator history_is_nan<T>(value: T) -> bool
+impl const fn history_is_nan(value: i64) -> bool => false
+impl const fn history_is_nan(value: f64) -> bool => is_nan(value)
+
 /**
 The value published `n` ticks ago.
 
@@ -130,7 +134,7 @@ export fn cumulative_max<T>(value: T) -> T requires T in {i64, f64} {
     state best: tuple<T>? = null
     when {
         let before = best
-        let next = if before == null || value > before[0] || is_nan(value) { value } else { before[0] }
+        let next = if before == null || value > before[0] || history_is_nan(value) { value } else { before[0] }
         best = (next,)
         return next
     }
@@ -170,7 +174,7 @@ export fn cumulative_min<T>(value: T) -> T requires T in {i64, f64} {
     state best: tuple<T>? = null
     when {
         let before = best
-        let next = if before == null || value < before[0] || is_nan(value) { value } else { before[0] }
+        let next = if before == null || value < before[0] || history_is_nan(value) { value } else { before[0] }
         best = (next,)
         return next
     }

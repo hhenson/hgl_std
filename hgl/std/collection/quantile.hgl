@@ -1,54 +1,37 @@
 module std.collection part quantile
 
-# Interpolate between ordered members, returning either end exactly.
-const fn between(low: f64, high: f64, along: f64) -> f64 {
+use std.math::{is_finite}
+
+# Interpolate between ordered members, returning either end exactly. The two
+# shares add to one. Both are given, so that a small one is not rounded away.
+const fn between(low: f64, high: f64, along: f64, rest: f64) -> f64 {
     if along <= 0.0 || low == high { return low }
-    if along >= 1.0 { return high }
+    if rest <= 0.0 { return high }
     # Sum across zero before halving so subnormal products round only once.
     if along == 0.5 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
     let step = high - low
-    # Weigh the members directly if the distance overflows or if rounding it
+    # Weigh the members directly if the distance overflows, or if rounding it
     # across zero would lose a residual that can survive cancellation.
-    if !finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
-        return low * (1.0 - along) + high * along
+    if !is_finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
+        return low * rest + high * along
     }
-    let found = low + along * step
-    if found > high { return high }
-    return found
+    # Start from the nearer member, whose share is the more accurate.
+    if rest < along { return high - rest * step }
+    return low + along * step
 }
 
-# Near the first member, sum the power-of-two multiples of q selected by
-# the bits of 3n + 1. Doubling is exact, and the addition residuals are
-# restored after subtracting 2 so rounding cannot hide the boundary sign.
-const fn unbiased_first_place(count: f64, q: f64) -> f64 {
-    var remaining = 3.0 * count + 1.0
-    var term = q
-    var total = 0.0
-    var correction = 0.0
-    while remaining > 0.0 {
-        let half = convert<f64>(convert<i64>(remaining * 0.5, rounding: .floor))
-        if remaining != 2.0 * half {
-            let next = total + term
-            correction += addition_error(total, term, next)
-            total = next
-        }
-        remaining = half
-        term *= 2.0
-    }
-    return ((total - 2.0) + correction) / 3.0
+# How far the place of q lies past a member, both counted from zero.
+# Definition 8 has the zero-based place ((3n + 1) q - 2) / 3. Rounding
+# cannot hide on which side of the member it lies.
+const fn unbiased_offset(count: f64, q: f64, member: f64) -> f64 {
+    return product_less(3.0 * count + 1.0, q, 3.0 * member + 2.0) / 3.0
 }
 
-# Zero-based definition 8, written so q = 0.5 gives (n - 1) / 2 exactly.
-const fn unbiased_place(count: f64, q: f64) -> f64 {
-    let place = count * q + (q - 2.0) / 3.0
-    if magnitude(place) <= 1e-15 { return unbiased_first_place(count, q) }
-    return place
-}
+# Definition 7 rounds its place as NumPy does. For q below 1 the rounded
+# product stays below count - 1.
+const fn numpy_offset(count: f64, q: f64, member: f64) -> f64 => (count - 1.0) * q - member
 
-# Zero-based definition 7. Adding one first could round a small positive place to the endpoint.
-const fn numpy_place(count: f64, q: f64) -> f64 => (count - 1.0) * q
-
-const fn quantile_of(values: list<f64>, q: f64, place_of: const fn(f64, f64) -> f64) -> f64
+const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f64) -> f64) -> f64
     expect q >= 0.0 && q <= 1.0 raises "std.collection.quantile_range"
 {
     let n = len(values)
@@ -56,17 +39,25 @@ const fn quantile_of(values: list<f64>, q: f64, place_of: const fn(f64, f64) -> 
     for value in values { if value != value { return value } }
     let order = ascending_positions(values)
     let count = convert<f64>(n)
-    let place = place_of(count, q)
-    if place <= 0.0 { return values[order[0]] }
-    if place >= count - 1.0 { return values[order[n - 1]] }
-    let below = convert<i64>(place, rounding: .floor)
-    return between(values[order[below]], values[order[below + 1]], place - convert<f64>(below))
+    # Measure from the nearest member, where the side of the place matters.
+    var nearest: i64 = convert<i64>(offset_of(count, q, 0.0) + 0.5, rounding: .floor)
+    if nearest < 0 { nearest = 0 }
+    if nearest > n - 1 { nearest = n - 1 }
+    let offset = offset_of(count, q, convert<f64>(nearest))
+    let member = values[order[nearest]]
+    if offset < 0.0 && nearest > 0 {
+        return between(values[order[nearest - 1]], member, 1.0 + offset, -offset)
+    }
+    if offset > 0.0 && nearest < n - 1 {
+        return between(member, values[order[nearest + 1]], offset, 1.0 - offset)
+    }
+    return member
 }
 
-const fn quantile_dict<K>(values: dict<K, f64>, q: f64, place_of: const fn(f64, f64) -> f64) -> f64
+const fn quantile_dict<K>(values: dict<K, f64>, q: f64, offset_of: const fn(f64, f64, f64) -> f64) -> f64
     expect q >= 0.0 && q <= 1.0 raises "std.collection.quantile_range"
 {
-    return quantile_of(values_of(values), q, place_of)
+    return quantile_of(values_of(values), q, offset_of)
 }
 
 /**
@@ -127,24 +118,24 @@ export operator quantile<C, V, const median_unbiased: bool = true>{q: f64}(value
 
 /** Estimates a median-unbiased quantile of a variable-length list. */
 impl const fn quantile<const median_unbiased: bool>{q: f64}(values: list<f64>) -> f64
-    requires median_unbiased == true => quantile_of(values, q, unbiased_place)
+    requires median_unbiased == true => quantile_of(values, q, unbiased_offset)
 
 /** Gives the NumPy-style quantile of a variable-length list. */
 impl const fn quantile<const median_unbiased: bool>{q: f64}(values: list<f64>) -> f64
-    requires median_unbiased == false => quantile_of(values, q, numpy_place)
+    requires median_unbiased == false => quantile_of(values, q, numpy_offset)
 
 /** Estimates a median-unbiased quantile of a fixed-length list. */
 impl const fn quantile<const N: i64, const median_unbiased: bool>{q: f64}(values: list<f64, N>) -> f64
-    requires median_unbiased == true => quantile_of(values, q, unbiased_place)
+    requires median_unbiased == true => quantile_of(values, q, unbiased_offset)
 
 /** Gives the NumPy-style quantile of a fixed-length list. */
 impl const fn quantile<const N: i64, const median_unbiased: bool>{q: f64}(values: list<f64, N>) -> f64
-    requires median_unbiased == false => quantile_of(values, q, numpy_place)
+    requires median_unbiased == false => quantile_of(values, q, numpy_offset)
 
 /** Estimates a median-unbiased quantile of the values of a dictionary. */
 impl const fn quantile<K, const median_unbiased: bool>{q: f64}(values: dict<K, f64>) -> f64
-    requires median_unbiased == true => quantile_dict(values, q, unbiased_place)
+    requires median_unbiased == true => quantile_dict(values, q, unbiased_offset)
 
 /** Gives the NumPy-style quantile of the values of a dictionary. */
 impl const fn quantile<K, const median_unbiased: bool>{q: f64}(values: dict<K, f64>) -> f64
-    requires median_unbiased == false => quantile_dict(values, q, numpy_place)
+    requires median_unbiased == false => quantile_dict(values, q, numpy_offset)

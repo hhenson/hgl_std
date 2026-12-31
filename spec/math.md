@@ -1,6 +1,6 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-24, proposed. The
+Status: STDMATH-1 to STDMATH-25, proposed. The
 name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
 NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
@@ -28,6 +28,7 @@ Mathematics beyond core's basic operations (STD-33).
 | `operator ln<T>(value: T) -> f64` | The natural logarithm of `value` |
 | `operator log<T>{base: f64}(value: T) -> f64` | The logarithm of `value` to the base `base` |
 | `const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64` | The fraction of a normal distribution at or below `value` |
+| `const fn product_error(left: f64, right: f64) -> f64` | What rounding took from `left * right` |
 
 ## Rules
 
@@ -204,6 +205,24 @@ impl const fn log{base: f64}(value: Ratio) -> f64
   `f64`, the infinities included.
 - **STDMATH-24.** Proposed. `is_finite` is true where `value` is neither a NaN nor an infinity.
   Both are HGL over core's comparison and subtraction and need no native.
+
+### product_error
+
+`const fn product_error(left: f64, right: f64) -> f64`
+
+- **STDMATH-25.** Proposed. `product_error` is the exact product of `left` and `right` less the
+  `f64` that `left * right` gives. It is exact where each factor is below 1e300 in size and either
+  a factor is zero or the exact product is between 1e-290 and 1e300 in size. For a smaller product
+  no `f64` may hold the difference, and the result is approximate: 2^-1074 times 0.5 rounds to
+  zero and loses 2^-1075. A NaN or an infinite factor gives NaN, and so may a factor or a product
+  too large for those limits. It is HGL over core's arithmetic and needs no
+  native. The library's own statistics restore with it what a product lost, after large terms
+  have cancelled (STD-40): `ewm_mean`, `variance`, `covariance` and `quantile`.
+
+```hgl
+assert 0.1 * 10.0 == 1.0
+assert product_error(0.1, 10.0) == 5.551115123125783e-17
+```
 
 ## Natives
 
