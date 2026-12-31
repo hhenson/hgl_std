@@ -1,9 +1,17 @@
 # std.stream
 
-Status: STDSTREAM-1 to STDSTREAM-33. Rules marked **agreed** restate the
+Status: STDSTREAM-1 to STDSTREAM-44. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
-2026-12-11; the rest are **proposed**. `cumulative_sum` and `sample` are
-declared in [std.stream](../hgl/std/stream.hgl) (STD-36). Examples are not executed.
+2026-12-11. The other rules are **proposed**.
+
+The module declares eleven exports. The [root](../hgl/std/stream.hgl)
+declares the two agreed operations, `cumulative_sum` and `sample`.
+[History](../hgl/std/stream/history.hgl) declares `lag`, `dedup`, `cumulative_max`,
+`cumulative_min` and `hysteresis`. The remaining parts declare
+[`batch`](../hgl/std/stream/batch.hgl), [`delay`](../hgl/std/stream/delay.hgl),
+[`ewm_mean` and `ewm_variance`](../hgl/std/stream/ewm.hgl).
+The eight [routing and timing](#routing-and-timing) additions are proposed
+and undeclared. Examples are not executed.
 
 `std.stream` is the contract page of the module (STD-16). The
 [library shape](library.md) says what a module is.
@@ -24,7 +32,6 @@ controls activation, so each is a temporal function or operator.
 
 `cumulative_sum` and `sample` have agreed contracts (STD-34). The rules for
 `lag`, `dedup`, `cumulative_max`, `cumulative_min` and `hysteresis` are proposed.
-The remaining examples illustrate the module's scope (STD-33, STD-8).
 
 ## Rules
 
@@ -50,20 +57,20 @@ fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
 
 - **STDSTREAM-4.** Agreed (STD-34). `cumulative_sum` is a function: one body
   serves every `T` that has `add_(T, T) -> T` (STD-17). It is HGL over core's
-  `state` and `+`.
+  `state` and `+`. STDSTREAM-34 proposes replacing this single body.
 - **STDSTREAM-5.** Agreed (STD-34). It gives the sum of the values `value`
   has published, and writes at each tick of `value`.
 - **STDSTREAM-6.** Proposed. The first value `value` publishes is the
   sum: the only requirement on `T` is `add_(T, T) -> T`, and the first
   publication seeds the sum. Before that tick `cumulative_sum` has written nothing and its
-  result is not valid. Each later write is `add_(prior_sum, current_value)`,
+  result is not valid. Except for `f64` (STDSTREAM-34), each later write is `add_(prior_sum, current_value)`,
   in that order.
 - **STDSTREAM-7.** Proposed. Every tick of `value` is a write, one that
   leaves the sum equal included (`cumulative_sum` of `0` after `5` writes `5`).
   A tick is whole: `value` is an `atomic<T>`, so a collection, a tuple or a
   struct is added as one value, and a published null of an `atomic<W?>` is
   that value (TYPE-16).
-- **STDSTREAM-8.** Proposed. The sum is `add_`'s and nothing else's:
+- **STDSTREAM-8.** Proposed. Except for `f64` (STDSTREAM-34), the sum is `add_`'s and nothing else's:
   `cumulative_sum` adds no guard against overflow, NaN or a null, and a failure
   of `add_` fails the node (STD-21).
 
@@ -166,7 +173,9 @@ not, it is silent.
 
 ### cumulative_max and cumulative_min
 
-`fn cumulative_max<T>(value: T) -> T requires T in {i64, f64}`, and `cumulative_min` likewise.
+`fn cumulative_max<T>(value: atomic<T>) -> atomic<T>`,
+`fn cumulative_min<T>(value: atomic<T>) -> atomic<T>`, each with
+`requires compare_(T, T) -> CmpResult` (STDSTREAM-35).
 
 - **STDSTREAM-19.** Proposed. Each gives, at each tick of `value`, the greatest, or the least, of
   the values `value` has published, a result equal to the one before included, as `cumulative_sum`
@@ -253,7 +262,7 @@ not, it is silent.
 
 ### Functions with state
 
-- **STDSTREAM-28.** Proposed. Each of the functions of this page from STDSTREAM-16 on keeps a
+- **STDSTREAM-28.** Proposed. Each of the functions of this page from STDSTREAM-16 through STDSTREAM-32 keeps a
   fixed number of plain values of state, `lag`, `batch` and `delay` excepted, reads its inputs,
   its settings and the evaluation time alone, and fails only on its settings, except that
   `delay` can also fail when forming a wake time (STDSTREAM-31). `delay` asks the scheduler for
@@ -263,8 +272,99 @@ not, it is silent.
   and enters it again in a later cycle starts with none (core's MAP-7): its next tick is a first
   tick. What `delay` holds for a key that leaves is not published.
 
+### Running statistics
+
+- **STDSTREAM-34.** Proposed change to STDSTREAM-4 and STD-34. Make
+  `cumulative_sum` an operator (STD-17). Select the concrete candidate for
+  `f64`. For every other T retain the generic body of STDSTREAM-6 and
+  STDSTREAM-8 with only the addition requirement.
+
+  ```hgl
+  operator cumulative_sum<T>(value: atomic<T>) -> atomic<T>
+  impl fn cumulative_sum(value: f64) -> f64
+  impl fn cumulative_sum<T>(value: atomic<T>) -> atomic<T> requires add_(T, T) -> T
+  ```
+
+  The concrete candidate uses addition and subtraction to compensate
+  every prefix under [STDCOLLECTION-40](collection.md). Hold a running total and
+  correction across ticks, including a prefix whose rounded output loses the
+  correction. Test `[1e16, 1.0, -1e16]` ending at 1.0, gaps and non-finites.
+  Test a struct with only `add_` and check both candidates through generic
+  callers. Elsewhere this is a running sum (SQL `SUM` over an expanding window).
+- **STDSTREAM-35.** Proposed. Both running extrema take any ordered T
+  (STD-43), holding one whole value each. Keep the earlier value on ties.
+  Test a struct ordered by one field alone, ties, gaps and STDSTREAM-20.
+  SQL calls these windowed `MAX` and `MIN`.
+
+### Routing and timing
+
+Proposed declarations and examples. Each example is a graph body expression
+with inputs of the indicated parameter types.
+
+| Declaration | Example | Related operation |
+| --- | --- | --- |
+| `fn gate<T>(open: bool, value: atomic<T>) -> atomic<T>` | `gate(enabled, price)` | Rx filter |
+| `fn merge<T>(left: atomic<T>, right: atomic<T>) -> atomic<T>` | `merge(primary, backup)` | Rx merge |
+| `fn coalesce<T>(first: atomic<T>, second: atomic<T>) -> atomic<T>` | `coalesce(primary, backup)` | SQL COALESCE, here by validity |
+| `fn stale{const after: duration}(value: signal) -> bool` | `stale{after: 2s}(price)` | Rx timeout, here a flag |
+| `fn throttle<T>{const period: duration}(value: atomic<T>) -> atomic<T>` | `throttle{period: 1s}(price)` | RxJava throttleLatest |
+| `fn timestamp<T>(value: atomic<T>) -> atomic<tuple<datetime, T>>` | `timestamp(price)` | Rx timestamp |
+| `fn explode<T>(items: atomic<list<T>>) -> atomic<T>` | `explode(orders)` | Flink flatMap |
+| `fn whole<S>(value: S) -> atomic<S> requires S in struct` | `whole(quote)` | HGL whole read |
+
+- **STDSTREAM-36.** Proposed. Test each rule below with silence before
+  input, equal ticks and simultaneous changes. Read the cycle's current
+  inputs once. A published null, NaN or error counts and passes intact where
+  carried. No input means no output except scheduled work. Discard pending
+  work on instance exit or at the exclusive run end. Test both boundaries.
+  Use evaluation time and scheduler wakes, with the time failure of STDSTREAM-31.
+- **STDSTREAM-37.** Proposed. `gate` drops value ticks unless open is valid
+  and true. A change of open alone writes nothing. Hold nothing. Test opening
+  and closing both with and without a value tick.
+- **STDSTREAM-38.** Proposed. `merge` appends each tick, left before right
+  on coincidence. Emit the head immediately if idle, then one per microsecond
+  while queued. A due head precedes new arrivals. Hold the unbounded backlog
+  of arrivals less emissions. Test two simultaneous pairs 1 µs apart producing
+  left₁, right₁, left₂, right₂ at successive microseconds in live and replay.
+- **STDSTREAM-39.** Proposed. `coalesce` selects the first valid input in
+  argument order. Publish on a tick of that input or a switch to a valid
+  input, including fallback after invalidation. Drop ticks of the other.
+  Hold nothing. Test neither valid, second alone, simultaneous ticks,
+  a null first value and loss of the first.
+- **STDSTREAM-40.** Proposed. `stale` writes false at each tick, replacing
+  its one wake with one `after` later. Write true once there unless a new
+  tick coincides, in which case write only false. Test early, exact and late
+  renewal. Zero or negative `after` fails with `std.stream.stale_after`.
+- **STDSTREAM-41.** Proposed. `throttle` drops all but the latest tick
+  waiting within a period. Publish immediately when idle. Each publication
+  starts a period. At its end publish the latest pending value, including
+  an arrival exactly then, or become idle. Hold one pending value and one
+  wake. Test a burst, a boundary replacement and restart after silence.
+  Zero or negative `period` fails with `std.stream.throttle_period`.
+- **STDSTREAM-42.** Proposed. `timestamp` pairs each tick's evaluation
+  time with its whole value, time first. Hold nothing. Test irregular gaps
+  and a payload carrying a different time.
+- **STDSTREAM-43.** Proposed. `explode` uses STDSTREAM-38's queue and
+  spacing, appending a list's members in position order. Hold all waiting
+  members, unbounded with input size and rate. Test an empty list (adds
+  nothing), a singleton, duplicates and another list during draining.
+- **STDSTREAM-44.** Proposed. `whole` drops partial struct ticks until
+  `all_valid` and writes one atomic snapshot at every admitted tick.
+  Hold nothing. Test staggered fields, two changing together, invalidation
+  and recovery. Implementation note: rename the three local `whole` bindings
+  in [stream.hgl](../hgl/std/stream.hgl) to avoid shadowing.
+
+Examples for STDSTREAM-34 and STDSTREAM-35:
+
+```hgl
+fn running(x: f64) -> f64 => cumulative_sum(x)
+fn peak(x: i64) -> i64 => cumulative_max(x)
+fn trough(x: i64) -> i64 => cumulative_min(x)
+```
+
 ## Core boundary
 
-`std.stream` is HGL over `state`, `+`, `modified`, `valid` and `all_valid`
-and needs no native (STD-2). It requires core's exports as their contracts
-state them.
+`std.stream` declares no native of its own (STD-2). Half-life decay in
+[`ewm_mean` and `ewm_variance`](../hgl/std/stream/ewm.hgl) calls `exp` and
+`ln`, so the provider must supply [std.math's natives](math.md#natives)
+`exp_f64` and `ln_f64`.

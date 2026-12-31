@@ -16,9 +16,9 @@ no real-time adaptor.
 ## Rules
 
 - **STD-35.** The first practical example is the desk below: the owner's
-  answer A. It is kept in `examples/desk/` as a program that
-  names the library as a build does, and its tests run with the library's
-  (STD-31).
+  answer A. The agreed plan is to keep it in `examples/desk/` as a program
+  that names the library as a build does and to run its tests with the
+  library's (STD-31).
 - **STD-36.** Its six operations are the library's first exports
   (STD-34). `cumulative_sum`, `sample`, `group_by` and `sum` are declared as soon
   as their HGL and tests are ready (STD-32). `paced` and `every` are declared
@@ -31,8 +31,8 @@ no real-time adaptor.
 
 ## The program
 
-Illustration, complete module and application. Conformance is
-planned; no execution is claimed.
+The module and application below are an inline illustration. The checkout
+has no `examples/desk/` program or accompanying test run.
 
 ```hgl
 /** A desk's positions and exposure, kept current from fills and prices. */

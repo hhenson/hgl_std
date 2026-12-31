@@ -29,6 +29,9 @@ The [library shape](library.md) says what a module is.
 
 ## Module table
 
+The addition of `std.log` to STD-33 and the [origin setting](source.md#alignment)
+on STD-34's `every` are **proposed**.
+
 | Module | Covers | For example |
 | --- | --- | --- |
 | `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `cumulative_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
@@ -38,12 +41,17 @@ The [library shape](library.md) says what a module is.
 | `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement. `find` searches `bytes` too (STD-14). | Splitting, searching, changing case, trimming, taking a part |
 | `std.file` | Lines of a file, read once or followed. A native adaptor, by the same agreement | The lines of one named file |
 | `std.socket` | TCP connections that read and write bytes, opened by the program or by others. A native adaptor, by the same agreement | `tcp_connect`, `tcp_listen`, `tcp_received`, `tcp_send` |
+| [`std.log`](log.md) (proposed) | Formatting diagnostic lines | `log_line` |
 | `std.testing` | A program's tests: value functions over a trace | `tick_values`, `tick_times`, `tick_offsets` |
 
 A window needs no module: a `rolling_window` given to a value function is
 the list it holds (FN-12), so `std.collection` serves it.
 
 ## Operations
+
+The table gives agreed STD-34. [STDSTREAM-34](stream.md#running-statistics)
+proposes replacing the single `cumulative_sum` function below with an
+operator for compensated `f64` sums and the existing generic addition.
 
 | Module | Declaration | Gives | Writes | Written over |
 | --- | --- | --- | --- | --- |
@@ -75,9 +83,10 @@ fails at its trigger, and writes nothing.
 Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
 `std.collection`, `STDSOURCE` for `std.source`, `STDTESTING` for
 `std.testing`, `STDMATH` for `std.math`, `STDTEXT` for `std.text`,
-`STDFILE` for `std.file`, `STDSOCKET` for `std.socket`.
+`STDFILE` for `std.file`, `STDSOCKET` for `std.socket`, and proposed
+`STDLOG` for [`std.log`](log.md).
 
-`cumulative_sum`, `group_by`, `paced` and `every` are functions: one body serves
+Under agreed STD-34, `cumulative_sum`, `group_by`, `paced` and `every` are functions. One body serves
 every type (STD-17). `cumulative_sum` and `group_by` take what is held whole, an
 `atomic<T>`, which a scalar is; a collection, a tuple or a struct is given
 as an `atomic`. A tick of one publishes its whole value, a published null
