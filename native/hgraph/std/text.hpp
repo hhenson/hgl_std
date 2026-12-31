@@ -9,9 +9,9 @@
 namespace hgl_native::std_hgl::text_hgl::n_
 {
 ::hglrt::list<::hgraph::Str> split_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& separator_hgl);
-::hgraph::Bool starts_with_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& prefix_hgl);
 ::std::optional<::hgraph::Int> find_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& sought_hgl);
 ::std::optional<::hgraph::Int> find_bytes_hgl(const ::hglrt::bytes& data_hgl, const ::hglrt::bytes& sought_hgl);
+::hgraph::Bool starts_with_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& prefix_hgl);
 ::hgraph::Str trim_text_hgl(const ::hgraph::Str& text_hgl);
 ::hgraph::Str lower_text_hgl(const ::hgraph::Str& text_hgl);
 }
