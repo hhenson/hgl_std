@@ -1,6 +1,7 @@
 #include "std/tcp_sockets.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <condition_variable>
 #include <cstdlib>
@@ -779,6 +780,7 @@ struct Stream {
 };
 
 struct Listener {
+    std::int64_t attempt = 0;
     std::int64_t number = 0;  // below zero
     TcpAddress on;
     std::uint64_t search = 0;  // its number, or zero for an address that is no name
@@ -806,9 +808,8 @@ struct TcpSockets::Carried {
     explicit Carried(const TcpSocketsOptions& options)
         : searches(std::make_shared<Searches>(options.search, options.max_searches)) {}
 
-    std::int64_t last_number = 0;  // no stream of a run has the number of another (STDSOCKET-17)
     std::map<std::int64_t, Told> told;
-    std::vector<TcpAddress> listening;
+    std::vector<std::pair<TcpAddress, std::int64_t>> listening;
     const std::shared_ptr<Searches> searches;
 };
 
@@ -871,7 +872,7 @@ private:
                 } else {
                     news_.push_front(std::move(*mail.unclaimed));
                     if (const auto& on = news_.front().not_listening) {
-                        failed_listeners_.emplace(std::pair{on->host, on->port}, news_.begin());
+                        failed_listeners_.emplace(*on, news_.begin());
                     }
                 }
             }
@@ -895,14 +896,15 @@ private:
     void leave_the_rest() {
         std::set<std::int64_t> more;  // more than its end was not told
         for (const auto& news : news_) {
-            if (news.not_listening) carried_.listening.push_back(*news.not_listening);
+            if (news.not_listening) carried_.listening.emplace_back(*news.not_listening, *news.attempt);
             if (news.piece || news.failure) more.insert(news.stream);
             const auto told = carried_.told.find(news.stream);
             if (told != carried_.told.end() && news.over && more.count(news.stream) == 0) {
                 told->second.closed = true;
             }
         }
-        for (const auto& listener : listeners_) carried_.listening.push_back(listener.on);
+        for (const auto& [number, listener] : listeners_)
+            carried_.listening.emplace_back(listener.on, listener.attempt);
         news_.clear();
         listeners_.clear();
         for (auto& [number, stream] : streams_) release(stream, stream.failure.has_value());
@@ -932,7 +934,7 @@ private:
             }
             news_of_the_end(number);
         }
-        for (auto& on : std::exchange(carried_.listening, {})) not_listening(on, why);
+        for (auto& [on, attempt] : std::exchange(carried_.listening, {})) not_listening(on, attempt, why);
     }
 
     // ---- News ----
@@ -949,17 +951,24 @@ private:
         news_.push_back(std::move(news));
     }
 
-    void not_listening(const TcpAddress& on, const std::string& why) {
-        // A listener has one failure per address. Unlike connect requests
-        // another attempt for the same address has no separate reply key.
-        const auto key = std::pair{on.host, on.port};
-        if (failed_listeners_.contains(key)) return;
-        TcpNews news = news_of(++carried_.last_number);
+    std::int64_t next_number() const {
+        if (options_.next_number) return options_.next_number();
+        // TcpStream equality uses only the number, even across bindings (STDSOCKET-17).
+        static std::atomic<std::int64_t> next{1};
+        return next.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void not_listening(const TcpAddress& on, std::int64_t attempt, const std::string& why) {
+        // Unlisten removes the pending failure before an address can be retried.
+        if (failed_listeners_.contains(on)) return;
+        const auto number = next_number();
+        TcpNews news = news_of(number);
+        news.attempt = attempt;
         news.not_listening = on;
         news.failure = TcpFailure{"std.socket.listen", "cannot listen at " + text_of(on) + ": " + why};
         news_.push_back(std::move(news));
-        failed_listeners_.emplace(key, std::prev(news_.end()));
-        news_of_the_end(carried_.last_number);
+        failed_listeners_.emplace(on, std::prev(news_.end()));
+        news_of_the_end(number);
     }
 
     void give_what_fits() {
@@ -976,7 +985,7 @@ private:
             }
             if (next.over) incoming_.erase(next.stream);
             if (next.not_listening) {
-                failed_listeners_.erase({next.not_listening->host, next.not_listening->port});
+                failed_listeners_.erase(*next.not_listening);
             }
             if (sender_.joinable()) {
                 if (!mailbox_->offer(std::move(next))) return;
@@ -1026,23 +1035,28 @@ private:
         TcpCommands& said = cycle.said;
         // The answers go before anything else of the cycle (STDSOCKET-29), and the first
         // connection is asked for once all of it is done.
-        for (auto& each : said.connect) connect(std::move(each), cycle.at);
-        const auto opened = said.connect.empty() ? 0 : carried_.last_number;
-        for (const auto& on : said.listen) listen(on);
+        std::int64_t opened = 0;
+        for (auto& each : said.connect) {
+            Stream& stream = add(text_of(each.to));
+            opened = stream.number;
+            connect(stream, std::move(each), cycle.at);
+        }
+        for (const auto& on : said.listen) listen(on, said.attempt);
+        if (!said.unlisten.empty()) cancel_accepts(said.unlisten);
         for (const auto& on : said.unlisten) {
             // An unoffered failure and its removal belong only to this
             // subscription. Do not retain them for a later listener.
-            const auto failed = failed_listeners_.find({on.host, on.port});
+            const auto failed = failed_listeners_.find(on);
             if (failed != failed_listeners_.end()) {
                 news_.erase(failed->second, std::next(failed->second, 2));
                 failed_listeners_.erase(failed);
             }
-            cancel_accepts(on);
-            std::erase_if(listeners_, [&](const Listener& each) {
-                if (each.on != on) return false;
-                carried_.searches->cancel(each.search);
-                return true;
-            });
+            const auto at = by_address_.find(on);
+            if (at == by_address_.end()) continue;
+            const auto listener = listeners_.find(at->second);
+            carried_.searches->cancel(listener->second.search);
+            listeners_.erase(listener);
+            by_address_.erase(at);
         }
         const auto each_of = [this](const std::vector<std::int64_t>& numbers, auto&& change) {
             for (const auto number : numbers) {
@@ -1132,7 +1146,7 @@ private:
     // ---- Connections that the program opens ----
 
     Stream& add(std::string place) {
-        const std::int64_t number = ++carried_.last_number;
+        const std::int64_t number = next_number();
         Stream& stream = streams_[number];
         stream.number = stream.after_open = number;
         stream.place = std::move(place);
@@ -1147,8 +1161,7 @@ private:
         ++counted_;
     }
 
-    void connect(TcpConnect&& asked, Time at) {
-        Stream& stream = add(text_of(asked.to));
+    void connect(Stream& stream, TcpConnect&& asked, Time at) {
         stream.to = asked.to;
         TcpNews news = news_of(stream.number);
         news.opened = std::move(asked);
@@ -1193,11 +1206,9 @@ private:
 
     void answer(Answer&& what) {
         if (what.number < 0) {
-            const auto listener = std::find_if(listeners_.begin(), listeners_.end(), [&](const auto& each) {
-                return each.number == what.number;
-            });
+            const auto listener = listeners_.find(what.number);
             if (listener == listeners_.end()) return;
-            open(*listener, what.found);
+            open(listener->second, what.found);
             return;
         }
         Stream* stream = find(what.number);
@@ -1277,14 +1288,15 @@ private:
 
     // ---- Connections that come in ----
 
-    void listen(const TcpAddress& on) {
-        for (const auto& each : listeners_) {
-            if (each.on == on) return;
-        }
-        if (on.port < 0 || on.port > 65'535) return not_listening(on, "a port is from 1 to 65535");
-        if (!is_name(on.host)) return not_listening(on, "no host has this name");
-        Listener& listener = listeners_.emplace_back();
-        listener.number = --last_listener_;
+    void listen(const TcpAddress& on, std::int64_t attempt) {
+        if (by_address_.contains(on)) return;
+        if (on.port < 0 || on.port > 65'535) return not_listening(on, attempt, "a port is from 1 to 65535");
+        if (!is_name(on.host)) return not_listening(on, attempt, "no host has this name");
+        const auto number = --last_listener_;
+        by_address_.emplace(on, number);
+        Listener& listener = listeners_[number];
+        listener.number = number;
+        listener.attempt = attempt;
         listener.on = on;
         if (address_of(on.host, on.port)) {
             open(listener, {{on.host}, {}});
@@ -1334,16 +1346,20 @@ private:
         for (const auto port : ports) place(TcpPlace::listening, port);
         if (!listener.sockets.empty()) return;
         const TcpAddress on = listener.on;
-        std::erase_if(listeners_, [&](const Listener& each) { return each.on == on; });
-        not_listening(on, why);
+        const auto attempt = listener.attempt;
+        by_address_.erase(on);
+        listeners_.erase(listener.number);
+        not_listening(on, attempt, why);
     }
 
     // A later subscription at this address must not inherit peers
     // accepted for the previous one, even if they have already closed.
-    void cancel_accepts(const TcpAddress& on) {
+    void cancel_accepts(const std::vector<TcpAddress>& removed) {
+        if (incoming_.empty()) return;
+        const std::set<TcpAddress> cancelled(removed.begin(), removed.end());
         std::set<std::int64_t> retired;
         for (const auto& item : news_) {
-            if (!item.accepted || item.accepted->on != on) continue;
+            if (!item.accepted || !cancelled.contains(item.accepted->on)) continue;
             retired.insert(item.stream);
             incoming_.erase(item.stream);
             if (auto* stream = find(item.stream)) {
@@ -1377,6 +1393,7 @@ private:
             Stream& stream = add(text_of(peer));
             incoming_.insert(stream.number);
             TcpNews news = news_of(stream.number);
+            news.attempt = listener.attempt;
             news.accepted = TcpAccepted{std::move(peer), listener.on};
             news.pressure = false;
             news_.push_back(std::move(news));
@@ -1879,7 +1896,7 @@ private:
         // offer of its removal. Unrelated output never gates a listener.
         if (can_accept()) {
             if (now >= accept_at_) {
-                for (const auto& listener : listeners_) {
+                for (const auto& [number, listener] : listeners_) {
                     for (const auto& socket : listener.sockets) {
                         looked_.push_back({socket.get(), POLLIN, 0});
                         listeners_looked_.push_back(&listener);
@@ -1995,7 +2012,8 @@ private:
     Breaks breaks_;
 
     std::map<std::int64_t, Stream> streams_;
-    std::vector<Listener> listeners_;
+    std::map<TcpAddress, std::int64_t> by_address_;
+    std::map<std::int64_t, Listener> listeners_;
     std::int64_t last_listener_ = 0;
     std::int64_t counted_ = 0;     // the streams that count against `max_connections`
     std::uint64_t last_word_ = 0;  // of a `true`
@@ -2003,7 +2021,7 @@ private:
     Time accept_at_ = Time::min();
     Time breaks_at_ = Time::min();
     bool again_ = false;           // a write goes on in the next turn, without a wait
-    std::map<std::pair<std::string, std::int64_t>, std::list<TcpNews>::iterator> failed_listeners_;
+    std::map<TcpAddress, std::list<TcpNews>::iterator> failed_listeners_;
     std::set<std::int64_t> incoming_;
     std::int64_t last_open_ = 0;
     bool data_turn_ = false;

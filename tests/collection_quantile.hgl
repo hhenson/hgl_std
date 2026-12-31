@@ -73,6 +73,10 @@ test quantiles_of_members {
     assert quantile{q: 0.375}([-5.0 * u, 19.0 * u]) == 0.0
     assert quantile{q: 0.375}([-5.0 * u * large, 19.0 * u * large]) == 0.0
     assert quantile{q: 0.625}([-19.0 * u, 5.0 * u]) == 0.0
+    # For v = 2^1019 the step 48v overflows, but (17/48) * 48v cancels -17v.
+    let v = 5.617791046444737e306
+    assert quantile{q: 0.4375}([-17.0 * v, 31.0 * v]) == 0.0
+    assert quantile{q: 0.5625}([-31.0 * v, 17.0 * v]) == 0.0
     # The midpoint preserves the residual lost when rounding the distance.
     assert quantile{q: 0.5}([-1.0, 1.0000000000000002]) == 1.1102230246251565e-16
     # The exact midpoint is half a minimum subnormal and rounds to zero.

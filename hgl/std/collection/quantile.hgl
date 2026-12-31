@@ -17,14 +17,19 @@ const fn between(low: f64, high: f64, offset: QuantileOffset) -> f64 {
     if rest <= 0.0 { return high }
     # Sum across zero before halving so subnormal products round only once.
     if along == 0.5 && offset.residual == 0.0 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
-    let step = high - low
-    if !is_finite(step) { return low * rest + high * along }
-    let base = if share < 0.0 { high } else { low }
+    if !is_finite(low) || !is_finite(high) { return low * rest + high * along }
+    # Halve finite endpoints when their distance exceeds the finite range.
+    # Both endpoints then participate in the same compensated interpolation.
+    let units = if is_finite(high - low) { 1.0 } else { 2.0 }
+    let left = low / units
+    let right = high / units
+    let step = right - left
+    let base = if share < 0.0 { right } else { left }
     let found = base + share * step
     # Leave room for the 27-bit split in product_error.
     let scale = if step >= 1e300 { 4294967296.0 } else { 1.0 }
     let lost = product_error(share, step / scale) * scale + offset.residual * step
-    return found + (lost + share * addition_error(high, -low, step))
+    return (found + (lost + share * addition_error(right, -left, step))) * units
 }
 
 # How far the place of q lies past a member, both counted from zero.

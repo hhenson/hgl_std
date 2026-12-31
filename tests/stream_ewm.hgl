@@ -16,11 +16,14 @@ const fn all_close(found: list<f64>, wanted: list<f64>) -> bool {
 fn mean_half(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
 fn mean_slow(value: f64) -> f64 => ewm_mean{alpha: 1e-20}(value)
 fn mean_short(value: f64) -> f64 => ewm_mean{span: 1.0000000000000002}(value)
+fn mean_three_units(value: f64) -> f64 => ewm_mean{alpha: 8.326672684688674e-17}(value)
 fn mean_slight(value: f64) -> f64 => ewm_mean{alpha: 5.551115123125783e-17}(value)
 fn var_short(value: f64) -> f64 => ewm_variance{span: 1.0000000000000002}(value)
 fn mean_span3(value: f64) -> f64 => ewm_mean{span: 3.0}(value)
 fn mean_quarter(value: f64) -> f64 => ewm_mean{alpha: 0.25}(value)
 fn mean_time(value: f64) -> f64 => ewm_mean{half_life: 2s}(value)
+fn mean_second(value: f64) -> f64 => ewm_mean{half_life: 1s}(value)
+fn mean_near_one(value: f64) -> f64 => ewm_mean{alpha: 0.9999999999999999}(value)
 fn mean_is_nan(value: f64) -> bool => is_nan(ewm_mean{alpha: 0.5}(value))
 fn var_half(value: f64) -> f64 => ewm_variance{alpha: 0.5}(value)
 fn var_half_biased(value: f64) -> f64 => ewm_variance{alpha: 0.5, bias: true}(value)
@@ -104,12 +107,18 @@ test ewm_discount {
     # Decay 1/(2^53 + 1) leaves a mean of -1/(2^53 + 2).
     let short = tick_values(eval mean_short(value: [9007199254740992.0, -1.0]))
     assert short[1] =={rel: 1e-12} -1.0 / 9007199254740994.0
+    # With b = 2^-53, (1/(1+b) - 1 + b) / (1 + b/(1+b)) = b²/(1+2b).
+    let near = tick_values(eval mean_short(value: [9007199254740992.0, -0.9999999999999999]))
+    assert near[1] =={rel: 1e-12} 1.232595164407831e-32 / 1.0000000000000002
     # For a = 2^-54, W = 8 - 28a + O(a²), so 1/W rounds one step above 1/8.
     let slight = tick_values(eval mean_slight(value: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]))
     assert slight[7] == 0.12500000000000003
     # (1-a)^2 - 2(1-a) + 1 leaves a², with weight 3 - 3a + a².
     let slow = tick_values(eval mean_slow(value: [1.0, -2.0, 1.0]))
     assert slow[2] =={rel: 1e-12} 1e-40 / 3.0
+    # With u = 2^-55 and a = 3u the same numerator is 9u², giving about 3u².
+    let three = tick_values(eval mean_three_units(value: [1.0, -2.0, 1.0]))
+    assert three[2] =={rel: 1e-12} 2.311115933264683e-33
     # For the smallest subnormal s, (s/2 + 2s)/(3/2) = 5s/3 rounds to 2s.
     assert eval mean_half(value: [5e-324, 1e-323]) == [5e-324, 1e-323]
 }
@@ -173,6 +182,10 @@ Rules:
 */
 test ewm_out_of_range {
     let infinity: f64 = 1.0 / 0.0
+    let long_gap = tick_values(eval mean_second(value: [0s: 1e308, 5000s: 1e-300]))
+    assert is_nan(long_gap[0]) && is_nan(long_gap[1])
+    let extremes = tick_values(eval mean_near_one(value: [1e308, 1.7976931348623157e308, 0.0]))
+    assert is_nan(extremes[0]) && is_nan(extremes[1]) && is_nan(extremes[2])
     assert eval mean_is_nan(value: [infinity, -1.0]) == [true, true]
     assert eval mean_is_nan(value: [-infinity, 1.0]) == [true, true]
     assert eval mean_one_nan(value: [1.0, 1e155, 2.0]) == [false, true, true]
@@ -188,6 +201,27 @@ Rules:
     STDSTREAM-23, STDSTREAM-25, STDSTREAM-26
 */
 test ewm_large_values {
+    # The middle sample survives cancellation of the other two.
+    assert eval mean_half(value: [3e16, 1.0, -7.5e15]) == [3e16, 1e16, 2.0 / 7.0]
+    assert all_close(tick_values(eval mean_half(value: [1e154, 1.0, -2.5e153])), [1e154, 1e154 / 3.0, 2.0 / 7.0])
+    # Cancelling the two larger terms leaves the third component of the numerator.
+    let b = 1152921504606846976.0
+    let nested = tick_values(eval mean_half(value: [b * b, b, 1.0, -b / 4.0, -b * b / 16.0]))
+    assert nested[4] == 4.0 / 31.0
+    let cube = b * b * b
+    let deeper = tick_values(eval mean_half(value: [cube, b * b, b, 1.0, -b / 4.0, -b * b / 16.0, -cube / 64.0]))
+    assert deeper[6] == 8.0 / 127.0
+    # Each mirrored pair cancels after two more halvings per level.
+    # Only the central sample remains, with weight 1/64 out of 8191/4096.
+    let wide = tick_values(eval mean_half(value: [
+        1e150, 1e80, 1e10, 1e-60, 1e-130, 1e-200, 1e-270,
+        -1e-200 / 4.0, -1e-130 / 16.0, -1e-60 / 64.0,
+        -1e10 / 256.0, -1e80 / 1024.0, -1e150 / 4096.0,
+    ]))
+    assert wide[12] == 1e-270 * 64.0 / 8191.0
+    assert eval mean_second(value: [0s: 1e154, 5000s: 1e-300]) == [0s: 1e154, 5000s: 1e-300]
+    assert all_close(tick_values(eval mean_near_one(value: [1e154, 1.3e154, 0.0])),
+        [1e154, 1.3e154, 1.3e154 * 1.1102230246251565e-16])
     assert eval mean_half(value: [1e16, -4999999999999997.0]) == [1e16, 2.0]
     assert eval mean_quarter(value: [9007199254740991.0, -6755399441055745.0]) == [9007199254740991.0, -1.0]
     assert all_close(tick_values(eval mean_half(value: [1e154, -1e154])), [1e154, -3.333333333333333e153])
