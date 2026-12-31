@@ -182,7 +182,7 @@ Examples:
 Rules:
     STD-37, STDTEXT-14, STDTEXT-16, STDTEXT-17
 */
-export const fn starts_with(text: str, prefix: str) -> bool => find(text, prefix) == 0
+export const fn starts_with(text: str, prefix: str) -> bool => starts_with_text(text, prefix)
 
 /**
 `text` without the white space at its two ends. White space inside it stays.

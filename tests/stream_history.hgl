@@ -1,12 +1,11 @@
 module std_tests.stream_history
 
+use std.math::{is_nan}
 use std.stream::{cumulative_max, cumulative_min, dedup, hysteresis, lag}
 use std.testing::{tick_offsets}
 
-const fn not_a_number(value: f64) -> bool => value != value
-
-fn high_is_nan(value: f64) -> bool => not_a_number(cumulative_max(value))
-fn low_is_nan(value: f64) -> bool => not_a_number(cumulative_min(value))
+fn high_is_nan(value: f64) -> bool => is_nan(cumulative_max(value))
+fn low_is_nan(value: f64) -> bool => is_nan(cumulative_min(value))
 fn back2(value: i64) -> i64 => lag{n: 2}(value)
 # Pin T so the whole nullable value is used at each tick.
 fn lag_nullable(value: i64?) -> i64? => lag<i64?>(value)

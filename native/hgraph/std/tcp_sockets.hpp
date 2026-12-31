@@ -213,6 +213,8 @@ struct TcpSocketsOptions {
     std::function<int()> pending_socket;
     // Tests can stop between an offer and its claim on the sender thread.
     std::function<void()> before_claim;
+    // The sender saw a pending cancellation before the socket took it.
+    std::function<void()> on_retraction;
 };
 
 class TcpSockets {

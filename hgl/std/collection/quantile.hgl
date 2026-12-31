@@ -1,5 +1,7 @@
 module std.collection part quantile
 
+use std.math::{is_finite}
+
 # Interpolate between ordered members, returning either end exactly. The two
 # shares add to one. Both are given, so that a small one is not rounded away.
 const fn between(low: f64, high: f64, along: f64, rest: f64) -> f64 {
@@ -10,7 +12,7 @@ const fn between(low: f64, high: f64, along: f64, rest: f64) -> f64 {
     let step = high - low
     # Weigh the members directly if the distance overflows, or if rounding it
     # across zero would lose a residual that can survive cancellation.
-    if !finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
+    if !is_finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
         return low * rest + high * along
     }
     # Start from the nearer member, whose share is the more accurate.

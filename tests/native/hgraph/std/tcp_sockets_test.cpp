@@ -3374,9 +3374,40 @@ void data_beside_refusals() {
     ::close(pair[1]);
 }
 
+// Stop the socket after an offer so the sender must inspect the
+// cancellation before the socket can take the next batch of mail.
+struct SenderFirst {
+    std::atomic<bool> armed = false;
+    Signal waiting;
+    Signal resume;
+    Signal retracted;
+
+    void install(TcpSocketsOptions& options) {
+        options.on_retraction = [&] { retracted.say(); };
+        options.on_place = [this, previous = std::move(options.on_place)](TcpPlace place) {
+            if (previous) previous(place);
+            if (place.kind == TcpPlace::waiting && armed.exchange(false)) {
+                waiting.say();
+                resume.wait();
+            }
+        };
+    }
+
+    void hold(TcpSockets& sockets) {
+        armed = true;
+        sockets.send({});  // the socket may already be in poll
+        CHECK(waiting.within(5s));
+    }
+
+    void release() {
+        CHECK(retracted.within(5s));
+        resume.say();
+    }
+};
+
 // The first piece is already offered when the graph changes its
 // eligibility. It must remain intact and wait for resume or token release.
-void a_piece_before_claim() {
+void piece_before_claim(bool sender_first) {
     for (bool pause : {true, false}) {
         Script script;
         int pair[2];
@@ -3395,6 +3426,8 @@ void a_piece_before_claim() {
         script.options.on_place = [&](TcpPlace place) {
             if (place.kind == TcpPlace::wrote) wrote.say();
         };
+        SenderFirst gate;
+        if (sender_first) gate.install(script.options);
         Holds output;
         TcpSockets sockets(script.options, output);
         sockets.start();
@@ -3405,6 +3438,7 @@ void a_piece_before_claim() {
         need(::shutdown(pair[1], SHUT_WR) == 0, "last piece");
         sockets.send(std::move(start));
         CHECK(offered.within(5s));
+        if (sender_first) gate.hold(sockets);
         TcpCommands change;
         if (pause) {
             change.pause.push_back(1);
@@ -3412,8 +3446,9 @@ void a_piece_before_claim() {
         }
         change.send.push_back({1, data_of("x"), false});
         sockets.send(std::move(change));
-        CHECK(wrote.within(5s));
+        if (!sender_first) CHECK(wrote.within(5s));
         proceed.say();
+        if (sender_first) gate.release();
         Said expected{"1 opened"};
         if (pause) expected.insert(expected.end(), {"2 opened", "2 std.socket.connect", "2 over"});
         else expected.insert(expected.end(), {"1 true", "1 false"});
@@ -3431,12 +3466,19 @@ void a_piece_before_claim() {
     }
 }
 
+void a_piece_before_claim() {
+    piece_before_claim(false);
+    piece_before_claim(true);
+}
+
 // The sender holds an opening with the failure and removal still queued.
 // A free listener slot must still accept a peer and notice its first byte.
-enum class CancelListener { never, queued, before_claim };
+enum class CancelListener { never, queued, before_claim, sender_first };
 
 void pending_listener(CancelListener when) {
     const bool cancel = when != CancelListener::never;
+    const bool sender_first = when == CancelListener::sender_first;
+    const bool hold_claim = sender_first || when == CancelListener::before_claim;
     Holds output;
     output.hold(1);
     Signal offered;
@@ -3450,7 +3492,7 @@ void pending_listener(CancelListener when) {
     TcpSocketsOptions options;
     options.max_connections = 1;
     options.before_claim = [&, calls = 0]() mutable {
-        if (when == CancelListener::before_claim && ++calls == 4) {
+        if (hold_claim && ++calls == 4) {
             offered.say();
             proceed.wait();
         }
@@ -3465,6 +3507,8 @@ void pending_listener(CancelListener when) {
         if (place.kind == TcpPlace::kept && place.number == 2) kept = true;
         changed.notify_all();
     };
+    SenderFirst gate;
+    if (sender_first) gate.install(options);
     TcpSockets sockets(options, output);
     sockets.start();
     TcpCommands start;
@@ -3479,9 +3523,10 @@ void pending_listener(CancelListener when) {
     CHECK(changed.wait_for(lock, 5s, [&] { return kept; }));
     if (cancel) {
         lock.unlock();
-        if (when == CancelListener::before_claim) {
+        if (hold_claim) {
             output.hold(0);
             CHECK(offered.within(5s));
+            if (sender_first) gate.hold(sockets);
         }
         TcpCommands leave;
         leave.unlisten.push_back({"127.0.0.1", 0});
@@ -3489,6 +3534,10 @@ void pending_listener(CancelListener when) {
         TcpCommands again;
         again.listen.push_back({"127.0.0.1", 0});
         sockets.send(std::move(again));
+        if (sender_first) {
+            proceed.say();
+            gate.release();
+        }
         lock.lock();
         CHECK(changed.wait_for(lock, 5s, [&] { return released && listening == 2; }));
     }
@@ -3504,6 +3553,44 @@ void a_listener_beside_pending_news() {
     pending_listener(CancelListener::never);
     pending_listener(CancelListener::queued);
     pending_listener(CancelListener::before_claim);
+    pending_listener(CancelListener::sender_first);
+}
+
+// The failed address is still on the socket thread when unlisten
+// arrives. Even an offer made after submission must respect it.
+void unlisten_before_offer() {
+    Script script;
+    Signal opened;
+    Signal prepared;
+    Signal post;
+    SenderFirst gate;
+    script.options.on_place = [&](TcpPlace place) {
+        if (place.kind == TcpPlace::forwarded) opened.say();
+        if (place.kind == TcpPlace::released && place.number == 1) {
+            prepared.say();
+            post.wait();
+        }
+    };
+    gate.install(script.options);
+    Holds output;
+    TcpSockets sockets(script.options, output);
+    sockets.start();
+    TcpCommands start;
+    start.connect.push_back({{}, {"127.0.0.1", 80}});
+    sockets.send(std::move(start));
+    CHECK(opened.within(5s));
+    TcpCommands listen;
+    listen.listen.push_back({"127.0.0.1", -1});
+    listen.close.push_back(1);  // stop after preparing the failure, before offering it
+    sockets.send(std::move(listen));
+    CHECK(prepared.within(5s));
+    TcpCommands leave;
+    leave.unlisten.push_back({"127.0.0.1", -1});
+    sockets.send(std::move(leave));
+    gate.armed = true;
+    post.say();
+    gate.release();
+    CHECK((output.wait_for(2) == Said{"1 opened", "1 over"}));
 }
 
 // Stop before the sender claims a listener failure. The next start
@@ -4156,6 +4243,7 @@ const Test units[] = {
     TEST(data_beside_refusals),
     TEST(a_piece_before_claim),
     TEST(a_stop_before_claim),
+    TEST(unlisten_before_offer),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
     TEST(unanswered_addresses),

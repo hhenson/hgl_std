@@ -147,6 +147,15 @@ namespace hgl_native::std_hgl::text_hgl::n_
     return fields;
 }
 
+// STDTEXT-14. UTF-8 encodes a character sequence uniquely.
+::hgraph::Bool starts_with_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& prefix_hgl)
+{
+    if (prefix_hgl.size() > text_hgl.size()) return false;
+    for (::hgraph::Str::size_type i = 0; i < prefix_hgl.size(); ++i)
+        if (text_hgl[i] != prefix_hgl[i]) return false;
+    return true;
+}
+
 // STDTEXT-12, STDTEXT-13, STDTEXT-16.
 ::std::optional<::hgraph::Int> find_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& sought_hgl)
 {

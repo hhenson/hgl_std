@@ -443,7 +443,9 @@ public:
         std::vector<Answer> answers;
     };
 
-    Mailbox(std::int64_t max_unsent) : max_unsent_(static_cast<std::size_t>(max_unsent)) {
+    explicit Mailbox(const TcpSocketsOptions& options)
+        : max_unsent_(static_cast<std::size_t>(options.max_unsent)),
+          high_(static_cast<std::size_t>(options.pressure_high_mark)) {
         int ends[2];
         if (::pipe(ends) != 0) {
             throw std::system_error(errno, std::generic_category(), "std.socket: no pipe");
@@ -464,13 +466,9 @@ public:
             while (::read(read_.get(), &byte, 1) < 0 && errno == EINTR) {
             }
         }
-        const bool stopping = mail_.stopping;
+        retract_cancelled();
         Mail taken = std::exchange(mail_, Mail{});
-        mail_.stopping = stopping;
-        if (offer_ && (stopping || cancelled(taken.cycles))) {
-            taken.unclaimed = std::exchange(offer_, {});
-            busy_ = false;
-        }
+        mail_.stopping = taken.stopping;
         taken.room = !busy_;
         return taken;
     }
@@ -526,20 +524,29 @@ public:
 
     // One handoff, including the call in progress. A connector waiting for
     // a cycle holds neither the mailbox lock nor the network thread.
-    void forward(TcpSocketsOutput& output, const std::function<void()>& before_claim, auto note) {
+    void forward(TcpSocketsOutput& output, const TcpSocketsOptions& options, auto note) {
         std::unique_lock lock(mutex_);
         for (;;) {
             offered_.wait(lock, [&] { return offer_ || mail_.stopping; });
             if (mail_.stopping) return;
-            if (before_claim) {
+            if (options.before_claim) {
                 lock.unlock();
-                before_claim();
+                options.before_claim();
                 lock.lock();
                 if (mail_.stopping) return;
                 if (!offer_) continue;  // retracted while waiting
             }
-            // Claim and stop are ordered by this lock. Only a claimed item
-            // belongs in the history seen by the next start.
+            // A cycle may have arrived before or after the offer, while
+            // the socket is still processing its previous turn.
+            if (retract_cancelled()) {
+                if (options.on_retraction) {
+                    lock.unlock();
+                    options.on_retraction();
+                    lock.lock();
+                }
+                continue;
+            }
+            // Only a claimed item belongs in the next start's history.
             auto news = std::exchange(offer_, {});
             const auto number = news->stream;
             note(*news);
@@ -612,10 +619,17 @@ public:
     }
 
 private:
-    // Under the same lock as claim. Leave unrelated offers in place so
-    // continuous traffic on other streams cannot keep revoking a turn.
-    bool cancelled(const std::vector<Cycle>& cycles) const {
-        for (const auto& cycle : cycles) {
+    // Whichever thread wins the lock returns the offer with the cycles
+    // that invalidate it. Their wakeup is already pending in the pipe.
+    bool retract_cancelled() {
+        if (!offer_ || (!mail_.stopping && !cancelled())) return false;
+        mail_.unclaimed = std::exchange(offer_, {});
+        busy_ = false;
+        return true;
+    }
+
+    bool cancelled() const {
+        for (const auto& cycle : mail_.cycles) {
             const auto& said = cycle.said;
             if (offer_->piece && offer_->token) {
                 const auto includes = [&](const auto& numbers) {
@@ -623,6 +637,13 @@ private:
                 };
                 if (includes(said.pause) || includes(said.leave) ||
                     includes(said.close) || includes(said.finish)) return true;
+                // A submitted write can raise pressure before press() runs.
+                // Writes below the high mark leave unrelated data alone.
+                for (const auto& send : said.send) {
+                    if (!send.data.size) continue;
+                    const auto it = gauges_.find(send.stream);
+                    if (it != gauges_.end() && !it->second.word && it->second.unsent >= high_) return true;
+                }
             }
             for (const auto& on : said.unlisten) {
                 if ((offer_->accepted && offer_->accepted->on == on) || offer_->not_listening == on) return true;
@@ -646,6 +667,7 @@ private:
     }
 
     const std::size_t max_unsent_;
+    const std::size_t high_;
     Descriptor read_;
     Descriptor write_;
     std::mutex mutex_;
@@ -796,7 +818,7 @@ public:
         : options_(options),
           output_(output),
           carried_(carried),
-          mailbox_(std::make_shared<Mailbox>(options.max_unsent)),
+          mailbox_(std::make_shared<Mailbox>(options)),
           breaks_(options),
           dropped_(options.plain_buffer) {}
 
@@ -807,7 +829,7 @@ public:
         try {
             if (output_.may_wait()) {
                 sender_ = std::thread([this] {
-                    mailbox_->forward(output_, options_.before_claim, [this](const TcpNews& item) { note(item); });
+                    mailbox_->forward(output_, options_, [this](const TcpNews& item) { note(item); });
                 });
             }
             thread_ = std::thread([this] { run(); });
