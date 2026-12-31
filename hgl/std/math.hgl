@@ -4,6 +4,8 @@ module std.math
 errors {
     /** The low limit is above the high one, or a limit is NaN (STDMATH-4). */
     "std.math.clip_range",
+    /** The base of a logarithm is zero, negative, 1 or NaN (STDMATH-12). */
+    "std.math.log_base",
     /** The standard deviation is zero, negative or NaN (STDMATH-17). */
     "std.math.standard_deviation",
 }
@@ -112,6 +114,46 @@ Rules:
 */
 export operator ln<T>(value: T) -> f64
 
+/**
+The logarithm of `value` to the base `base`: the power of `base` that gives it.
+The natural logarithm is `ln`.
+
+Every call gives the base. The value follows IEEE: to a base above 1, zero
+gives negative infinity, and a value below zero, or NaN, gives NaN. Base 10 and
+base 2 are exact where the result is a whole number. For another base the last
+digits can be off, and can differ between platforms.
+
+On a connection `log` is the lift of its candidates: it is evaluated at each
+tick of `value`, and writes the result, an equal one included. For a base that
+is a connection, write `ln(value) / ln(base)`.
+
+Type Args:
+    T: The type of the value. `std.math` has candidates for `f64` and `i64`.
+
+Args:
+    base: The base. Above zero, not 1, and not NaN. Fixed where a graph is
+        built.
+    value: The value to take the logarithm of.
+
+Returns:
+    The logarithm, an `f64`.
+
+Raises:
+    std.math.log_base: `base` is zero, negative, 1 or NaN.
+
+Examples:
+    ~~~hgl
+    assert log{base: 10}(1000.0) == 3.0
+    assert log{base: 2}(8) == 3.0
+    assert log{base: 5}(125.0) =={rel: 1e-12} 3.0
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-10, STDMATH-11, STDMATH-12, STDMATH-13, STDMATH-14,
+    STDMATH-15, STDMATH-20, STDMATH-21, STDMATH-22
+*/
+export operator log<T>{base: f64}(value: T) -> f64
+
 /** The candidate for an `f64`. */
 impl const fn exp(value: f64) -> f64 => exp_f64(value)
 
@@ -123,6 +165,16 @@ impl const fn ln(value: f64) -> f64 => ln_f64(value)
 
 /** The candidate for an `i64`, taken as an `f64`. */
 impl const fn ln(value: i64) -> f64 => ln_f64(convert<f64>(value))
+
+/** The candidate for an `f64`. */
+impl const fn log{base: f64}(value: f64) -> f64
+    expect base > 0.0 && base != 1.0 raises "std.math.log_base"
+    => log_f64(value, base)
+
+/** The candidate for an `i64`, taken as an `f64`. */
+impl const fn log{base: f64}(value: i64) -> f64
+    expect base > 0.0 && base != 1.0 raises "std.math.log_base"
+    => log_f64(convert<f64>(value), base)
 
 /**
 The fraction of a normal distribution that is at or below `value`.

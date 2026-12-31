@@ -18,6 +18,14 @@ namespace hgl_native::std_hgl::math_hgl::n_
     return std::log(value_hgl);
 }
 
+// STDMATH-13, STDMATH-14. A quotient of two logarithms is not exact: for 1000 to base 10 it is below 3.
+::hgraph::Float log_f64_hgl(::hgraph::Float value_hgl, ::hgraph::Float base_hgl)
+{
+    if (base_hgl == 10.0) { return std::log10(value_hgl); }
+    if (base_hgl == 2.0) { return std::log2(value_hgl); }
+    return std::log(value_hgl) / std::log(base_hgl);
+}
+
 // STDMATH-18. `erfc` keeps the digits of a small fraction, which `1 + erf` would lose.
 ::hgraph::Float standard_normal_cdf_hgl(::hgraph::Float value_hgl)
 {

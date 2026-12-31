@@ -7,5 +7,6 @@ namespace hgl_native::std_hgl::math_hgl::n_
 {
 ::hgraph::Float exp_f64_hgl(::hgraph::Float value_hgl);
 ::hgraph::Float ln_f64_hgl(::hgraph::Float value_hgl);
+::hgraph::Float log_f64_hgl(::hgraph::Float value_hgl, ::hgraph::Float base_hgl);
 ::hgraph::Float standard_normal_cdf_hgl(::hgraph::Float value_hgl);
 }

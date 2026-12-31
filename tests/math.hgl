@@ -1,6 +1,6 @@
 module std_tests.math
 
-use std.math::{clip, exp, ln, normal_cdf}
+use std.math::{clip, exp, ln, log, normal_cdf}
 use std.math as module_math
 
 fn clipped(value: i64, const low: i64, const high: i64) -> i64 => clip(value, low, high)
@@ -35,6 +35,39 @@ fn logged(value: f64) -> f64 => ln(value)
 
 fn logged_whole(value: i64) -> f64 => ln(value)
 
+fn log_ten(value: f64) -> f64 => log{base: 10}(value)
+
+fn log_two_whole(value: i64) -> f64 => log{base: 2}(value)
+
+fn log_to_moving_base(value: f64, base: f64) -> f64 => ln(value) / ln(base)
+
+# The base comes through a setting, so the guard is checked as the program runs
+# and not where the call is compiled (FN-20).
+const fn log_real{base: f64}(value: f64) -> f64 => log{base: base}(value)
+
+const fn log_whole{base: f64}(value: i64) -> f64 => log{base: base}(value)
+
+# Rejection case, STDMATH-10: every call gives the base.
+const fn log_without_base(value: f64) -> f64 {
+    # expect-error(type, "argument.missing")
+    return log(value)
+}
+
+# Rejection case, STDMATH-15: the base is fixed where the graph is built.
+fn log_by_base(value: f64, base: f64) -> f64 {
+    # expect-error(phase, "connection.as_constant")
+    return log{base: base}(value)
+}
+
+# A type of this module, with a candidate of its own (STDMATH-22).
+struct Ratio {
+    over: f64
+    under: f64
+}
+
+impl const fn log{base: f64}(value: Ratio) -> f64
+    => log{base: base}(value.over) - log{base: base}(value.under)
+
 fn scored(value: f64) -> f64 => normal_cdf{mean: 100.0, standard_deviation: 15.0}(value)
 
 fn scored_against(value: f64, mean: f64, deviation: f64) -> f64 => normal_cdf((value - mean) / deviation)
@@ -64,6 +97,11 @@ const fn exp_unchecked(value: f64) -> f64 {
 const fn ln_unchecked(value: f64) -> f64 {
     # expect-error(module, "import.private")
     return module_math::ln_f64(value)
+}
+
+const fn log_unchecked(value: f64) -> f64 {
+    # expect-error(module, "import.private")
+    return module_math::log_f64(value, 1.0)
 }
 
 const fn normal_cdf_unchecked(value: f64) -> f64 {
@@ -250,6 +288,112 @@ test exp_and_ln_follow_ieee {
 }
 
 /**
+`log` is the logarithm to its base, of an `f64` and of an `i64`. A whole number
+is the same base as its `f64`, and a base below 1 is one too.
+
+Rules:
+    STDMATH-10, STDMATH-11, STDMATH-20
+
+Status:
+    proposed
+*/
+test log_is_to_its_base {
+    assert log{base: 10}(50.0) =={rel: 1e-12} 1.6989700043360187
+    assert log{base: 10}(50) =={rel: 1e-12} 1.6989700043360187
+    assert log{base: 10}(50.0) == log{base: 10.0}(50.0)
+    assert log{base: 5}(125.0) =={rel: 1e-12} 3.0
+    assert log{base: 5}(125) =={rel: 1e-12} 3.0
+    assert log{base: 0.5}(8.0) =={rel: 1e-12} -3.0
+    assert log{base: 5}(1.0) == 0.0
+}
+
+/**
+Base 10 and base 2 are exact where the result is a whole number. A quotient of
+natural logarithms gives less than 3 for the first.
+
+Rules:
+    STDMATH-14
+
+Status:
+    proposed
+*/
+test log_is_exact_to_base_ten_and_two {
+    assert log{base: 10}(1000.0) == 3.0
+    assert log{base: 10}(1000) == 3.0
+    assert log{base: 10}(1000000.0) == 6.0
+    assert log{base: 10}(1e15) == 15.0
+    assert log{base: 2}(8.0) == 3.0
+    assert log{base: 2}(8) == 3.0
+    assert log{base: 2}(0.125) == -3.0
+    assert log{base: 2}(536870912.0) == 29.0
+}
+
+/**
+A base that is zero, negative, 1 or NaN fails, for each candidate.
+
+Rules:
+    STDMATH-12
+
+Status:
+    proposed
+*/
+test log_fails_without_a_base {
+    let not_a_number: f64 = 0.0 / 0.0
+    assert log_real{base: 10.0}(1000.0) == 3.0
+    assert raises("std.math.log_base") { log_real{base: 0.0}(8.0) }
+    assert raises("std.math.log_base") { log_real{base: -2.0}(8.0) }
+    assert raises("std.math.log_base") { log_real{base: 1.0}(8.0) }
+    assert raises("std.math.log_base") { log_real{base: not_a_number}(8.0) }
+    assert log_whole{base: 2.0}(8) == 3.0
+    assert raises("std.math.log_base") { log_whole{base: 0.0}(8) }
+    assert raises("std.math.log_base") { log_whole{base: -2.0}(8) }
+    assert raises("std.math.log_base") { log_whole{base: 1.0}(8) }
+    assert raises("std.math.log_base") { log_whole{base: not_a_number}(8) }
+}
+
+/**
+No value fails, whichever way the native takes: zero gives an infinity, and one
+below zero gives NaN, the one value not equal to itself.
+
+Rules:
+    STDMATH-13
+
+Status:
+    proposed
+*/
+test log_follows_ieee {
+    let infinity: f64 = 1.0 / 0.0
+    assert log{base: 10}(0.0) == -infinity
+    assert log{base: 2}(0.0) == -infinity
+    assert log{base: 5}(0.0) == -infinity
+    assert log{base: 10}(0) == -infinity
+    assert log{base: 10}(infinity) == infinity
+    let to_ten = log{base: 10}(-1.0)
+    assert to_ten != to_ten
+    let to_two = log{base: 2}(-1.0)
+    assert to_two != to_two
+    let to_five = log{base: 5}(-1.0)
+    assert to_five != to_five
+    let not_a_number = log{base: 10}(0.0 / 0.0)
+    assert not_a_number != not_a_number
+}
+
+/**
+A module gives its own type a candidate, which takes the base as the operator
+does.
+
+Rules:
+    STDMATH-22
+
+Status:
+    proposed
+*/
+test log_takes_a_type_of_the_program {
+    assert log{base: 10}(Ratio(over: 1000.0, under: 10.0)) == 2.0
+    assert log{base: 2}(Ratio(over: 1.0, under: 8.0)) == -3.0
+}
+
+/**
 `normal_cdf` gives the fraction at or below a value, of the distribution with
 mean 0 and deviation 1 unless a setting says otherwise. Each setting can be
 given alone. A difference too large for an `f64` can still be two deviations.
@@ -324,6 +468,23 @@ test exp_and_ln_lift_onto_a_connection {
     assert eval raised_whole(value: [0, _, 0, -1000]) == [1.0, _, 1.0, 0.0]
     assert eval logged(value: [1.0, _, 1.0]) == [0.0, _, 0.0]
     assert eval logged_whole(value: [1, _, 1]) == [0.0, _, 0.0]
+}
+
+/**
+On a connection `log` writes at each tick of its value, an equal result
+included, and is silent where it is. A base on a connection goes into a
+quotient of `ln`, and a tick of either writes.
+
+Rules:
+    STDMATH-15, STDMATH-21
+
+Status:
+    proposed
+*/
+test log_lifts_onto_a_connection {
+    assert eval log_ten(value: [1000.0, _, 1000.0, 10.0]) == [3.0, _, 3.0, 1.0]
+    assert eval log_two_whole(value: [8, _, 8, 1]) == [3.0, _, 3.0, 0.0]
+    assert eval log_to_moving_base(value: [2.0, _, 1.0], base: [2.0, 2.0, _]) == [1.0, 1.0, 0.0]
 }
 
 /**
