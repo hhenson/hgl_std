@@ -75,6 +75,8 @@ struct FileReader::Run {
     std::vector<char> buffer;
     File file;
     File next_file;                // replacement held open while draining `file`
+    bool size_confirmed = false;  // a nonempty read ended at the reported size
+    off_t reported_size = 0;       // last size observed for this file
     std::uint64_t offset = 0;      // how far `file` has been read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
@@ -146,7 +148,9 @@ struct FileReader::Run {
     }
 
     // Takes a file to be read from byte zero. No text of another file is before it.
-    void begin(File&& next) {
+    void begin(File&& next, const struct stat& found) {
+        size_confirmed = false;
+        reported_size = found.st_size;
         file = std::move(next);
         restart();
         event(FileEvent::opened);
@@ -184,21 +188,34 @@ struct FileReader::Run {
         return fail(system_failure("std.file.read", "cannot read " + options.file_name, error));
     }
 
-    // Whether the open file, as just looked at, is shorter than what was read. It is then
-    // to be read again from byte zero (STDFILE-6).
-    bool rewind(const struct stat& now) {
-        if (static_cast<std::uint64_t>(now.st_size) >= offset) return false;
-        // Some regular files (e.g. procfs) report zero even while returning data.
-        // Only EOF at the previous last byte confirms that it is gone.
-        char byte;
-        ssize_t count;
-        do {
-            count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset - 1));
-        } while (count < 0 && errno == EINTR);
-        if (count != 0) return false;
+    enum class Size { unchanged, rewound, failed };
+
+    Size check_size(const struct stat& now, Opened* pending = nullptr) {
+        const auto previous = std::exchange(reported_size, now.st_size);
+        const auto size = static_cast<std::uint64_t>(now.st_size);
+        if (offset != 0 && size == offset) size_confirmed = true;
+        if (size >= offset) return Size::unchanged;
+        if (options.on_short) options.on_short(file.descriptor());
+        // A decrease is conclusive even if a writer has already appended again.
+        // Only probe if the size has never matched the data and we read
+        // beyond it without seeing a decrease, as on procfs (STDFILE-6).
+        if (!size_confirmed && now.st_size >= previous) {
+            char byte;
+            ssize_t count;
+            do {
+                count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset - 1));
+            } while (count < 0 && errno == EINTR);
+            if (count < 0) {
+                const int error = errno;
+                if (pending) *pending = {};
+                read_failed(error);
+                return Size::failed;
+            }
+            if (count > 0) return Size::unchanged;
+        }
         restart();
         event(FileEvent::rewound);
-        return true;
+        return Size::rewound;
     }
 
     // Reads until the file has no more. A file that is followed and is shorter than what
@@ -221,7 +238,9 @@ struct FileReader::Run {
             if (options.follow) {
                 struct stat now{};
                 if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
-                if (rewind(now)) continue;
+                const auto size = check_size(now);
+                if (size == Size::failed) return false;
+                if (size == Size::rewound) continue;
             }
             event(FileEvent::end);
             return !stopped();
@@ -240,10 +259,10 @@ struct FileReader::Run {
             read_failed(errno);
             return std::nullopt;
         }
-        rewind(open);
+        if (check_size(open) == Size::failed) return std::nullopt;
         if (stopped()) return std::nullopt;
         if (::stat(options.file_name.c_str(), &named) == 0 && same_file(named, open)) {
-            rewind(named);
+            if (check_size(named) == Size::failed) return std::nullopt;
             return Opened{};
         }
         Opened next = open_name();
@@ -254,11 +273,11 @@ struct FileReader::Run {
             read_failed(error);
             return std::nullopt;
         }
-        rewind(open);
+        if (check_size(open, &next) == Size::failed) return std::nullopt;
         if (stopped()) return std::nullopt;
         // The name may have come back to the open file between the two looks.
         if (next.file && same_file(next.found, open)) {
-            rewind(next.found);
+            if (check_size(next.found, &next) == Size::failed) return std::nullopt;
             return Opened{};
         }
         return next;
@@ -272,7 +291,7 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
-                begin(std::move(first.file));
+                begin(std::move(first.file), first.found);
                 if (stopped()) return false;
                 output.status(FileStatus::connected);
                 return true;
@@ -312,7 +331,7 @@ struct FileReader::Run {
                 }
                 File ready = std::move(next_file);
                 close();
-                begin(std::move(ready));
+                begin(std::move(ready), next->found);
                 continue;
             }
             if (!wait()) return;

@@ -44,6 +44,8 @@ struct FileReaderOptions {
     std::size_t read_size = 65'536;
     // For tests alone. The offset is how far the file has been read.
     std::function<void(FileEvent, std::uint64_t offset)> on_event;
+    // For tests alone, just after observing a size below the read offset.
+    std::function<void(int descriptor)> on_short;
 };
 
 // What the reader gives, all of it on its own thread.

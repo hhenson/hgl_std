@@ -9,6 +9,9 @@ native const fn find_text(text: str, sought: str) -> i64?
 /** The work of `find` for `bytes` (STDTEXT-18). */
 native const fn find_bytes(data: bytes, sought: bytes) -> i64?
 
+/** The work of `starts_with` (STDTEXT-18). */
+native const fn starts_with_text(text: str, prefix: str) -> bool
+
 /** The work of `trim` (STDTEXT-18). */
 native const fn trim_text(text: str) -> str
 

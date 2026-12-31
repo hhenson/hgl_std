@@ -85,6 +85,9 @@ request tcp_learnt{timeout: duration = 30s}(news: atomic<TcpLearnt>) -> response
 /** Stands for the other side where a stream is only a key: its number alone counts. */
 const NOBODY: TcpAddress = TcpAddress(host: "", port: 0)
 
+# Building a set from runtime items uses dict insertion followed by keys.
+# Replacing the membership dictionaries also needs a set program that
+# can insert and remove a runtime stream number and test whether it is present.
 const fn numbers(given: list<i64>) -> set<i64> {
     var seen: dict<i64, bool> = {:}
     for number in given { seen[number] = true }

@@ -256,6 +256,58 @@ void follow_a_static_file_with_zero_reported_size() {
 #endif
 }
 
+void follow_a_cut_before_a_fast_append() {
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "a\nfrag");
+    auto options = named(name);
+    options.on_short = [&](int) { append(name, "fresh\n"); };
+    const Given given = follow(options, {{"opened 0"},
+                                         {"end 6", [&] { fs::resize_file(name, 0); }},
+                                         {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+}
+
+void follow_probe_failure() {
+#ifdef __linux__
+    const std::string source = "/proc/version";
+    struct stat info{};
+    if (::stat(source.c_str(), &info) != 0 || info.st_size != 0) return;
+    std::string version;
+    std::getline(std::ifstream(source), version);
+    const auto length = std::to_string(version.size() + 1);
+    // Probe at EOF, then during replacement before and after opening the new file.
+    for (int fail_at : {1, 2, 3}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        fs::create_symlink(source, name);
+        auto options = named(name, 4096);
+        int probes = 0;
+        options.on_short = [&](int fd) {
+            if (++probes != fail_at) return;
+            if (fail_at == 3) CHECK(is_open(name));
+            // Make the next pread fail without freeing the reader's descriptor.
+            const int sink = ::open("/dev/null", O_WRONLY);
+            CHECK(sink >= 0);
+            if (sink >= 0) {
+                CHECK(::dup2(sink, fd) == fd);
+                CHECK(::close(sink) == 0);
+            }
+        };
+        std::vector<Step> steps{{"opened 0"}};
+        if (fail_at > 1) {
+            steps.push_back({"end " + length, [&] {
+                fs::remove(name);
+                write(name, "new\n");
+            }});
+        }
+        steps.push_back({"closed " + length, [&] { CHECK(!is_open(name)); }});
+        CHECK((follow(options, steps) == Given{"[connected]", "ok " + version, "err std.file.read"}));
+        CHECK(probes == fail_at);
+    }
+#endif
+}
+
 void check_1_read_once() {
     CHECK((read_bytes("a\na\n\nb").given ==
            Given{"[connected]", "ok a", "ok a", "ok ", "ok b", "end", "[not_connected]"}));
@@ -959,6 +1011,8 @@ void a_stop_suppresses_later_status() {
 int main() {
     check_1_read_once();
     follow_a_static_file_with_zero_reported_size();
+    follow_a_cut_before_a_fast_append();
+    follow_probe_failure();
     failure_to_open();
     failure_to_read();
     checks_2_to_6_follow();
