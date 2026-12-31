@@ -92,8 +92,9 @@ scripts/native-socket-live --sanitizers
 Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`
 and `tick_offsets` read a trace.
 
-`std.math` has `clip`, which keeps a value between two limits, and `exp`, `ln`
-and `normal_cdf`, over natives of its own.
+`std.math` has `clip`, which keeps a value between two limits, and `exp`, `ln`,
+`log` and `normal_cdf`, over natives of its own. `log{base: 10}(value)` takes
+its base as a setting.
 
 `std.text` has `split`, `find`, `contains`, `starts_with`, `trim` and
 `lower`, over natives of its own. `find` searches `bytes` too. Core supplies
