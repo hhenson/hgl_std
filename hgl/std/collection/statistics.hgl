@@ -24,7 +24,7 @@ const fn product_less(left: f64, right: f64, less: f64) -> f64 {
 # Recover the low bits lost at each addition before dividing by the count.
 const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
     var total = 0.0
-    var correction = 0.0
+    var errors: list<f64> = []
     var unscaled_remainder = 0.0
     for value in values {
         let scaled = value / scale
@@ -35,19 +35,24 @@ const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
         }
         let offset = scaled - origin
         let next = total + offset
-        correction += addition_error(total, offset, next)
+        if !is_finite(next) { return next }
+        # Only inexact additions need a pass over the nonoverlapping parts.
+        let lost = addition_error(total, offset, next)
+        if lost != 0.0 { errors = with_term(errors, lost) }
         total = next
     }
+    # Cancel across all parts before dividing, so even a subnormal sum
+    # gets a single rounding at division.
+    let combined = if len(errors) == 0 { total } else { total_of(with_term(errors, total)) }
     let count = convert<f64>(len(values))
     if scale != 1.0 {
         if unscaled_remainder != 0.0 {
-            let restored = (total + correction) * scale
+            let restored = combined * scale
             if is_finite(restored) { return (restored + unscaled_remainder) / count }
         }
-        let factor = scale / count
-        return total * factor + correction * factor
+        return combined * (scale / count)
     }
-    return total / count + correction / count
+    return combined / count
 }
 
 const fn mean_of(values: list<f64>) -> f64 {

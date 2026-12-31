@@ -14,6 +14,11 @@ const fn all_close(found: list<f64>, wanted: list<f64>) -> bool {
 }
 
 fn mean_half(value: f64) -> f64 => ewm_mean{alpha: 0.5}(value)
+fn mean_slow(value: f64) -> f64 => ewm_mean{alpha: 1e-20}(value)
+fn mean_short(value: f64) -> f64 => ewm_mean{span: 1.0000000000000002}(value)
+fn mean_three_units(value: f64) -> f64 => ewm_mean{alpha: 8.326672684688674e-17}(value)
+fn mean_slight(value: f64) -> f64 => ewm_mean{alpha: 5.551115123125783e-17}(value)
+fn var_short(value: f64) -> f64 => ewm_variance{span: 1.0000000000000002}(value)
 fn mean_span3(value: f64) -> f64 => ewm_mean{span: 3.0}(value)
 fn mean_quarter(value: f64) -> f64 => ewm_mean{alpha: 0.25}(value)
 fn mean_time(value: f64) -> f64 => ewm_mean{half_life: 2s}(value)
@@ -71,6 +76,51 @@ test ewm {
 
     # the use case
     assert all_close(tick_values(eval macd(price: [1.0, 2.0, 4.0, 8.0])), [0.0, 0.09523809523809534, 0.3783783783783785, 1.078095238095238])
+}
+
+/**
+Small residuals survive discounting, cancellation and publication.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-25, STDSTREAM-26
+*/
+test ewm_rounding {
+    # For every d > 0 the two-point correction divides d by 2d here.
+    assert eval var_short(value: [0.0, 1.0]) == [_, 0.5]
+    # The third numerator is 1/4 - (1/4 - 2^-55), with weight 7/4.
+    let means = tick_values(eval mean_half(value: [1.0, 0.0, -0.24999999999999997]))
+    assert means[2] == 2.7755575615628914e-17 / 1.75
+    # -1e20 * alpha / (2 - alpha) rounds to -1/2.
+    assert eval mean_slow(value: [1e20, -1e20]) == [1e20, -0.5]
+    # For a = 2^-537 and weights 1:2:4, (18/7 - (10/7)^2) a² rounds to a².
+    let a = 2.2227587494850775e-162
+    assert eval var_half_biased(value: [0.0, a, 2.0 * a]) == [0.0, 0.0, 5e-324]
+}
+
+/**
+The weighted sum and total weight retain the same small discount.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-26
+*/
+test ewm_discount {
+    # Decay 1/(2^53 + 1) leaves a mean of -1/(2^53 + 2).
+    let short = tick_values(eval mean_short(value: [9007199254740992.0, -1.0]))
+    assert short[1] =={rel: 1e-12} -1.0 / 9007199254740994.0
+    # With b = 2^-53, (1/(1+b) - 1 + b) / (1 + b/(1+b)) = b²/(1+2b).
+    let near = tick_values(eval mean_short(value: [9007199254740992.0, -0.9999999999999999]))
+    assert near[1] =={rel: 1e-12} 1.232595164407831e-32 / 1.0000000000000002
+    # For a = 2^-54, W = 8 - 28a + O(a²), so 1/W rounds one step above 1/8.
+    let slight = tick_values(eval mean_slight(value: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]))
+    assert slight[7] == 0.12500000000000003
+    # (1-a)^2 - 2(1-a) + 1 leaves a², with weight 3 - 3a + a².
+    let slow = tick_values(eval mean_slow(value: [1.0, -2.0, 1.0]))
+    assert slow[2] =={rel: 1e-12} 1e-40 / 3.0
+    # With u = 2^-55 and a = 3u the same numerator is 9u², giving about 3u².
+    let three = tick_values(eval mean_three_units(value: [1.0, -2.0, 1.0]))
+    assert three[2] =={rel: 1e-12} 2.311115933264683e-33
+    # For the smallest subnormal s, (s/2 + 2s)/(3/2) = 5s/3 rounds to 2s.
+    assert eval mean_half(value: [5e-324, 1e-323]) == [5e-324, 1e-323]
 }
 
 /**
