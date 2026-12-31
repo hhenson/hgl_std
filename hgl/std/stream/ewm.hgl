@@ -27,6 +27,42 @@ const fn ewm_error(left: f64, right: f64, sum: f64) -> f64 {
     return (left - (sum - taken)) + (right - taken)
 }
 
+# Residual of (span - 1) / (span + 1), including rounding of the denominator.
+const fn span_error(span: f64, decay: f64) -> f64 {
+    let denominator = span + 1.0
+    let lost = (span - denominator) + 1.0
+    if span <= 3.0 {
+        let remainder = (span - 1.0 - decay * denominator) - product_error(decay, denominator)
+        return (remainder - decay * lost) / denominator
+    }
+    # Here 1 - decay is exact. Shrink large factors for the Dekker split.
+    let discount = 1.0 - decay
+    let scale = if denominator >= 1e300 { 4294967296.0 } else { 1.0 }
+    let remainder = (discount * denominator - 2.0) + product_error(discount, denominator / scale) * scale
+    return (remainder + discount * lost) / denominator
+}
+
+struct EwmSum {
+    high: f64
+    low: f64
+}
+
+# Apply the same two-part decay to both the numerator and the weight.
+# Keep the low-low product until the two cross terms have cancelled.
+const fn discounted(high: f64, low: f64, decay: f64, decay_low: f64, value: f64) -> EwmSum {
+    let product = high * decay
+    let sum = product + value
+    let cross = low * decay + high * decay_low
+    let tail = (cross + product_error(high, decay)) + ewm_error(product, value, sum)
+    let rest = tail + low * decay_low
+    let next = sum + rest
+    return EwmSum(high: next, low: ewm_error(sum, rest, next))
+}
+
+# In units of 2^-256 even subnormal samples start normal. The finite-square
+# bound leaves room for an i64 count of scaled samples and the Dekker split.
+const EWM_SCALE: f64 = 1.157920892373162e77
+
 /**
 The exponentially weighted mean of all values published so far.
 
@@ -137,6 +173,7 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
     inject clock
     state at: datetime? = null
     state weight: f64 = 0.0
+    state weight_low: f64 = 0.0
     state average: f64 = 0.0
     state residual: f64 = 0.0
     state uniform: bool = true
@@ -156,14 +193,20 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
         let factor = if before == null { 0.0 }
                      else if half_life != null { exp(0.5 * exponent) }
                      else if alpha != null { 1.0 - alpha }
-                     else if span != null && span <= 2.0 { (span - 1.0) / (span + 1.0) }
+                     else if span != null && span <= 3.0 { (span - 1.0) / (span + 1.0) }
                      else if span != null { 1.0 - 2.0 / (span + 1.0) }
                      else { 0.0 }
         let second = if half_life != null { factor } else { 1.0 }
         let partial = second * weight
         let decay = if before != null && half_life != null { exp(exponent) } else { factor }
         let prior = decay * weight
-        weight = prior + 1.0
+        let discount_error = if before == null { 0.0 }
+                             else if alpha != null { (1.0 - decay) - alpha }
+                             else if span != null { span_error(span, decay) }
+                             else { 0.0 }
+        let weights = discounted(weight, weight_low, decay, discount_error, 1.0)
+        weight = weights.high
+        weight_low = weights.low
 
         # Two mathematical weights can be positive even when the prior rounds to zero.
         let has_history = before != null && (half_life != null || factor > 0.0)
@@ -174,27 +217,20 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
             residual = 0.0
         } else if !has_history {
             average = value
-            numerator = value
+            numerator = value * EWM_SCALE
             low = 0.0
             residual = 0.0
         } else if !variance {
-            # Keep the undivided sum. The finite-square input bound leaves
-            # ample headroom even for the sum of an i64 count of samples.
-            let discount_error = if alpha != null { (1.0 - decay) - alpha }
-                                 else if span != null && span > 2.0 { (1.0 - decay) - 2.0 / (span + 1.0) }
-                                 else { 0.0 }
             # Apply very small time decays in halves before they underflow.
             let split = half_life != null && decay < 2.2250738585072014e-308
-            let left = if split { numerator * factor } else { numerator }
+            let high_part = if split { numerator * factor } else { numerator }
+            let low_part = if split { low * factor } else { low }
             let right = if split { second } else { decay }
-            let product = left * right
-            let sum = product + value
-            let tail = (low * factor) * second + numerator * discount_error +
-                       product_error(left, right) + ewm_error(product, value, sum)
-            numerator = sum + tail
-            low = ewm_error(sum, tail, numerator)
+            let total = discounted(high_part, low_part, right, discount_error, value * EWM_SCALE)
+            numerator = total.high
+            low = total.low
             uniform = uniform && value == previous
-            average = if uniform { value } else { numerator / weight }
+            average = if uniform { value } else { (numerator / weight) / EWM_SCALE }
         } else {
             # Retain the roundoff of the mean update for the next deviation.
             let base = if prior < 1.0 { value } else { previous }
@@ -213,7 +249,7 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
             # Keep small populations in units of 2^-512. Scale distances
             # before squaring and round back only for publication.
             let scale = if off > -1.0 && off < 1.0 && population / population_scale < 1.0 {
-                1.157920892373162e77
+                EWM_SCALE
             } else { 1.0 }
             let square = scale * scale
             let old_population = population * (square / population_scale)

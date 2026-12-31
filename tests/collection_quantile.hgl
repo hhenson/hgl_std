@@ -68,6 +68,11 @@ test quantiles_of_members {
     # Scaling both members by 2^960 scales the residual by the same amount.
     let large = 9.7453140114e288
     assert quantile{q: 0.40625}([-(9.0 * t + 8.0) * large, (23.0 * t + 24.0) * large]) == large
+    # At q = 3/8 the share is 5/24, cancelling -5u exactly at either scale.
+    let u = 4503599627370496.0
+    assert quantile{q: 0.375}([-5.0 * u, 19.0 * u]) == 0.0
+    assert quantile{q: 0.375}([-5.0 * u * large, 19.0 * u * large]) == 0.0
+    assert quantile{q: 0.625}([-19.0 * u, 5.0 * u]) == 0.0
     # The midpoint preserves the residual lost when rounding the distance.
     assert quantile{q: 0.5}([-1.0, 1.0000000000000002]) == 1.1102230246251565e-16
     # The exact midpoint is half a minimum subnormal and rounds to zero.

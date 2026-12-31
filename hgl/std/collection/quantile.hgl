@@ -2,46 +2,52 @@ module std.collection part quantile
 
 use std.math::{is_finite, product_error}
 
-# Restore the low product after cancellation. Leave room for the 27-bit
-# split in product_error by shrinking very large steps by 2^32.
-const fn interpolate(base: f64, share: f64, step: f64) -> f64 {
-    let found = base + share * step
-    if step >= 1e300 {
-        return found + product_error(share, step / 4294967296.0) * 4294967296.0
-    }
-    return found + product_error(share, step)
+struct QuantileOffset {
+    share: f64
+    residual: f64
 }
 
-# Interpolate between ordered members, returning either end exactly. The two
-# shares add to one. Both are given, so that a small one is not rounded away.
-const fn between(low: f64, high: f64, along: f64, rest: f64) -> f64 {
+# The residual is signed in the direction of increasing rank. Restore it
+# together with the product error after cancellation at the nearer member.
+const fn between(low: f64, high: f64, offset: QuantileOffset) -> f64 {
+    let share = offset.share
+    let along = if share < 0.0 { 1.0 + share } else { share }
+    let rest = if share < 0.0 { -share } else { 1.0 - share }
     if along <= 0.0 || low == high { return low }
     if rest <= 0.0 { return high }
     # Sum across zero before halving so subnormal products round only once.
-    if along == 0.5 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
+    if along == 0.5 && offset.residual == 0.0 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
     let step = high - low
-    # Weigh the members directly if the distance overflows, or if rounding it
-    # across zero would lose a residual that can survive cancellation.
-    if !is_finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
-        return low * rest + high * along
-    }
-    # Start from the nearer member, whose share is the more accurate.
-    if rest < along { return interpolate(high, -rest, step) }
-    return interpolate(low, along, step)
+    if !is_finite(step) { return low * rest + high * along }
+    let base = if share < 0.0 { high } else { low }
+    let found = base + share * step
+    # Leave room for the 27-bit split in product_error.
+    let scale = if step >= 1e300 { 4294967296.0 } else { 1.0 }
+    let lost = product_error(share, step / scale) * scale + offset.residual * step
+    return found + (lost + share * addition_error(high, -low, step))
 }
 
 # How far the place of q lies past a member, both counted from zero.
 # Definition 8 has the zero-based place ((3n + 1) q - 2) / 3. Rounding
 # cannot hide on which side of the member it lies.
-const fn unbiased_offset(count: f64, q: f64, member: f64) -> f64 {
-    return product_less(3.0 * count + 1.0, q, 3.0 * member + 2.0) / 3.0
+const fn unbiased_offset(count: f64, q: f64, member: f64) -> QuantileOffset {
+    let factor = 3.0 * count + 1.0
+    let place = 3.0 * member + 2.0
+    let difference = factor * q - place
+    let low = product_error(factor, q)
+    let numerator = difference + low
+    let share = numerator / 3.0
+    let remainder = addition_error(difference, low, numerator) - product_less(share, 3.0, numerator)
+    return QuantileOffset(share: share, residual: remainder / 3.0)
 }
 
 # Definition 7 rounds its place as NumPy does. For q below 1 the rounded
 # product stays below count - 1.
-const fn numpy_offset(count: f64, q: f64, member: f64) -> f64 => (count - 1.0) * q - member
+const fn numpy_offset(count: f64, q: f64, member: f64) -> QuantileOffset {
+    return QuantileOffset(share: (count - 1.0) * q - member, residual: 0.0)
+}
 
-const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f64) -> f64) -> f64
+const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f64) -> QuantileOffset) -> f64
     expect q >= 0.0 && q <= 1.0 raises "std.collection.quantile_range"
 {
     let n = len(values)
@@ -50,21 +56,21 @@ const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f6
     let order = ascending_positions(values)
     let count = convert<f64>(n)
     # Measure from the nearest member, where the side of the place matters.
-    var nearest: i64 = convert<i64>(offset_of(count, q, 0.0) + 0.5, rounding: .floor)
+    var nearest: i64 = convert<i64>(offset_of(count, q, 0.0).share + 0.5, rounding: .floor)
     if nearest < 0 { nearest = 0 }
     if nearest > n - 1 { nearest = n - 1 }
     let offset = offset_of(count, q, convert<f64>(nearest))
     let member = values[order[nearest]]
-    if offset < 0.0 && nearest > 0 {
-        return between(values[order[nearest - 1]], member, 1.0 + offset, -offset)
+    if offset.share < 0.0 && nearest > 0 {
+        return between(values[order[nearest - 1]], member, offset)
     }
-    if offset > 0.0 && nearest < n - 1 {
-        return between(member, values[order[nearest + 1]], offset, 1.0 - offset)
+    if offset.share > 0.0 && nearest < n - 1 {
+        return between(member, values[order[nearest + 1]], offset)
     }
     return member
 }
 
-const fn quantile_dict<K>(values: dict<K, f64>, q: f64, offset_of: const fn(f64, f64, f64) -> f64) -> f64
+const fn quantile_dict<K>(values: dict<K, f64>, q: f64, offset_of: const fn(f64, f64, f64) -> QuantileOffset) -> f64
     expect q >= 0.0 && q <= 1.0 raises "std.collection.quantile_range"
 {
     return quantile_of(values_of(values), q, offset_of)
