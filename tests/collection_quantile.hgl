@@ -61,6 +61,13 @@ test quantiles_of_members {
     assert quantile{q: 0.5}([-infinity, 1.0, infinity]) == 1.0
     assert not_a_number(quantile{q: 0.5}([-infinity, infinity]))
     assert quantile{q: 0.5}([-1.5e308, 1.5e308]) == 0.0
+    # (7q - 2)/3 = 9/32 advances 9t + 9 from -(9t + 8). Reflection negates it.
+    let t = 2251799813685248.0
+    assert quantile{q: 0.40625}([-(9.0 * t + 8.0), 23.0 * t + 24.0]) == 1.0
+    assert quantile{q: 0.59375}([-(23.0 * t + 24.0), 9.0 * t + 8.0]) == -1.0
+    # Scaling both members by 2^960 scales the residual by the same amount.
+    let large = 9.7453140114e288
+    assert quantile{q: 0.40625}([-(9.0 * t + 8.0) * large, (23.0 * t + 24.0) * large]) == large
     # The midpoint preserves the residual lost when rounding the distance.
     assert quantile{q: 0.5}([-1.0, 1.0000000000000002]) == 1.1102230246251565e-16
     # The exact midpoint is half a minimum subnormal and rounds to zero.
