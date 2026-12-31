@@ -382,11 +382,11 @@ test log_follows_ieee {
 }
 
 /**
-An infinite base is taken. A finite value above zero gives zero, and zero or
-infinity gives NaN.
+A base of positive infinity is taken. A finite value above zero gives zero, and zero or
+infinity gives NaN. Negative infinity is below zero, and fails.
 
 Rules:
-    STDMATH-13
+    STDMATH-12, STDMATH-13
 
 Status:
     proposed
@@ -398,6 +398,7 @@ test log_takes_an_infinite_base {
     assert of_zero != of_zero
     let of_infinity = log_real{base: infinity}(infinity)
     assert of_infinity != of_infinity
+    assert raises("std.math.log_base") { log_real{base: -infinity}(8.0) }
 }
 
 /**

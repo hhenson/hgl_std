@@ -1,9 +1,9 @@
 // The provider of module std.math for hgraph. Define here each function math.hpp declares.
 #include "math.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstddef>
 #include <numbers>
 
 namespace
@@ -13,25 +13,23 @@ constexpr std::array<double, 23> exact_powers_of_ten{1e0,  1e1,  1e2,  1e3,  1e4
                                                      1e8,  1e9,  1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
                                                      1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
-// The C++ standard does not promise that `log10` and `log2` are exact at a power, so these see to it.
+// The C++ standard does not promise that `log10` and `log2` are exact at a power, so these find a power
+// from the value alone, and leave every other value to the platform.
 double log_to_ten(double value)
 {
     const double result = std::log10(value);
-    const double whole = std::round(result);
-    if (whole >= 0.0 && whole < static_cast<double>(exact_powers_of_ten.size()) &&
-        exact_powers_of_ten[static_cast<std::size_t>(whole)] == value)
-    {
-        return whole;
-    }
+    const auto power = std::find(exact_powers_of_ten.begin(), exact_powers_of_ten.end(), value);
+    if (power != exact_powers_of_ten.end()) { return static_cast<double>(power - exact_powers_of_ten.begin()); }
     return result;
 }
 
 double log_to_two(double value)
 {
+    const double result = std::log2(value);
     int exponent = 0;
     // A power of two, a subnormal one included, has the fraction one half.
     if (std::frexp(value, &exponent) == 0.5) { return exponent - 1; }
-    return std::log2(value);
+    return result;
 }
 }
 

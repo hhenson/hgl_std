@@ -120,8 +120,8 @@ The natural logarithm is `ln`.
 
 Every call gives the base. The value follows IEEE: to a finite base above 1,
 zero gives negative infinity, and to any base a value below zero, or NaN, gives
-NaN. An infinite base is taken: a finite value above zero gives zero, and zero
-or infinity gives NaN. Base 10 and
+NaN. A base of positive infinity is taken: a finite value above zero gives
+zero, and zero or infinity gives NaN. Base 10 and
 base 2 are exact where the result is a whole number. For another base the last
 digits can be off, and can differ between platforms.
 

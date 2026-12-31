@@ -119,8 +119,9 @@ impl const fn log{base: f64}(value: i64) -> f64
   with `std.math.log_base`, when FN-20 says. No logarithm has such a base.
 - **STDMATH-13.** Proposed. The value follows IEEE, as `ln` does:
   `log{base: 10}(0.0)` is negative infinity, and `log{base: 10}(-1.0)` is NaN.
-  An infinite base is taken, and the quotient of STDMATH-14 follows IEEE too: a
-  finite value above zero gives zero, and zero or infinity gives NaN.
+  A base of positive infinity is taken, and the quotient of STDMATH-14 follows
+  IEEE too: a finite value above zero gives zero, and zero or infinity gives
+  NaN. Negative infinity is below zero, so STDMATH-12 covers it.
 - **STDMATH-14.** Proposed. Base 10 and base 2 are exact where the result is a
   whole number: `log{base: 10}(1000.0)` is `3.0`, and `log{base: 2}(8.0)` is
   `3.0`. The native uses the platform's `log10` and `log2` for them, and gives

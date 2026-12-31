@@ -27,7 +27,7 @@ Examples:
     fn ready_channel(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         when modified(commands) && len(commands.connect) > 0 {
             return delta<dict<i64, TcpEvent>>(updated:
-                [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+                {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
         }
     }
     adaptor scripted_socket serves tcp_channel {
@@ -243,7 +243,7 @@ fn connected(events: dict<i64, TcpEvent>) -> dict<tuple<requestor_id, request_id
             if opened != null {
                 asked[number] = opened.key
                 out = delta<dict<tuple<requestor_id, request_id>, result<TcpStream, error>>>(
-                    updated: [opened.key: ok(tcp_stream(number, opened.to))])
+                    updated: {opened.key: ok(tcp_stream(number, opened.to))})
             }
         }
         for number in delta_value(events).removed {
@@ -276,21 +276,21 @@ fn listening(
                 let accepted = event.accepted
                 if accepted != null {
                     came_in[number] = accepted.on
-                    out = delta<dict<TcpAddress, TcpListener>>(updated: [accepted.on: delta<TcpListener>(
-                        streams: delta<dict<i64, TcpStream>>(updated: [number: tcp_stream(number, accepted.peer)]))])
+                    out = delta<dict<TcpAddress, TcpListener>>(updated: {accepted.on: delta<TcpListener>(
+                        streams: delta<dict<i64, TcpStream>>(updated: {number: tcp_stream(number, accepted.peer)}))})
                 }
                 let on = event.not_listening
                 let failed = event.received
                 if on != null && failed != null {
                     if is_err(failed) {
-                        out = delta<dict<TcpAddress, TcpListener>>(updated: [on: delta<TcpListener>(failure: failed.error)])
+                        out = delta<dict<TcpAddress, TcpListener>>(updated: {on: delta<TcpListener>(failure: failed.error)})
                     }
                 }
             }
             for number in delta_value(events).removed {
                 if has(came_in, number) {
-                    out = delta<dict<TcpAddress, TcpListener>>(updated: [came_in[number]: delta<TcpListener>(
-                        streams: delta<dict<i64, TcpStream>>(removed: {number,}))])
+                    out = delta<dict<TcpAddress, TcpListener>>(updated: {came_in[number]: delta<TcpListener>(
+                        streams: delta<dict<i64, TcpStream>>(removed: {number,}))})
                     remove(came_in, number)
                 }
             }
@@ -317,8 +317,8 @@ fn received(
                     # One that came in the very cycle of the end has the last piece already.
                     if !has(given, number) {
                         given[number] = true
-                        out = delta<dict<TcpStream, result<TcpPiece, error>>>(updated: [tcp_stream(number, NOBODY):
-                            err(error(message: "the stream was over before anything received it", code: "std.socket.closed"))])
+                        out = delta<dict<TcpStream, result<TcpPiece, error>>>(updated: {tcp_stream(number, NOBODY):
+                            err(error(message: "the stream was over before anything received it", code: "std.socket.closed"))})
                     }
                 }
             }
@@ -328,7 +328,7 @@ fn received(
                 let piece = event.received
                 if piece != null && event.not_listening == null {
                     given[number] = true
-                    out = delta<dict<TcpStream, result<TcpPiece, error>>>(updated: [tcp_stream(number, NOBODY): piece])
+                    out = delta<dict<TcpStream, result<TcpPiece, error>>>(updated: {tcp_stream(number, NOBODY): piece})
                 }
             }
         }
@@ -353,7 +353,7 @@ fn pressures(
                 for number in news.calm {
                     if !has(given, number) {
                         given[number] = true
-                        out = delta<dict<TcpStream, bool>>(updated: [tcp_stream(number, NOBODY): false])
+                        out = delta<dict<TcpStream, bool>>(updated: {tcp_stream(number, NOBODY): false})
                     }
                 }
             }
@@ -363,7 +363,7 @@ fn pressures(
                 let behind = event.pressure
                 if behind != null {
                     given[number] = true
-                    out = delta<dict<TcpStream, bool>>(updated: [tcp_stream(number, NOBODY): behind])
+                    out = delta<dict<TcpStream, bool>>(updated: {tcp_stream(number, NOBODY): behind})
                 }
             }
         }
@@ -465,7 +465,7 @@ fn noted(
     inject out
     when modified(requests) {
         for key, news in delta_value(requests).updated {
-            out = delta<dict<tuple<requestor_id, request_id>, result<bool, error>>>(updated: [key: ok(true)])
+            out = delta<dict<tuple<requestor_id, request_id>, result<bool, error>>>(updated: {key: ok(true)})
         }
         for key in delta_value(requests).removed {
             out = delta<dict<tuple<requestor_id, request_id>, result<bool, error>>>(removed: {key,})
