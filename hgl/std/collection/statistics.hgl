@@ -150,13 +150,15 @@ const fn floor_of(value: f64) -> f64 => convert<f64>(convert<i64>(value, roundin
 # The exact sum over the divisor, rounded once to a whole number of the smallest
 # subnormals. A step is that subnormal in the units of the sum, and found is the
 # quotient to within a quarter step. So only the midpoint above whole can be
-# near, and the exact sum tells the side. A tie goes to the even neighbour.
+# near, and the exact sum tells the side. A tie goes to the even neighbour. A
+# negative quotient that rounds to zero gives negative zero, as a product does.
 const fn subnormal_of(parts: list<f64>, divided_by: f64, found: f64, step: f64) -> f64 {
     let whole = floor_of(found / step - 0.25)
     let side = total_of(with_product(parts, -divided_by, whole + 0.5, step))
     let odd = whole != 2.0 * floor_of(whole * 0.5)
-    if side > 0.0 || (side == 0.0 && odd) { return (whole + 1.0) * 5e-324 }
-    return whole * 5e-324
+    let rounded = if side > 0.0 || (side == 0.0 && odd) { whole + 1.0 } else { whole }
+    if rounded == 0.0 && found < 0.0 { return -0.0 }
+    return rounded * 5e-324
 }
 
 # The moment as (n * sum(x * y) - sum(x) * sum(y)) / (n * count), with the

@@ -190,6 +190,12 @@ test covariance_of_cancelling_products {
     assert covariance{ddof: 0}(power, [1.1113793747425387e-162, -1.1113793747425387e-162]) == 0.0
     assert covariance{ddof: 0}(power, [1.1113793747425386e-162, -1.1113793747425386e-162]) == 0.0
     assert covariance{ddof: 0}(power, [3.334138124227616e-162, -3.334138124227616e-162]) == 2.0 * smallest
+    # A quarter of the smallest subnormal rounds to a zero that keeps its sign.
+    let half = [1.1113793747425387e-162, -1.1113793747425387e-162]
+    let opposite = [-1.1113793747425387e-162, 1.1113793747425387e-162]
+    assert covariance{ddof: 0}(half, opposite) == 0.0
+    assert 1.0 / covariance{ddof: 0}(half, opposite) == -1.0 / 0.0
+    assert 1.0 / covariance{ddof: 0}(half, half) == 1.0 / 0.0
     # The same just above the midpoint, from a large and a tiny list.
     let larger = [8.673617379884037e-19, -8.673617379884037e-19]
     let tiny = [2.8480945388892175e-306, -2.8480945388892175e-306]
