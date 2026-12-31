@@ -94,9 +94,9 @@ const fn divisor(count: i64, ddof: i64) -> f64 {
 const fn with_term(parts: list<f64>, term: f64) -> list<f64> {
     var kept: list<f64> = []
     var carried = term
-    for part in parts {
-        let next = carried + part
-        let lost = addition_error(carried, part, next)
+    for piece in parts {
+        let next = carried + piece
+        let lost = addition_error(carried, piece, next)
         if lost != 0.0 { append(kept, lost) }
         carried = next
     }
@@ -118,7 +118,7 @@ const fn with_product(parts: list<f64>, factor: f64, left: f64, right: f64) -> l
 
 const fn total_of(parts: list<f64>) -> f64 {
     var total = 0.0
-    for part in parts { total += part }
+    for piece in parts { total += piece }
     return total
 }
 
@@ -175,7 +175,7 @@ const fn exact_moment(left: list<f64>, right: list<f64>, count: f64) -> f64 {
         settled = level == 0 || magnitude(total_of(parts)) > 1e60
         if !settled {
             var lowered: list<f64> = []
-            for part in parts { append(lowered, part * 5.260135901548374e210) }
+            for piece in parts { append(lowered, piece * 5.260135901548374e210) }
             parts = lowered
             level = level - 1
         }
