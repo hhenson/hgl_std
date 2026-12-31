@@ -8,43 +8,21 @@ const fn between(low: f64, high: f64, along: f64, rest: f64) -> f64 {
     # Sum across zero before halving so subnormal products round only once.
     if along == 0.5 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
     let step = high - low
-    # Weigh the members directly if the distance overflows, if rounding it
-    # across zero would lose a residual that can survive cancellation, or if
-    # the place is so near the higher member that the share along rounds to one.
-    if !finite(step) || along == 1.0 || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
+    # Weigh the members directly if the distance overflows, or if rounding it
+    # across zero would lose a residual that can survive cancellation.
+    if !finite(step) || (low < 0.0 && high > 0.0 && addition_error(-low, high, step) != 0.0) {
         return low * rest + high * along
     }
-    let found = low + along * step
-    if found > high { return high }
-    return found
-}
-
-# The product of a whole weight and q, less a number near it. Sum the
-# power-of-two multiples of q selected by the bits of the weight. Doubling is
-# exact, and the addition residuals are restored after the subtraction, so
-# rounding cannot hide on which side of the number the product lies.
-const fn weighted_less(weight: f64, q: f64, less: f64) -> f64 {
-    var remaining = weight
-    var term = q
-    var total = 0.0
-    var correction = 0.0
-    while remaining > 0.0 {
-        let half = convert<f64>(convert<i64>(remaining * 0.5, rounding: .floor))
-        if remaining != 2.0 * half {
-            let next = total + term
-            correction += addition_error(total, term, next)
-            total = next
-        }
-        remaining = half
-        term *= 2.0
-    }
-    return (total - less) + correction
+    # Start from the nearer member, whose share is the more accurate.
+    if rest < along { return high - rest * step }
+    return low + along * step
 }
 
 # How far the place of q lies past a member, both counted from zero.
-# Definition 8 has the zero-based place ((3n + 1) q - 2) / 3.
+# Definition 8 has the zero-based place ((3n + 1) q - 2) / 3. Rounding
+# cannot hide on which side of the member it lies.
 const fn unbiased_offset(count: f64, q: f64, member: f64) -> f64 {
-    return weighted_less(3.0 * count + 1.0, q, 3.0 * member + 2.0) / 3.0
+    return product_less(3.0 * count + 1.0, q, 3.0 * member + 2.0) / 3.0
 }
 
 # Definition 7 rounds its place as NumPy does. For q below 1 the rounded

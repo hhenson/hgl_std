@@ -175,6 +175,15 @@ test covariance_of_cancelling_products {
     let mixed = [1.0, 1.0, -1.0, -1.0, 1e-160, -1e-160]
     let other = [1.0, -1.0, 1.0, -1.0, 3e-160, -3e-160]
     assert covariance{ddof: 0}(mixed, other) == 1e-320
+
+    # A tiny contribution, 2^-120, sits between product residuals that cancel.
+    let t = 8.673617379884035e-19
+    assert covariance{ddof: 0}([a, -a, t, -t, a, -a], [b, -b, t, -t, -b, b]) =={rel: 1e-15} t * t / 3.0
+
+    # Large members paired with zeros take no part in the result.
+    let wide = [1e308, -1e308, 0.0, 0.0, 1e-200, -1e-200]
+    let apart = [0.0, 0.0, 1e150, -1e150, 1e-100, -1e-100]
+    assert covariance{ddof: 0}(wide, apart) =={rel: 1e-15} 3.3333333333333333e-301
 }
 
 /**

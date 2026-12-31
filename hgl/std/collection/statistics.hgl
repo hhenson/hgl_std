@@ -1,5 +1,7 @@
 module std.collection part statistics
 
+use std.math::{product_error}
+
 # NaN has no literal (NUM-3).
 const fn no_number() -> f64 => 0.0 / 0.0
 
@@ -15,19 +17,10 @@ const fn addition_error(total: f64, term: f64, next: f64) -> f64 {
     return (term - next) + total
 }
 
-const fn upper_bits(value: f64) -> f64 {
-    let shifted = 134217729.0 * value
-    return shifted - (shifted - value)
-}
-
-# Split each factor in two halves whose products are exact (Dekker, 1971).
-const fn multiplication_error(left: f64, right: f64, product: f64) -> f64 {
-    let left_high = upper_bits(left)
-    let left_low = left - left_high
-    let right_high = upper_bits(right)
-    let right_low = right - right_high
-    let high_error = left_high * right_high - product
-    return (high_error + left_high * right_low + left_low * right_high) + left_low * right_low
+# A product less a number near it, with the product's rounding error restored
+# after the subtraction. The sign is that of the exact difference.
+const fn product_less(left: f64, right: f64, less: f64) -> f64 {
+    return (left * right - less) + product_error(left, right)
 }
 
 # Recover the low bits lost at each addition before dividing by the count.
@@ -96,76 +89,159 @@ const fn divisor(count: i64, ddof: i64) -> f64 {
     return convert<f64>(count - ddof)
 }
 
-# A power of two divides exactly unless the quotient is subnormal. Placing the
-# largest member near 1e145 keeps products finite and leaves small ones room.
-const fn scale_of(values: list<f64>) -> f64 {
-    var largest = 0.0
-    for value in values {
-        let size = magnitude(value)
-        if size > largest { largest = size }
+# Add a term to a sum held exactly, as parts that do not overlap and grow in
+# size (Shewchuk, 1997).
+const fn with_term(parts: list<f64>, term: f64) -> list<f64> {
+    var kept: list<f64> = []
+    var carried = term
+    for part in parts {
+        let next = carried + part
+        let lost = addition_error(carried, part, next)
+        if lost != 0.0 { append(kept, lost) }
+        carried = next
     }
-    var scale = 1.0
-    if largest == 0.0 { return scale }
-    # The factors are 2^32 and 2^-32.
-    while largest / scale > 1e150 { scale *= 4294967296.0 }
-    while largest / scale < 1e140 && scale > 1e-290 { scale *= 2.3283064365386963e-10 }
-    return scale
+    if carried != 0.0 { append(kept, carried) }
+    return kept
 }
 
-const fn distance(value: f64, centre: f64, scale: f64) -> f64 {
-    let off = value - centre
-    if finite(off) { return off / scale }
-    return value / scale - centre / scale
+# Add factor * left * right to a sum held exactly.
+const fn with_product(parts: list<f64>, factor: f64, left: f64, right: f64) -> list<f64> {
+    let product = left * right
+    let low = product_error(left, right)
+    let high_part = factor * product
+    let low_part = factor * low
+    var found = with_term(parts, product_error(factor, low))
+    found = with_term(found, low_part)
+    found = with_term(found, product_error(factor, product))
+    return with_term(found, high_part)
 }
 
-# The residue product corrects the rounding left in the means.
-const fn corrected_product(
-    left: list<f64>, right: list<f64>, left_centre: f64, right_centre: f64,
-    left_scale: f64, right_scale: f64
+const fn total_of(parts: list<f64>) -> f64 {
+    var total = 0.0
+    for part in parts { total += part }
+    return total
+}
+
+# Members come in three tiers: below 1e-105, up to 1e105, and above. In units of
+# 2^-700, 1 and 2^700 every product and its rounding error is a normal number.
+const fn tier_of(value: f64) -> i64 {
+    let size = magnitude(value)
+    if size < 1e-105 { return 0 }
+    if size <= 1e105 { return 1 }
+    return 2
+}
+
+const fn in_tier(value: f64, tier: i64) -> f64 {
+    if tier == 0 { return value * 5.260135901548374e210 }
+    if tier == 2 { return value * 1.90109156629516e-211 }
+    return value
+}
+
+const fn tier_sum(values: list<f64>, tier: i64) -> list<f64> {
+    var parts: list<f64> = []
+    for value in values {
+        if tier_of(value) == tier { parts = with_term(parts, in_tier(value, tier)) }
+    }
+    return parts
+}
+
+# The moment as (n * sum(x * y) - sum(x) * sum(y)) / (n * count), with the
+# numerator exact until the division. The products of two tiers have a level
+# from 0 to 4, each 2^700 times the one below.
+const fn exact_moment(left: list<f64>, right: list<f64>, count: f64) -> f64 {
+    let n = len(left)
+    let members = convert<f64>(n)
+    var parts: list<f64> = []
+    var level = 4
+    var settled = false
+    while !settled {
+        for left_tier in 0..<3 {
+            let right_tier = level - left_tier
+            if right_tier >= 0 && right_tier <= 2 {
+                for i in 0..<n {
+                    if tier_of(left[i]) == left_tier && tier_of(right[i]) == right_tier {
+                        parts = with_product(parts, members, in_tier(left[i], left_tier), in_tier(right[i], right_tier))
+                    }
+                }
+                let left_parts = tier_sum(left, left_tier)
+                let right_parts = tier_sum(right, right_tier)
+                for left_part in left_parts {
+                    for right_part in right_parts { parts = with_product(parts, -1.0, left_part, right_part) }
+                }
+            }
+        }
+        # A sum this large leaves the lower levels beyond its last digit.
+        # Otherwise it fits in the units of the next level.
+        settled = level == 0 || magnitude(total_of(parts)) > 1e60
+        if !settled {
+            var lowered: list<f64> = []
+            for part in parts { append(lowered, part * 5.260135901548374e210) }
+            parts = lowered
+            level = level - 1
+        }
+    }
+    var found = total_of(parts) / (members * count)
+    while level > 2 {
+        found *= 5.260135901548374e210
+        level = level - 1
+    }
+    while level < 2 {
+        found *= 1.90109156629516e-211
+        level += 1
+    }
+    return found
+}
+
+# The sum of the products of the distances from the centres, divided by the
+# count. The products and the rounding of each distance, product and addition
+# are summed apart. The residue product corrects the rounding left in the means.
+const fn moment_of(
+    left: list<f64>, right: list<f64>, left_centre: f64, right_centre: f64, count: f64
 ) -> f64 {
     let n = len(left)
     var products = 0.0
-    var product_error = 0.0
+    var lost = 0.0
+    var product_size = 0.0
     var left_residue = 0.0
-    var left_error = 0.0
+    var left_lost = 0.0
+    var left_size = 0.0
     var right_residue = 0.0
-    var right_error = 0.0
+    var right_lost = 0.0
+    var right_size = 0.0
     for i in 0..<n {
-        let left_off = distance(left[i], left_centre, left_scale)
-        let right_off = distance(right[i], right_centre, right_scale)
+        let left_off = left[i] - left_centre
+        let right_off = right[i] - right_centre
+        let left_error = addition_error(left[i], -left_centre, left_off)
+        let right_error = addition_error(right[i], -right_centre, right_off)
         let product = left_off * right_off
         let next_products = products + product
         let next_left = left_residue + left_off
         let next_right = right_residue + right_off
-        product_error += addition_error(products, product, next_products)
-        product_error += multiplication_error(left_off, right_off, product)
-        left_error += addition_error(left_residue, left_off, next_left)
-        right_error += addition_error(right_residue, right_off, next_right)
+        lost += addition_error(products, product, next_products)
+        lost += product_error(left_off, right_off)
+        lost += left_off * right_error + right_off * left_error
+        left_lost += addition_error(left_residue, left_off, next_left) + left_error
+        right_lost += addition_error(right_residue, right_off, next_right) + right_error
         products = next_products
         left_residue = next_left
         right_residue = next_right
+        product_size += magnitude(product)
+        left_size += magnitude(left_off)
+        right_size += magnitude(right_off)
     }
-    let correction = (left_residue + left_error) * (right_residue + right_error) / convert<f64>(n)
-    return (products - correction) + product_error
-}
-
-# The corrected sum of products divided by the count, rescaled if needed.
-const fn moment_of(
-    left: list<f64>, right: list<f64>, left_centre: f64, right_centre: f64, count: f64
-) -> f64 {
-    let total = corrected_product(left, right, left_centre, right_centre, 1.0, 1.0)
-    # Rescale subnormal sums too, so individual products can contribute before
-    # rounding to the precision of the final result.
-    if finite(total) && magnitude(total) >= 2.2250738585072014e-308 { return total / count }
-
-    let left_scale = scale_of(left)
-    let right_scale = scale_of(right)
-    let scaled = corrected_product(left, right, left_centre, right_centre, left_scale, right_scale) / count
-    let scale = left_scale * right_scale
-    if finite(scale) && scale >= 2.2250738585072014e-308 { return scaled * scale }
-    # The combined scale is out of range, so apply the larger one first.
-    if left_scale >= right_scale { return (scaled * left_scale) * right_scale }
-    return (scaled * right_scale) * left_scale
+    # Every member of a list is its mean.
+    if left_size == 0.0 || right_size == 0.0 { return 0.0 }
+    let correction = (left_residue + left_lost) * (right_residue + right_lost) / convert<f64>(n)
+    let total = (products - correction) + lost
+    let size = magnitude(total)
+    # Rounding reaches the result only where the total is small beside what was
+    # added, or where a product left the range of normal numbers. A NaN or an
+    # infinity fails the comparisons.
+    let extent = product_size + left_size * right_size / convert<f64>(n)
+    if finite(total) && size >= 1e-290 && size >= magnitude(correction) && size >= 1e-8 * extent {
+        return total / count
+    }
+    return exact_moment(left, right, count)
 }
 
 const fn variance_of(values: list<f64>, ddof: i64) -> f64 {

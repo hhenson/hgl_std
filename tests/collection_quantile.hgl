@@ -80,6 +80,8 @@ test quantiles_of_members {
     assert quantile{q: 0.8461538461538463}(last_finite) == 0.0
     # The place is 2^-53 / 3 before the last member.
     assert quantile{q: 0.8461538461538461}([-1e300, -1e300, -1e300, 0.0]) =={rel: 1e-15} -3.700743415417189e283
+    # One step lower the place is 14 * 2^-53 / 3 before it.
+    assert quantile{q: 0.846153846153846}([-1.0, -1.0, -1.0, 0.0]) =={rel: 1e-15} -5.181040781584064e-16
     # The place is just below the third of six members, at 8 / 19.
     assert quantile{q: 0.42105263157894735}([-infinity, -infinity, 0.0, 0.0, 0.0, 0.0]) == -infinity
 
