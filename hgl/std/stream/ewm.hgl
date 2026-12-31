@@ -151,9 +151,9 @@ export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half
         var carried = previous * decay
         var remainder = low * factor * decay + product_error(previous, decay)
         if before != null && half_life != null && tiny {
-            let part = ewm_quarter_decay(now - before, half_life)
-            carried = previous * part * part * part * part
-            remainder = low * factor * part * part * part * part
+            let quarter = ewm_quarter_decay(now - before, half_life)
+            carried = previous * quarter * quarter * quarter * quarter
+            remainder = low * factor * quarter * quarter * quarter * quarter
         }
 
         # TwoSum recovers the rounding error whichever term is larger.

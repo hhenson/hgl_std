@@ -423,13 +423,14 @@ fn let_go(
         var finish: list<i64> = []
         var silent: list<TcpAddress> = []
         var started: list<TcpAddress> = []
+        let current_attempt = if valid(attempt) { attempt } else { 0 }
         if modified(listens) {
             for on in delta_value(listens).removed {
                 remove(active, on)
                 append(silent, on)
             }
             for on in delta_value(listens).added {
-                active[on] = attempt
+                active[on] = current_attempt
                 append(started, on)
             }
         }
@@ -497,7 +498,7 @@ fn let_go(
         }
         if len(started) + len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) > 0 {
             return TcpLearnt(
-                started: started, attempt: if valid(attempt) { attempt } else { 0 },
+                started: started, attempt: current_attempt,
                 finish: numbers(finish), silent: silent, late: numbers(late), calm: numbers(calm),
                 forget_received: numbers(forget_received), forget_pressure: numbers(forget_pressure),
             )
