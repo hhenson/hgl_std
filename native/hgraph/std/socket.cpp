@@ -154,6 +154,7 @@ private:
         return made;
     }
 
+    // Only the sender thread waits for the connector.
     // `news.token` is let go once the cycle that took this has ended (CSVC-9, item 9).
     void give(::hgl_std::TcpNews&& news) override
     {
