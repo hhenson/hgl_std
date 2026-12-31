@@ -7,6 +7,7 @@
 #pragma once
 
 #include <chrono>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -23,7 +24,7 @@ struct TcpAddress {
     std::string host;
     std::int64_t port = 0;
 
-    friend bool operator==(const TcpAddress&, const TcpAddress&) = default;
+    friend auto operator<=>(const TcpAddress&, const TcpAddress&) = default;
 };
 
 struct TcpFailure {
@@ -94,6 +95,7 @@ struct TcpSend {
 
 // All of one cycle, done in this order. The numbers of streams that are over do nothing.
 struct TcpCommands {
+    std::int64_t attempt = 0;
     std::vector<TcpAddress> listen;
     std::vector<TcpAddress> unlisten;
     std::vector<TcpConnect> connect;
@@ -123,6 +125,7 @@ struct TcpNews {
     std::int64_t stream = 0;
     std::optional<TcpConnect> opened;
     std::optional<TcpAccepted> accepted;
+    std::optional<std::int64_t> attempt;  // listen batch of accepted or not_listening
     std::optional<TcpAddress> not_listening;  // no stream: `failure` says why
     std::optional<TcpPiece> piece;
     std::optional<TcpFailure> failure;
@@ -207,6 +210,8 @@ struct TcpSocketsOptions {
     std::function<std::chrono::steady_clock::time_point()> manual_time;
     // In place of a nonblocking connect, give the socket ownership of a pending descriptor.
     std::function<int()> pending_socket;
+    // Scripted tests can number their isolated run from one.
+    std::function<std::int64_t()> next_number;
 };
 
 class TcpSockets {

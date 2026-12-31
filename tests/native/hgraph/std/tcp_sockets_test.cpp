@@ -474,6 +474,7 @@ struct Told {
     std::string message;    // of the failure
     TcpAddress address;     // of `opened` or `accepted`
     TcpAddress on;          // of `accepted`
+    std::optional<std::int64_t> attempt;
     std::shared_ptr<const void> key;
     bool pressed = false;
     int presses = 0;        // how often `true`
@@ -482,6 +483,19 @@ struct Told {
     bool over = false;
 
     std::size_t wrote_ok = 0;  // of `data`, in the last `ok`
+};
+
+// The scripted traces name streams from one in each independent program.
+class ScriptedSockets : public TcpSockets {
+public:
+    ScriptedSockets(TcpSocketsOptions options, TcpSocketsOutput& output)
+        : TcpSockets(numbered(std::move(options)), output) {}
+
+private:
+    static TcpSocketsOptions numbered(TcpSocketsOptions options) {
+        options.next_number = [last = std::int64_t{0}]() mutable { return ++last; };
+        return options;
+    }
 };
 
 class Program final : public TcpSocketsOutput {
@@ -544,6 +558,7 @@ public:
     }
     void listen(TcpAddress on = {"127.0.0.1", 0}) {
         TcpCommands said;
+        said.attempt = 37;
         said.listen.push_back(std::move(on));
         ask(std::move(said));
     }
@@ -722,6 +737,7 @@ private:
     // The rules on what is given, whatever the test (STDSOCKET-1, -2, -9, -12, -21, -29).
     void check(const TcpNews& news) {
         const bool first = given_.count(news.stream) == 0;
+        CHECK(news.attempt.has_value() == (news.accepted || news.not_listening));
         Given& given = given_[news.stream];
         CHECK(!given.over);
         // Told of the start before: it has no first event here.
@@ -781,10 +797,12 @@ private:
         if (news.accepted) {
             to.said.push_back("accepted");
             to.address = news.accepted->peer;
+            to.attempt = news.attempt;
             to.on = news.accepted->on;
         }
         if (news.not_listening) {
             to.said.push_back("not listening");
+            to.attempt = news.attempt;
             to.address = *news.not_listening;
         }
         if (news.piece) {
@@ -893,7 +911,7 @@ private:
     const Does does_;
     std::size_t max_piece_ = 0;
     std::mutex calls_;
-    std::optional<TcpSockets> sockets_;
+    std::optional<ScriptedSockets> sockets_;
     std::mutex mutex_;
     std::condition_variable changed_;
     bool closed_ = false;
@@ -1033,6 +1051,7 @@ void a_stream_that_comes_in() {
     const Told told = program.told(1);
     CHECK((told.said == Said{"accepted", "ok bye", "end", "over"}));
     CHECK(told.address.host == "127.0.0.1" && told.address.port > 0);
+    CHECK(told.attempt == 37);
     CHECK((told.on == TcpAddress{"127.0.0.1", 0}));
 }
 
@@ -1534,6 +1553,7 @@ void addresses_that_cannot_be_listened_at() {
         program.wait_over(++number);
         CHECK((program.said(number) == Said{"not listening", "err std.socket.listen", "over"}));
         CHECK(program.told(number).address == on);
+        CHECK(program.told(number).attempt == 37);
         CHECK(has(program.told(number).message, "cannot listen at " + on.host + " port "));
     }
     // No other listener and no stream is harmed.
@@ -1560,6 +1580,27 @@ void a_port_that_becomes_free() {
     program.wait_there(2);
     CHECK(program.told(2).on == on);
 }
+
+#ifdef __linux__
+void a_batch_of_listeners() {
+    Program program;
+    program.start();
+    TcpCommands start, stop;
+    for (int i = 1; i <= 100; ++i) {
+        const TcpAddress on{"127.0.0." + std::to_string(i), 0};
+        start.listen.push_back(on);
+        start.listen.push_back(on);
+        stop.unlisten.push_back(on);
+    }
+    program.ask(start);
+    program.settle();
+    CHECK(program.times(TcpPlace::listening) == 100);
+    program.ask(stop);
+    program.ask(start);
+    program.settle();
+    CHECK(program.times(TcpPlace::listening) == 200);
+}
+#endif
 
 void an_address_that_is_listened_at_no_longer() {
     Program program;
@@ -3179,6 +3220,27 @@ private:
     std::vector<std::shared_ptr<void>> tokens_;
 };
 
+void distinct_numbers_across_bindings() {
+    Holds first, second;
+    hgl_std::TcpSockets a({}, first), b({}, second);
+    a.start();
+    b.start();
+    TcpCommands batch;
+    batch.connect.push_back({{}, {"invalid", -1}});
+    batch.listen.push_back({"invalid", -1});
+    a.send(batch);
+    b.send(batch);
+    const auto left = first.wait_for(5);
+    const auto right = second.wait_for(5);
+    std::set<std::int64_t> numbers;
+    for (const auto& trace : {left, right}) {
+        for (const auto& line : trace) {
+            if (has(line, " opened") || has(line, " not listening")) numbers.insert(std::stoll(line));
+        }
+    }
+    CHECK(numbers.size() == 4);
+}
+
 // After a stop no more is given than the call that is under way, and the next start tells the
 // rest of what the start before it had to tell.
 void a_stop_while_something_is_given() {
@@ -3188,7 +3250,7 @@ void a_stop_while_something_is_given() {
     TcpSocketsOptions options;
     options.connect_timeout = 1h;
     options.search = [](const std::string&) { return TcpFound{{}, "nowhere"}; };
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     // The program is told of the first of three.
     output.hold(1);
     sockets.start();
@@ -3226,7 +3288,7 @@ void a_stop_while_a_start_tells_of_the_one_before() {
     };
     Peer peer;
     peer.listen();
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
@@ -3251,7 +3313,7 @@ void a_stop_before_an_end_is_told() {
     Peer peer;
     peer.listen();
     Holds output;
-    TcpSockets sockets({}, output);
+    ScriptedSockets sockets({}, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
@@ -3276,7 +3338,7 @@ void a_stop_lets_go_of_what_was_sent() {
     Peer peer;
     peer.listen();
     Holds output;
-    TcpSockets sockets({}, output);
+    ScriptedSockets sockets({}, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
@@ -3336,7 +3398,7 @@ void a_stop_while_a_search_waits() {
         if (host == "slow") go->wait();
         return TcpFound{{}, "nowhere"};
     };
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, {"slow", 80}});
@@ -3378,7 +3440,7 @@ void a_search_that_comes_after_a_stop() {
         listening.say();
         stopped.wait();
     };
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
     said.listen.push_back({"127.0.0.1", 0});
@@ -3464,7 +3526,7 @@ void a_cycle_between_writes() {
     options.pressure_low_mark = 0;
     options.pressure_high_mark = options.max_unsent = 2;
     Keeps output;
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     sockets.start();
     TcpCommands first;
     first.connect.push_back({{}, peer.address()});
@@ -3490,7 +3552,7 @@ void a_token_that_outlives_the_socket() {
     Peer peer;
     peer.listen();
     Keeps output;
-    TcpSockets sockets({}, output);
+    ScriptedSockets sockets({}, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
@@ -3516,7 +3578,7 @@ void a_connection_behind_the_last_bytes_of_one_that_broke() {
         go.wait();
     };
     Keeps output;
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
@@ -3558,7 +3620,7 @@ void an_answer_from_inside_give() {
         listening.say();
     };
     Answers output;
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     output.sockets = &sockets;
     sockets.start();
     TcpCommands said;
@@ -3586,7 +3648,7 @@ void answers_from_inside_give_while_it_starts_again() {
     };
     std::unique_ptr<Far> far;  // it goes on while the socket ends
     Answers output;
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     output.sockets = &sockets;
     sockets.start();
     TcpCommands said;
@@ -3634,7 +3696,7 @@ void starts_in_the_middle() {
     Peer peer;
     peer.listen();
     Drops output;
-    TcpSockets sockets({}, output);
+    ScriptedSockets sockets({}, output);
     for (std::int64_t turn = 1; turn <= 20; ++turn) {
         sockets.start();
         TcpCommands said;
@@ -3746,7 +3808,7 @@ void options_that_do_not_fit() {
     TcpSocketsOptions options;
     options.write_blocks = 0;
     Drops output;
-    TcpSockets sockets(options, output);
+    ScriptedSockets sockets(options, output);
     bool started = true;
     try {
         sockets.start();
@@ -3790,6 +3852,7 @@ struct Test {
 
 #define TEST(name) {#name, name}
 const Test units[] = {
+    TEST(distinct_numbers_across_bindings),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
     TEST(unanswered_addresses),
@@ -3820,6 +3883,9 @@ const Test live[] = {
     TEST(a_connection_that_breaks_before_the_socket_looks),
     TEST(addresses_that_cannot_be_listened_at),
     TEST(a_port_that_becomes_free),
+#ifdef __linux__
+    TEST(a_batch_of_listeners),
+#endif
     TEST(an_address_that_is_listened_at_no_longer),
     TEST(a_name_that_is_listened_at),
     TEST(a_name_with_an_address_that_is_refused),

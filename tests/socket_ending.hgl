@@ -1,7 +1,7 @@
 module std_tests.socket_ending
 
 use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpStream, tcp_close, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
-use std_tests.socket_network::{HERE, THERE, client, echo, memory_network, octets, told, whole, word}
+use std_tests.socket_network::{FAR, HERE, THERE, client, echo, memory_network, octets, told, whole, word}
 
 # How a stream ends, what a reader gets that comes late, and what happens in one cycle.
 
@@ -93,6 +93,36 @@ test a_stream_closes_when_its_users_have_gone {
         40us: delta<dict<str, str>>(removed: {"x",}),
         60us: delta<dict<str, str>>(removed: {"y",}),
     ]) == [500us: " connect:here  receive1 send1=a send1=a  leave1 finish1"]
+}
+
+fn writer(said: str, stream: TcpStream) -> bool {
+    tcp_send(TcpOutput(stream: stream, data: octets(said)))
+    return true
+}
+
+fn written_by(to: atomic<TcpAddress>, users: dict<str, str>) -> str {
+    tcp_listen(HERE)
+    map(writer, users, ok_value(tcp_connect(to).outcome))
+    return whole(told())
+}
+
+/**
+Two silent senders register once, move together and finish only on the last removal.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11, STDSOCKET-25
+*/
+test senders_move_together {
+    bind tcp_service
+    bind memory_network
+    assert eval written_by(to: [5us: HERE, 20us: HERE], users: [
+        10us: {"x": "", "y": ""},
+        40us: delta<dict<str, str>>(removed: {"x",}),
+        60us: delta<dict<str, str>>(removed: {"y",}),
+    ]) == [500us: " listen:here  connect:here  send1=  connect:here  send3= finish1  finish3"]
 }
 
 fn watched(to: atomic<TcpAddress>, users: dict<str, str>) -> str {
@@ -232,6 +262,8 @@ Rules:
 test an_unused_connection_closes_with_its_listener {
     bind tcp_service
     bind memory_network
+    assert eval unheard(on: [0us: FAR, 5us: HERE, 8us: FAR], to: [2us: FAR]) ==
+        [500us: " listen:far  connect:far  receive1  listen:here unlisten:far  listen:far unlisten:here  finish2"]
     assert eval unheard(on: [0us: HERE, 30us: THERE], to: [5us: HERE]) ==
         [500us: " listen:here  connect:here  receive1  listen:there unlisten:here  finish2"]
 }

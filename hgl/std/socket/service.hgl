@@ -46,8 +46,9 @@ Rules:
     STDSOCKET-25, STDSOCKET-26, STDSOCKET-29, SVC-11, SVC-24
 */
 export adaptor tcp_service serves tcp_connect, tcp_listen, tcp_received, tcp_pressure, tcp_send, tcp_pause, tcp_close, tcp_learnt {
+    let attempt = listen_attempt(tcp_listen.keys)
     let events = tcp_channel(commands(
-        tcp_connect.requests, tcp_listen.keys, tcp_received.keys,
+        tcp_connect.requests, tcp_listen.keys, attempt, tcp_received.keys,
         tcp_send.output, tcp_pause.pause, tcp_close.stream, tcp_learnt.requests,
     ))
     tcp_connect = connected(events)
@@ -55,7 +56,7 @@ export adaptor tcp_service serves tcp_connect, tcp_listen, tcp_received, tcp_pre
     tcp_received = received(events, tcp_learnt.requests)
     tcp_pressure = pressures(events, tcp_learnt.requests)
     tcp_learnt(let_go(
-        events, tcp_connect.requests, tcp_listen.keys, tcp_received.keys, tcp_pressure.keys, tcp_send.output,
+        events, tcp_connect.requests, tcp_listen.keys, attempt, tcp_received.keys, tcp_pressure.keys, tcp_send.output,
     ))
     tcp_learnt = noted(tcp_learnt.requests)
 }
@@ -64,6 +65,9 @@ export adaptor tcp_service serves tcp_connect, tcp_listen, tcp_received, tcp_pre
 struct TcpLearnt {
     /** Streams that no program can use: to finish. */
     finish: set<i64>
+    /** New subscriptions and their channel batch, visible with the earliest replies. */
+    started: list<TcpAddress>
+    attempt: i64
     /** Addresses that nothing listens at any longer: a later caller starts afresh. */
     silent: list<TcpAddress>
     /** Over before something received them (STDSOCKET-20). */
@@ -87,9 +91,19 @@ const fn numbers(given: list<i64>) -> set<i64> {
     return keys(seen)
 }
 
+# One token per batch of new subscriptions, shared by commands and let_go.
+fn listen_attempt(listens: set<TcpAddress>) -> i64 {
+    state latest: i64 = 0
+    when modified(listens) {
+        if len(delta_value(listens).added) > 0 { latest += 1 }
+        return latest
+    }
+}
+
 fn commands(
     requests: dict<tuple<requestor_id, request_id>, atomic<TcpAddress>>,
     listens: set<TcpAddress>,
+    attempt: i64,
     receives: set<TcpStream>,
     outputs: dict<requestor_id, TcpOutput>,
     pauses: dict<requestor_id, TcpPause>,
@@ -99,6 +113,7 @@ fn commands(
     state unsent: dict<requestor_id, bool> = {:}    # `data` ticked, and is not sent yet
     state ending: dict<requestor_id, bool> = {:}    # `last` ticked to `true`, and is not sent yet
     state sends_on: dict<requestor_id, i64> = {:}   # the stream of each caller of `tcp_send`
+    state senders: dict<i64, i64> = {:}             # callers per stream
     state holds: dict<requestor_id, i64> = {:}      # the stream that each caller of `tcp_pause` pauses
     state held: dict<i64, bool> = {:}               # the paused streams
     state receiving: dict<i64, bool> = {:}
@@ -115,6 +130,7 @@ fn commands(
         var finish: list<i64> = []
         var close: list<i64> = []
         var touched: list<i64> = []                 # whose users or end changed (STDSOCKET-25)
+        var reported: dict<i64, bool> = {:}
         var begun: list<i64> = []                   # a caller begins to send on these
 
         if modified(listens) {
@@ -139,7 +155,11 @@ fn commands(
         }
         if modified(outputs) {
             for id in delta_value(outputs).removed {
-                if has(sends_on, id) { append(touched, sends_on[id]) }
+                if has(sends_on, id) {
+                    let old = sends_on[id]
+                    append(touched, old)
+                    senders[old] = senders[old] - 1
+                }
                 remove(unsent, id)
                 remove(ending, id)
                 remove(sends_on, id)
@@ -147,11 +167,17 @@ fn commands(
             for id, given in delta_value(outputs).updated {
                 # A stream that is no longer valid is no tick of its field (TIME-3).
                 if modified(outputs[id].stream) || !valid(outputs[id].stream) {
-                    if has(sends_on, id) { append(touched, sends_on[id]) }
+                    if has(sends_on, id) {
+                        let old = sends_on[id]
+                        append(touched, old)
+                        senders[old] = senders[old] - 1
+                    }
                     remove(sends_on, id)
                     if valid(outputs[id].stream) {
                         sends_on[id] = number_of(outputs[id].stream)
-                        append(begun, sends_on[id])
+                        let number = sends_on[id]
+                        senders[number] = get(senders, number, 0) + 1
+                        append(begun, number)
                     }
                 }
                 if modified(outputs[id].data) { unsent[id] = true }
@@ -163,6 +189,7 @@ fn commands(
                     let number = number_of(outputs[id].stream)
                     # A second end does nothing, but bytes behind the end are the socket's to refuse.
                     if len(data) > 0 || (last && !has(ended, number)) {
+                        reported[number] = true
                         append(send, TcpSend(stream: number, data: data, last: last))
                         if last {
                             if !has(ended, number) { ended[number] = false }
@@ -200,17 +227,16 @@ fn commands(
         # it, the socket is told so, or a failure would wait for a reader behind the bytes
         # that came before it (STDSOCKET-11).
         for number in numbers(begun) {
-            var told = has(receiving, number)
-            for sent in send { if sent.stream == number { told = true } }
-            if !told { append(send, TcpSend(stream: number, data: convert<bytes>(""), last: false)) }
+            if !has(receiving, number) && !has(reported, number) {
+                append(send, TcpSend(stream: number, data: convert<bytes>(""), last: false))
+            }
         }
         # A stream closes by itself when nothing uses it any longer, or when its end was sent
         # and nothing receives it.
         for number in numbers(touched) {
+            if get(senders, number, 0) == 0 { remove(senders, number) }
             if !has(receiving, number) {
-                var sent_on = false
-                for id, on in sends_on { if on == number { sent_on = true } }
-                if !sent_on {
+                if !has(senders, number) {
                     if !get(ended, number, false) { append(finish, number) }
                     remove(ended, number)
                 } else {
@@ -225,6 +251,7 @@ fn commands(
             len(pause) + len(resume) + len(send) + len(finish) + len(close) == 0
         if !nothing {
             return TcpCommands(
+                attempt: if valid(attempt) { attempt } else { 0 },
                 listen: listen, unlisten: unlisten, connect: connect, receive: numbers(receive), leave: numbers(leave),
                 pause: numbers(pause), resume: numbers(resume), send: send, finish: numbers(finish),
                 close: numbers(close),
@@ -258,32 +285,41 @@ fn connected(events: dict<i64, TcpEvent>) -> dict<tuple<requestor_id, request_id
 fn listening(
     events: dict<i64, TcpEvent>, learnt: dict<tuple<requestor_id, request_id>, atomic<TcpLearnt>>,
 ) -> dict<TcpAddress, TcpListener> {
+    state active: dict<TcpAddress, i64> = {:}
     state came_in: dict<i64, TcpAddress> = {:}
     inject out
     when modified(events, learnt) && valid([]) {
         if modified(learnt) {
             for key, news in delta_value(learnt).updated {
-                for on in news.silent {
+                if len(news.silent) > 0 {
                     var gone: list<i64> = []
-                    for number, at in came_in { if at == on { append(gone, number) } }
+                    for on in news.silent {
+                        remove(active, on)
+                        out = delta<dict<TcpAddress, TcpListener>>(removed: {on,})
+                    }
+                    for number, at in came_in { if !has(active, at) { append(gone, number) } }
                     for number in gone { remove(came_in, number) }
-                    out = delta<dict<TcpAddress, TcpListener>>(removed: {on,})
                 }
+                for on in news.started { active[on] = news.attempt }
             }
         }
         if modified(events) {
             for number, event in delta_value(events).updated {
                 let accepted = event.accepted
-                if accepted != null {
-                    came_in[number] = accepted.on
-                    out = delta<dict<TcpAddress, TcpListener>>(updated: {accepted.on: delta<TcpListener>(
-                        streams: delta<dict<i64, TcpStream>>(updated: {number: tcp_stream(number, accepted.peer)}))})
+                let batch = event.attempt
+                if accepted != null && batch != null {
+                    if get(active, accepted.on, -1) == batch {
+                        came_in[number] = accepted.on
+                        out = delta<dict<TcpAddress, TcpListener>>(updated: {accepted.on: delta<TcpListener>(
+                            streams: delta<dict<i64, TcpStream>>(updated: {number: tcp_stream(number, accepted.peer)}))})
+                    }
                 }
                 let on = event.not_listening
                 let failed = event.received
-                if on != null && failed != null {
-                    if is_err(failed) {
-                        out = delta<dict<TcpAddress, TcpListener>>(updated: {on: delta<TcpListener>(failure: failed.error)})
+                if on != null && failed != null && batch != null {
+                    if is_err(failed) && get(active, on, -1) == batch {
+                        out = delta<dict<TcpAddress, TcpListener>>(updated: {on: delta<TcpListener>(
+                            streams: delta<dict<i64, TcpStream>>(updated: {:}), failure: failed.error)})
                     }
                 }
             }
@@ -375,15 +411,28 @@ fn let_go(
     events: dict<i64, TcpEvent>,
     requests: dict<tuple<requestor_id, request_id>, atomic<TcpAddress>>,
     listens: set<TcpAddress>,
+    attempt: i64,
     receives: set<TcpStream>,
     presses: set<TcpStream>,
     outputs: dict<requestor_id, TcpOutput>,
 ) -> atomic<TcpLearnt> {
     state open: dict<i64, bool> = {:}
+    state active: dict<TcpAddress, i64> = {:}
     state unused: dict<i64, TcpAddress> = {:}       # came in, and nothing has used it
     when modified(events, listens, receives, presses, outputs) && valid(requests, listens, receives, presses) {
         var finish: list<i64> = []
         var silent: list<TcpAddress> = []
+        var started: list<TcpAddress> = []
+        if modified(listens) {
+            for on in delta_value(listens).removed {
+                remove(active, on)
+                append(silent, on)
+            }
+            for on in delta_value(listens).added {
+                active[on] = attempt
+                append(started, on)
+            }
+        }
         var late: list<i64> = []
         var calm: list<i64> = []
         var forget_received: list<i64> = []
@@ -398,14 +447,13 @@ fn let_go(
                 let accepted = event.accepted
                 if accepted != null {
                     open[number] = true
-                    if has(listens, accepted.on) { unused[number] = accepted.on } else {
+                    let batch = event.attempt
+                    if batch != null && get(active, accepted.on, -1) == batch {
+                        unused[number] = accepted.on
+                    } else {
                         append(finish, number)
-                        append(silent, accepted.on)
                     }
                 }
-                # What comes when nothing listens any longer is not for a later caller.
-                let on = event.not_listening
-                if on != null { if !has(listens, on) { append(silent, on) } }
             }
             for number in delta_value(events).removed {
                 if has(open, number) {
@@ -439,19 +487,17 @@ fn let_go(
                 if valid(outputs[id].stream) { remove(unused, number_of(outputs[id].stream)) }
             }
         }
-        if modified(listens) {
-            for on in delta_value(listens).removed {
-                append(silent, on)
-                var refused: list<i64> = []
-                for number, at in unused { if at == on { append(refused, number) } }
-                for number in refused {
-                    remove(unused, number)
-                    append(finish, number)
-                }
+        if len(silent) > 0 {
+            var refused: list<i64> = []
+            for number, at in unused { if !has(active, at) { append(refused, number) } }
+            for number in refused {
+                remove(unused, number)
+                append(finish, number)
             }
         }
-        if len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) > 0 {
+        if len(started) + len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) > 0 {
             return TcpLearnt(
+                started: started, attempt: if valid(attempt) { attempt } else { 0 },
                 finish: numbers(finish), silent: silent, late: numbers(late), calm: numbers(calm),
                 forget_received: numbers(forget_received), forget_pressure: numbers(forget_pressure),
             )

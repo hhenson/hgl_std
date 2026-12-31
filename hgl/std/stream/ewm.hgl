@@ -114,23 +114,59 @@ export fn ewm_mean{const alpha: f64? = null, const span: f64? = null, const half
     state at: datetime? = null
     state weight: f64 = 0.0
     state average: f64 = 0.0
+    # Keep the numerator separately from the published, rounded mean.
+    state high: f64 = 0.0
+    state low: f64 = 0.0
+    state units: f64 = 1.0
+    state equal: bool = true
     when {
         let now = clock.evaluation_time
         let before = at
         at = now
         let decay = if before == null { 0.0 } else { ewm_decay(now - before, alpha, span, half_life) }
-        if before != null && half_life != null && decay < 1e-300 {
-            let scale = ewm_quarter_decay(now - before, half_life)
-            # At this scale the new total weight rounds to one.
-            # Even if scale rounds to zero, time decay remains positive.
-            let carried = if average - average == 0.0 { average * scale * weight * scale * scale * scale } else { average }
-            average = value + carried
-            weight = 1.0
-            return average
-        }
         let prior = decay * weight
         weight = prior + 1.0
-        average = ewm_average(average, value, prior, weight)
+        let tiny = half_life != null && before != null && decay < 1e-300
+        if prior == 0.0 && !tiny {
+            if average == average { average = value }
+            high = average
+            low = 0.0
+            units = 1.0
+            equal = true
+            return average
+        }
+        if average - average != 0.0 || value - value != 0.0 {
+            average = average + value
+            return average
+        }
+        equal = equal && average == value
+
+        # Leave room for both the accumulated weight and the 27-bit split
+        # in product_error. Restore ordinary units once the sum shrinks.
+        let large = 79228162514264337593543950336.0  # 2^96
+        let scaled = high > 1e290 / units || high < -1e290 / units
+        let scale = if scaled || value > 1e290 || value < -1e290 { large } else { 1.0 }
+        let factor = units / scale
+        let previous = high * factor
+        var carried = previous * decay
+        var remainder = low * factor * decay + product_error(previous, decay)
+        if before != null && half_life != null && tiny {
+            let part = ewm_quarter_decay(now - before, half_life)
+            carried = previous * part * part * part * part
+            remainder = low * factor * part * part * part * part
+        }
+
+        # TwoSum recovers the rounding error whichever term is larger.
+        let sample = value / scale
+        let sum = carried + sample
+        let added = sum - carried
+        let error_sum = (carried - (sum - added)) + (sample - added)
+        let tail = error_sum + remainder
+        high = sum + tail
+        let used = high - sum
+        low = (sum - (high - used)) + (tail - used)
+        units = scale
+        if !equal { average = (high / weight) * units }
         return average
     }
 }

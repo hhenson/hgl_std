@@ -161,6 +161,9 @@ Rules:
     STDSTREAM-23, STDSTREAM-25, STDSTREAM-26
 */
 test ewm_large_values {
+    # The middle sample survives cancellation of the other two.
+    assert eval mean_half(value: [3e16, 1.0, -7.5e15]) == [3e16, 1e16, 2.0 / 7.0]
+    assert all_close(tick_values(eval mean_half(value: [1e308, 1.0, -2.5e307])), [1e308, 1e308 / 3.0, 2.0 / 7.0])
     assert eval mean_half(value: [1e16, -4999999999999997.0]) == [1e16, 2.0]
     assert eval mean_quarter(value: [9007199254740991.0, -6755399441055745.0]) == [9007199254740991.0, -1.0]
     assert all_close(tick_values(eval mean_half(value: [1e308, -1e308])), [1e308, -3.333333333333333e307])

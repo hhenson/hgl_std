@@ -67,6 +67,7 @@ TcpAddress_hgl address_of(::hgl_std::TcpAddress&& address) { return {::std::move
 ::hgl_std::TcpCommands commands_of(const TcpCommands_hgl& given)
 {
     ::hgl_std::TcpCommands said;
+    said.attempt = given.attempt_hgl;
     for (const auto& on : given.listen_hgl) said.listen.push_back(address_of(on));
     for (const auto& on : given.unlisten_hgl) said.unlisten.push_back(address_of(on));
     for (const auto& each : given.connect_hgl)
@@ -112,6 +113,7 @@ TcpEvent_hgl::delta event_of(::hgl_std::TcpNews& news)
         error.message = ::std::move(news.failure->message);
         event.received_hgl = ::std::unexpected(::std::move(error));
     }
+    event.attempt_hgl = news.attempt;
     event.pressure_hgl = news.pressure;
     return event;
 }

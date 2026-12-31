@@ -7,6 +7,7 @@
 #include <deque>
 #include <exception>
 #include <limits>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
@@ -669,6 +670,7 @@ struct Stream {
 };
 
 struct Listener {
+    std::int64_t attempt = 0;
     std::int64_t number = 0;  // below zero
     TcpAddress on;
     std::uint64_t search = 0;  // its number, or zero for an address that is no name
@@ -695,9 +697,8 @@ struct TcpSockets::Carried {
     explicit Carried(const TcpSocketsOptions& options)
         : searches(std::make_shared<Searches>(options.search, options.max_searches)) {}
 
-    std::int64_t last_number = 0;  // no stream of a run has the number of another (STDSOCKET-17)
     std::map<std::int64_t, Told> told;
-    std::vector<TcpAddress> listening;
+    std::vector<std::pair<TcpAddress, std::int64_t>> listening;
     const std::shared_ptr<Searches> searches;
 };
 
@@ -757,14 +758,15 @@ private:
     void leave_the_rest() {
         std::set<std::int64_t> more;  // more than its end was not told
         for (const auto& news : news_) {
-            if (news.not_listening) carried_.listening.push_back(*news.not_listening);
+            if (news.not_listening) carried_.listening.emplace_back(*news.not_listening, *news.attempt);
             if (news.piece || news.failure) more.insert(news.stream);
             const auto told = carried_.told.find(news.stream);
             if (told != carried_.told.end() && news.over && more.count(news.stream) == 0) {
                 told->second.closed = true;
             }
         }
-        for (const auto& listener : listeners_) carried_.listening.push_back(listener.on);
+        for (const auto& [number, listener] : listeners_)
+            carried_.listening.emplace_back(listener.on, listener.attempt);
         news_.clear();
         listeners_.clear();
         for (auto& [number, stream] : streams_) release(stream, stream.failure.has_value());
@@ -794,7 +796,7 @@ private:
             }
             news_of_the_end(number);
         }
-        for (auto& on : std::exchange(carried_.listening, {})) not_listening(on, why);
+        for (auto& [on, attempt] : std::exchange(carried_.listening, {})) not_listening(on, attempt, why);
     }
 
     // ---- News ----
@@ -811,12 +813,21 @@ private:
         news_.push_back(std::move(news));
     }
 
-    void not_listening(const TcpAddress& on, const std::string& why) {
-        TcpNews news = news_of(++carried_.last_number);
+    std::int64_t next_number() const {
+        if (options_.next_number) return options_.next_number();
+        // TcpStream equality uses only the number, even across bindings (STDSOCKET-17).
+        static std::atomic<std::int64_t> next{1};
+        return next.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void not_listening(const TcpAddress& on, std::int64_t attempt, const std::string& why) {
+        const auto number = next_number();
+        TcpNews news = news_of(number);
+        news.attempt = attempt;
         news.not_listening = on;
         news.failure = TcpFailure{"std.socket.listen", "cannot listen at " + text_of(on) + ": " + why};
         news_.push_back(std::move(news));
-        news_of_the_end(carried_.last_number);
+        news_of_the_end(number);
     }
 
     // With no lock held, and nothing of the socket under way: `give` may wait for a cycle,
@@ -869,13 +880,14 @@ private:
         // The answers go before anything else of the cycle (STDSOCKET-29), and the first
         // connection is asked for once all of it is done.
         for (auto& each : said.connect) connect(std::move(each), cycle.at);
-        for (const auto& on : said.listen) listen(on);
+        for (const auto& on : said.listen) listen(on, said.attempt);
         for (const auto& on : said.unlisten) {
-            std::erase_if(listeners_, [&](const Listener& each) {
-                if (each.on != on) return false;
-                carried_.searches->cancel(each.search);
-                return true;
-            });
+            const auto at = by_address_.find(on);
+            if (at == by_address_.end()) continue;
+            const auto listener = listeners_.find(at->second);
+            carried_.searches->cancel(listener->second.search);
+            listeners_.erase(listener);
+            by_address_.erase(at);
         }
         const auto each_of = [this](const std::vector<std::int64_t>& numbers, auto&& change) {
             for (const auto number : numbers) {
@@ -960,7 +972,7 @@ private:
     // ---- Connections that the program opens ----
 
     Stream& add(std::string place) {
-        const std::int64_t number = ++carried_.last_number;
+        const std::int64_t number = next_number();
         Stream& stream = streams_[number];
         stream.number = number;
         stream.place = std::move(place);
@@ -1021,11 +1033,9 @@ private:
 
     void answer(Answer&& what) {
         if (what.number < 0) {
-            const auto listener = std::find_if(listeners_.begin(), listeners_.end(), [&](const auto& each) {
-                return each.number == what.number;
-            });
+            const auto listener = listeners_.find(what.number);
             if (listener == listeners_.end()) return;
-            open(*listener, what.found);
+            open(listener->second, what.found);
             return;
         }
         Stream* stream = find(what.number);
@@ -1105,14 +1115,15 @@ private:
 
     // ---- Connections that come in ----
 
-    void listen(const TcpAddress& on) {
-        for (const auto& each : listeners_) {
-            if (each.on == on) return;
-        }
-        if (on.port < 0 || on.port > 65'535) return not_listening(on, "a port is from 1 to 65535");
-        if (!is_name(on.host)) return not_listening(on, "no host has this name");
-        Listener& listener = listeners_.emplace_back();
-        listener.number = --last_listener_;
+    void listen(const TcpAddress& on, std::int64_t attempt) {
+        if (by_address_.contains(on)) return;
+        if (on.port < 0 || on.port > 65'535) return not_listening(on, attempt, "a port is from 1 to 65535");
+        if (!is_name(on.host)) return not_listening(on, attempt, "no host has this name");
+        const auto number = --last_listener_;
+        by_address_.emplace(on, number);
+        Listener& listener = listeners_[number];
+        listener.number = number;
+        listener.attempt = attempt;
         listener.on = on;
         if (address_of(on.host, on.port)) {
             open(listener, {{on.host}, {}});
@@ -1162,8 +1173,10 @@ private:
         for (const auto port : ports) place(TcpPlace::listening, port);
         if (!listener.sockets.empty()) return;
         const TcpAddress on = listener.on;
-        std::erase_if(listeners_, [&](const Listener& each) { return each.on == on; });
-        not_listening(on, why);
+        const auto attempt = listener.attempt;
+        by_address_.erase(on);
+        listeners_.erase(listener.number);
+        not_listening(on, attempt, why);
     }
 
     // One that is not taken ends the turn, as only those that are taken have a limit. `poll`
@@ -1184,6 +1197,7 @@ private:
             TcpAddress peer = numbers_of(from);
             Stream& stream = add(text_of(peer));
             TcpNews news = news_of(stream.number);
+            news.attempt = listener.attempt;
             news.accepted = TcpAccepted{std::move(peer), listener.on};
             news.pressure = false;
             news_.push_back(std::move(news));
@@ -1633,7 +1647,7 @@ private:
         }
         if (!is_full()) {
             if (now >= accept_at_) {
-                for (const auto& listener : listeners_) {
+                for (const auto& [number, listener] : listeners_) {
                     for (const auto& socket : listener.sockets) {
                         looked_.push_back({socket.get(), POLLIN, 0});
                         listeners_looked_.push_back(&listener);
@@ -1749,7 +1763,8 @@ private:
     Breaks breaks_;
 
     std::map<std::int64_t, Stream> streams_;
-    std::vector<Listener> listeners_;
+    std::map<TcpAddress, std::int64_t> by_address_;
+    std::map<std::int64_t, Listener> listeners_;
     std::int64_t last_listener_ = 0;
     std::int64_t counted_ = 0;     // the streams that count against `max_connections`
     std::uint64_t last_word_ = 0;  // of a `true`

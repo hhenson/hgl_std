@@ -188,6 +188,14 @@ struct FileReader::Run {
     // to be read again from byte zero (STDFILE-6).
     bool rewind(const struct stat& now) {
         if (static_cast<std::uint64_t>(now.st_size) >= offset) return false;
+        // Some regular files (e.g. procfs) report zero even while returning data.
+        // Only EOF at the previous last byte confirms that it is gone.
+        char byte;
+        ssize_t count;
+        do {
+            count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset - 1));
+        } while (count < 0 && errno == EINTR);
+        if (count != 0) return false;
         restart();
         event(FileEvent::rewound);
         return true;
