@@ -148,7 +148,7 @@ namespace hgl_native::std_hgl::text_hgl::n_
 }
 
 // STDTEXT-14. UTF-8 encodes a character sequence uniquely.
-bool starts_with_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& prefix_hgl)
+::hgraph::Bool starts_with_text_hgl(const ::hgraph::Str& text_hgl, const ::hgraph::Str& prefix_hgl)
 {
     if (prefix_hgl.size() > text_hgl.size()) return false;
     for (::hgraph::Str::size_type i = 0; i < prefix_hgl.size(); ++i)
