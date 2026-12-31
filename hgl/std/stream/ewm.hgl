@@ -1,6 +1,6 @@
 module std.stream part ewm
 
-use std.math::{exp, ln}
+use std.math::{exp, ln, product_error}
 
 # By how much every earlier weight shrinks at a tick `gap` after the one before.
 const fn ewm_decay(gap: duration, alpha: f64?, span: f64?, half_life: duration?) -> f64 {
@@ -35,18 +35,10 @@ const fn ewm_quarter_decay(gap: duration, half_life: duration) -> f64 {
     return exp(ln(0.5) * (0.25 * (gap / half_life)))
 }
 
-# Dekker's split at 27 bits recovers the low part of a rounded product.
-# Add it after cancellation, while the numerator is still undivided.
+# Add the low part of the rounded product after cancellation, while the
+# numerator is still undivided.
 const fn ewm_numerator(x: f64, prior: f64, value: f64) -> f64 {
-    let product = x * prior
-    let a = 134217729.0 * x
-    let high_x = a - (a - x)
-    let low_x = x - high_x
-    let b = 134217729.0 * prior
-    let high_prior = b - (b - prior)
-    let low_prior = prior - high_prior
-    let remainder = ((product - high_x * high_prior) - low_x * high_prior) - high_x * low_prior
-    return (product + value) + (low_x * low_prior - remainder)
+    return (x * prior + value) + product_error(x, prior)
 }
 
 # Combine opposite signs before division. If necessary scale both samples

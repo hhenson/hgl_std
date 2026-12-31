@@ -1,6 +1,6 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-30, proposed. The
+Status: STDMATH-1 to STDMATH-31, proposed. The
 name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
 NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
@@ -28,6 +28,7 @@ Mathematics beyond core's basic operations (STD-33).
 | `operator ln<T>(value: T) -> f64` | The natural logarithm of `value` |
 | `operator log<T>{base: f64}(value: T) -> f64` | The logarithm of `value` to the base `base` |
 | `const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64` | The fraction of a normal distribution at or below `value` |
+| `const fn product_error(left: f64, right: f64) -> f64` | What rounding took from `left * right` |
 
 ## Rules
 
@@ -205,6 +206,24 @@ impl const fn log{base: f64}(value: Ratio) -> f64
 - **STDMATH-24.** Proposed. `is_finite` is true where `value` is neither a NaN nor an infinity.
   Both are HGL over core's comparison and subtraction and need no native.
 
+### product_error
+
+`const fn product_error(left: f64, right: f64) -> f64`
+
+- **STDMATH-25.** Proposed. `product_error` is the exact product of `left` and `right` less the
+  `f64` that `left * right` gives. It is exact where each factor is below 1e300 in size and either
+  a factor is zero or the exact product is between 1e-290 and 1e300 in size. For a smaller product
+  no `f64` may hold the difference, and the result is approximate: 2^-1074 times 0.5 rounds to
+  zero and loses 2^-1075. A NaN or an infinite factor gives NaN, and so may a factor or a product
+  too large for those limits. It is HGL over core's arithmetic and needs no
+  native. The library's own statistics restore with it what a product lost, after large terms
+  have cancelled (STD-40): `ewm_mean`, `variance`, `covariance` and `quantile`.
+
+```hgl
+assert 0.1 * 10.0 == 1.0
+assert product_error(0.1, 10.0) == 5.551115123125783e-17
+```
+
 ### Special values, rounding and powers
 
 | Proposed declaration | Example | Related operation |
@@ -214,10 +233,10 @@ impl const fn log{base: f64}(value: Ratio) -> f64
 | `const fn round{step: f64}(value: f64) -> f64` | `round{step: 0.25}(1.375)` | Python round, here by increment |
 | `const fn pow(base: f64, exponent: f64) -> f64` | `pow(9.0, 0.5)` | C pow |
 
-- **STDMATH-25.** Proposed. `nan()` gives a quiet NaN and `inf()` positive
+- **STDMATH-26.** Proposed. `nan()` gives a quiet NaN and `inf()` positive
   infinity. Both are constants in a graph. Test classification, repeat
   calls and negation of infinity.
-- **STDMATH-26.** Proposed. For finite input choose the mathematically
+- **STDMATH-27.** Proposed. For finite input choose the mathematically
   nearest integer multiple of the required finite positive step. Break
   ties toward the even multiplier (the example gives 1.5). Convert that
   exact multiple to `f64` by rounding to nearest, ties to even. Overflow
@@ -229,10 +248,10 @@ impl const fn log{base: f64}(value: Ratio) -> f64
   gives 1e308). Separately test result overflow (1.7e308 with step 1e308
   selects twice the step and gives positive infinity, and its negative
   gives negative infinity).
-- **STDMATH-27.** Proposed. `pow` raises base to exponent (the example
-  gives 3.0). Require STDMATH-30. Test integer and fractional powers,
+- **STDMATH-28.** Proposed. `pow` raises base to exponent (the example
+  gives 3.0). Require STDMATH-31. Test integer and fractional powers,
   odd and even exponents on negative bases, overflow and underflow.
-- **STDMATH-28.** Proposed. For finite exponents a negative finite nonzero
+- **STDMATH-29.** Proposed. For finite exponents a negative finite nonzero
   base with nonintegral exponent gives NaN. Either zero to a negative
   power gives infinity, to a positive power zero. Infinite bases reverse
   these magnitudes. Negative zero and negative infinity give negative
@@ -240,7 +259,7 @@ impl const fn log{base: f64}(value: Ratio) -> f64
   limit by absolute base, 1 at unit magnitude. Any base to zero and 1
   to any exponent give 1, even with NaN. Other NaN inputs give NaN.
   Test these cases including signed zeros.
-- **STDMATH-29.** Proposed. These calls, `clip` and `log` hold nothing.
+- **STDMATH-30.** Proposed. These calls, `clip` and `log` hold nothing.
   For calls with connections apply STDMATH-6, once for coincident ticks,
   with no final write. No null or result unwrapping. Test an invalid input
   becoming valid, equal ticks, a struct with only `<=>` for `clip`, and
@@ -249,10 +268,10 @@ impl const fn log{base: f64}(value: Ratio) -> f64
 
 ## Natives
 
-- **STDMATH-30.** Proposed, required for `pow`, **not agreed** (STD-8,
+- **STDMATH-31.** Proposed, required for `pow`, **not agreed** (STD-8,
   STD-23). Private `native const fn pow_f64(base: f64, exponent: f64) -> f64`.
   The provider supplies platform real exponentiation for fractional growth
-  factors, with STDMATH-28 and STDMATH-20 precision for ordinary finite
+  factors, with STDMATH-29 and STDMATH-20 precision for ordinary finite
   results. No state, I/O or domain exception. This advanced operation
   needs the platform's power function to handle negative bases and limits
   directly. A composition of `exp` and `ln` does not cover that domain.

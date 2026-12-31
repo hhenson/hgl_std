@@ -353,4 +353,5 @@ bound for each dictionary traversal. Compare Python `math.fsum` by purpose.
 ## Core boundary
 
 `std.collection` uses core's deltas, arithmetic, comparisons and collection
-operations. It needs no native (STD-2).
+operations. Its statistics also use [`std.math`'s `product_error`](math.md#product_error).
+These operations need no native (STD-2).

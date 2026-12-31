@@ -43,3 +43,48 @@ Rules:
     STD-17, STD-37, STDMATH-24
 */
 export const fn is_finite(value: f64) -> bool => value - value == 0.0
+
+/**
+Gives what rounding took from a product.
+
+The product of two `f64` is rounded to the nearest `f64`. Within the limits below
+the difference between the exact product and `left * right` is itself an `f64`,
+and this gives it. Add it after large terms have cancelled to keep the digits
+that the product lost.
+On a connection, the function is lifted and evaluated at each tick of an input.
+
+The result is exact where each factor is below 1e300 in size and either a factor
+is zero or the exact product is between 1e-290 and 1e300 in size. For a smaller
+product no `f64` may hold the difference, and the result is approximate. A NaN
+or an infinite factor gives NaN, and so may a factor or a product too large for
+those limits.
+
+Args:
+    left: The first factor.
+    right: The second factor.
+
+Returns:
+    The exact product less `left * right`.
+
+Examples:
+    ~~~hgl
+    # 0.1 is not exact in binary, and ten times it rounds to one.
+    assert 0.1 * 10.0 == 1.0
+    assert product_error(0.1, 10.0) == 5.551115123125783e-17
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-25
+*/
+export const fn product_error(left: f64, right: f64) -> f64 {
+    # Split each factor at 27 bits into halves whose products are exact (Dekker, 1971).
+    let product = left * right
+    let a = 134217729.0 * left
+    let high_left = a - (a - left)
+    let low_left = left - high_left
+    let b = 134217729.0 * right
+    let high_right = b - (b - right)
+    let low_right = right - high_right
+    let remainder = ((product - high_left * high_right) - low_left * high_right) - high_left * low_right
+    return low_left * low_right - remainder
+}
