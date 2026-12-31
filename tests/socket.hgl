@@ -345,9 +345,9 @@ test a_pause_is_lifted_when_no_caller_says_so {
     bind memory_network
     assert eval held_by(to: [0us: HERE], callers: [
         0us: {"x": true, "y": false},
-        20us: delta<dict<str, bool>>(updated: ["y": true]),
-        40us: delta<dict<str, bool>>(updated: ["x": false]),
-        60us: delta<dict<str, bool>>(updated: ["y": false]),
+        20us: delta<dict<str, bool>>(updated: {"y": true}),
+        40us: delta<dict<str, bool>>(updated: {"x": false}),
+        60us: delta<dict<str, bool>>(updated: {"y": false}),
     ]) == [500us: " connect:here  receive1 pause1  resume1"]
 }
 
