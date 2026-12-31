@@ -119,11 +119,15 @@ impl const fn log{base: f64}(value: i64) -> f64
   with `std.math.log_base`, when FN-20 says. No logarithm has such a base.
 - **STDMATH-13.** Proposed. The value follows IEEE, as `ln` does:
   `log{base: 10}(0.0)` is negative infinity, and `log{base: 10}(-1.0)` is NaN.
+  An infinite base is taken, and the quotient of STDMATH-14 follows IEEE too: a
+  finite value above zero gives zero, and zero or infinity gives NaN.
 - **STDMATH-14.** Proposed. Base 10 and base 2 are exact where the result is a
   whole number: `log{base: 10}(1000.0)` is `3.0`, and `log{base: 2}(8.0)` is
-  `3.0`. The native uses the platform's `log10` and `log2` for them. For any
-  other base it divides two natural logarithms, and the last digit can differ:
-  `log{base: 5}(125.0)` is `3.0000000000000004`.
+  `3.0`. The native uses the platform's `log10` and `log2` for them, and gives
+  the whole number itself for an exact power, whatever the platform rounds to.
+  For any other base it divides two natural logarithms, and the last digits can
+  differ between platforms: `log{base: 5}(125.0)` can be `3.0000000000000004`,
+  for example.
 - **STDMATH-15.** Proposed. In a graph `base` is fixed where the graph is
   built, and a connection given to it rejects (`connection.as_constant`,
   EXPR-14). For a base that changes, write `ln(value) / ln(base)`.

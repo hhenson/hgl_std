@@ -322,10 +322,13 @@ test log_is_exact_to_base_ten_and_two {
     assert log{base: 10}(1000) == 3.0
     assert log{base: 10}(1000000.0) == 6.0
     assert log{base: 10}(1e15) == 15.0
+    assert log{base: 10}(1.0) == 0.0
+    assert log{base: 10}(1e22) == 22.0
     assert log{base: 2}(8.0) == 3.0
     assert log{base: 2}(8) == 3.0
     assert log{base: 2}(0.125) == -3.0
     assert log{base: 2}(536870912.0) == 29.0
+    assert log{base: 2}(5e-324) == -1074.0
 }
 
 /**
@@ -376,6 +379,25 @@ test log_follows_ieee {
     assert to_five != to_five
     let not_a_number = log{base: 10}(0.0 / 0.0)
     assert not_a_number != not_a_number
+}
+
+/**
+An infinite base is taken. A finite value above zero gives zero, and zero or
+infinity gives NaN.
+
+Rules:
+    STDMATH-13
+
+Status:
+    proposed
+*/
+test log_takes_an_infinite_base {
+    let infinity: f64 = 1.0 / 0.0
+    assert log_real{base: infinity}(8.0) == 0.0
+    let of_zero = log_real{base: infinity}(0.0)
+    assert of_zero != of_zero
+    let of_infinity = log_real{base: infinity}(infinity)
+    assert of_infinity != of_infinity
 }
 
 /**
