@@ -212,7 +212,7 @@ Examples:
     fn open_requested(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         when modified(commands) && len(commands.connect) > 0 {
             return delta<dict<i64, TcpEvent>>(updated:
-                [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+                {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
         }
     }
     adaptor scripted_open serves tcp_channel {
@@ -258,7 +258,7 @@ Examples:
         when modified(commands) && len(commands.listen) > 0 {
             let peer = TcpAddress(host: "127.0.0.1", port: 49152)
             return delta<dict<i64, TcpEvent>>(updated:
-                [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)])
+                {1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)})
         }
     }
     adaptor scripted_listen serves tcp_channel {
@@ -303,11 +303,11 @@ Examples:
         when modified(commands) {
             if len(commands.connect) > 0 {
                 return delta<dict<i64, TcpEvent>>(updated:
-                    [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+                    {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
             }
             if has(commands.receive, 1) {
                 return delta<dict<i64, TcpEvent>>(updated:
-                    [1: delta<TcpEvent>(received: ok(TcpPiece(data: convert<bytes>("bye"), last: true)))])
+                    {1: delta<TcpEvent>(received: ok(TcpPiece(data: convert<bytes>("bye"), last: true)))})
             }
         }
     }
@@ -354,7 +354,7 @@ Examples:
     fn open_with_pressure(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         when modified(commands) && len(commands.connect) > 0 {
             return delta<dict<i64, TcpEvent>>(updated:
-                [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+                {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
         }
     }
     adaptor scripted_pressure serves tcp_channel {
@@ -398,13 +398,13 @@ Examples:
         when modified(commands) {
             if len(commands.connect) > 0 {
                 return delta<dict<i64, TcpEvent>>(updated:
-                    [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+                    {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
             }
             if len(commands.send) > 0 {
                 let sent = commands.send[0]
                 if len(sent.data) > 0 || sent.last {
                     return delta<dict<i64, TcpEvent>>(updated:
-                        [sent.stream: delta<TcpEvent>(received: ok(TcpPiece(data: sent.data, last: sent.last)))])
+                        {sent.stream: delta<TcpEvent>(received: ok(TcpPiece(data: sent.data, last: sent.last)))})
                 }
             }
         }
@@ -451,11 +451,11 @@ Examples:
         when modified(commands) {
             if len(commands.connect) > 0 {
                 return delta<dict<i64, TcpEvent>>(updated:
-                    [1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)])
+                    {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
             }
             if has(commands.resume, 1) {
                 return delta<dict<i64, TcpEvent>>(updated:
-                    [1: delta<TcpEvent>(received: ok(TcpPiece(data: convert<bytes>("ready"))))])
+                    {1: delta<TcpEvent>(received: ok(TcpPiece(data: convert<bytes>("ready"))))})
             }
         }
     }
@@ -502,7 +502,7 @@ Examples:
             if len(commands.listen) > 0 {
                 let peer = TcpAddress(host: "peer", port: 49152)
                 return delta<dict<i64, TcpEvent>>(updated:
-                    [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)])
+                    {1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: commands.listen[0]), pressure: false)})
             }
             if has(commands.close, 1) {
                 return delta<dict<i64, TcpEvent>>(removed: {1,})
@@ -540,7 +540,7 @@ Examples:
         when modified(commands) && len(commands.connect) > 0 {
             let request = commands.connect[0]
             return delta<dict<i64, TcpEvent>>(updated:
-                [1: delta<TcpEvent>(opened: TcpConnect(key: request.key, to: request.to), pressure: false)])
+                {1: delta<TcpEvent>(opened: TcpConnect(key: request.key, to: request.to), pressure: false)})
         }
     }
     adaptor scripted_connection serves tcp_channel {
@@ -666,7 +666,7 @@ Examples:
         when modified(send) && len(send.listen) > 0 {
             let failed = error(code: "std.socket.listen", message: "address in use")
             return delta<dict<i64, TcpEvent>>(updated:
-                [1: delta<TcpEvent>(not_listening: send.listen[0], received: err(failed))])
+                {1: delta<TcpEvent>(not_listening: send.listen[0], received: err(failed))})
         }
     }
     adaptor scripted_failure serves tcp_channel {
@@ -732,7 +732,7 @@ Examples:
     fn accepted_once() -> dict<i64, TcpEvent> {
         let peer = TcpAddress(host: "peer", port: 49152)
         yield 1ms: delta<dict<i64, TcpEvent>>(updated:
-            [1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: LISTEN_AT), pressure: false)])
+            {1: delta<TcpEvent>(accepted: TcpAccepted(peer: peer, on: LISTEN_AT), pressure: false)})
     }
     adaptor scripted_channel serves tcp_channel {
         tcp_channel = accepted_once()
