@@ -36,7 +36,7 @@ on STD-34's `every` are **proposed**.
 | --- | --- | --- |
 | `std.stream` | Streams over time: what a stream has published so far, and when a value is passed on, from one stream or several. These keep state or control activation, so they are temporal functions | `cumulative_sum`, `sample`; a count of ticks, dropping repeats, a lag, a delay, a gate, a merge, a fallback, running statistics |
 | `std.collection` | A collection's members: building a collection and summarising one. Value functions where possible, lifted onto connections (STD-37). Some need core's `len`, `in` and `remove` | `sum`, `group_by`; a mean, the least and the greatest, an order, the position of a member |
-| `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`; one value at the start, a value at a given time |
+| `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`, `timed`; one value at the start |
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | `clip`, `exp`, `ln`, `log`, `normal_cdf` |
 | `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement. `find` searches `bytes` too (STD-14). | Splitting, searching, changing case, trimming, taking a part |
 | `std.file` | Lines of a file, read once or followed. A native adaptor, by the same agreement | The lines of one named file |
@@ -61,6 +61,9 @@ operator for compensated `f64` sums and the existing generic addition.
 | `std.collection` | `operator sum<C, V>(items: C) -> V` | The sum of a list's members or of a dictionary's values; of none, zero | As a connection, at each tick of its collection the lift is given | `for`, `+` |
 | `std.source` | `fn paced<T>(const values: list<delta<T>>, const period: duration) -> T` | Each of `values` in turn, and then nothing | The first one `period` after the start, the rest `period` apart | `yield` |
 | `std.source` | `fn every(const period: duration) -> datetime` | Its evaluation time | Each `period`, the first one `period` after the start | `yield`, `clock` |
+
+`std.source` also has the proposed `timed`, values at their own times
+([STDSOURCE-10](source.md#values-at-their-own-times)).
 
 A write is a `return` of that value in its cycle, and in a source a
 `yield` of it (SOURCE-1). An input that is not atomic, returned as it is,

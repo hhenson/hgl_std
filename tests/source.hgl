@@ -1,6 +1,6 @@
 module std_tests.source
 
-use std.source::{paced, every}
+use std.source::{paced, every, timed}
 use std.stream::{sample}
 
 # Rejection case, STDSOURCE-5: a signal is never a result (TYPE-12) and has no
@@ -212,4 +212,136 @@ Rules:
 test every_period_is_above_zero {
     assert raises("std.source.period") { eval{length: 3s} every_with(period: 0s) }
     assert raises("std.source.period") { eval{length: 3s} every_with(period: -1s) }
+}
+
+const nine: datetime = @2026-01-05T09:00:00Z
+
+# The values come through a graph's parameter, so the guard is checked as the
+# program runs and not where the call is compiled (FN-20).
+fn timed_with(const values: list<tuple<datetime, i64>>) -> i64 => timed<i64>(values: values)
+
+fn set_of(value: set<i64>) -> set<i64> => value
+
+fn timed_read(beat: bool, const values: list<tuple<datetime, i64>>) -> i64 =>
+    sample(beat, timed<i64>(values: values))
+
+/**
+`timed` writes each value at its own time, an equal one too, and one at the
+run's start in the first cycle.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-10
+*/
+test timed_writes_each_value_at_its_time {
+    assert eval{start: nine, length: 1h} timed<i64>(
+        values: [(nine, 10), (nine + 1us, 20), (nine + 90s, 20), (nine + 59m, 30)],
+    ) == [0s: 10, 1us: 20, 90s: 20, 59m: 30]
+    assert eval{start: nine, length: 1h} timed<str>(values: [(nine + 1s, "a")]) == [1s: "a"]
+}
+
+/**
+No values never tick.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-10
+*/
+test timed_of_no_values_never_ticks {
+    assert eval{start: nine, length: 1h} timed_with(values: []) == []
+}
+
+/**
+After its last value `timed` finishes and its result keeps that value.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-10
+*/
+test timed_keeps_its_last_value {
+    assert eval{start: nine, length: 1h} timed_read(
+        beat: [2s: true, 30m: true],
+        values: [(nine + 1s, 10), (nine + 3s, 20)],
+    ) == [2s: 10, 30m: 20]
+}
+
+/**
+What an `eval` returned plays again at the same times. A collection's entries
+are its changes.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-10
+*/
+test timed_plays_a_trace_again {
+    let seen = eval{start: nine, length: 10s} set_of(
+        value: [1s: {1, 2}, 4s: delta<set<i64>>(added: {3,}, removed: {1,})],
+    )
+    assert eval{start: nine, length: 10s} timed<set<i64>>(values: seen) == [1s: {1, 2}, 4s: {2, 3}]
+    assert eval{start: nine - 1m, length: 10m} timed<set<i64>>(values: seen) == [61s: {1, 2}, 64s: {2, 3}]
+}
+
+/**
+Times that are equal or fall fail, wherever in the list they are and though
+the run would end before them.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-11
+*/
+test timed_times_strictly_rise {
+    assert raises("std.source.time_order") {
+        eval{start: nine, length: 1h} timed_with(values: [(nine + 1s, 1), (nine + 1s, 2)])
+    }
+    assert raises("std.source.time_order") {
+        eval{start: nine, length: 1h} timed_with(values: [(nine + 1s, 1), (nine + 3s, 2), (nine + 2s, 3)])
+    }
+    assert raises("std.source.time_order") {
+        eval{start: nine, length: 1h} timed_with(values: [(nine + 3h, 1), (nine + 2h, 2)])
+    }
+}
+
+/**
+A value before the start fails and is not skipped, one smallest step before it
+too.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-12
+*/
+test timed_value_before_the_start_fails {
+    assert raises("std.source.before_start") {
+        eval{start: nine, length: 1h} timed_with(values: [(nine - 1us, 1), (nine + 1s, 2)])
+    }
+    assert raises("std.source.before_start") {
+        eval{start: nine, length: 1h} timed_with(values: [(nine - 1h, 1)])
+    }
+}
+
+/**
+A value at the run's end or after it is not written, and is no failure.
+
+Status:
+    proposed
+
+Rules:
+    STD-34, STDSOURCE-8
+*/
+test timed_ends_with_the_run {
+    assert eval{start: nine, length: 3s} timed_with(
+        values: [(nine + 2s, 1), (nine + 3s, 2), (nine + 1h, 3)],
+    ) == [2s: 1]
+    assert eval{start: nine, length: 3s} timed_with(values: [(nine + 1h, 1)]) == []
 }
