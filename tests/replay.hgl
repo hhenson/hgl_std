@@ -3,6 +3,7 @@ module std_tests.replay
 
 use std.file::{file_lines, file_reader, file_service}
 use std.source::{timed}
+use std.testing::{tick_values}
 use std.text::{split}
 
 /** What the venue bids and asks. */
@@ -84,8 +85,6 @@ test a_backtest_that_starts_late_fails {
     }
 }
 
-const fn values(seen: list<tuple<datetime, f64>>) -> list<f64> => [for cell in seen: cell[1]]
-
 /**
 The run of the application `std_tests.replay_live`: the same graph over the
 native reader, in real time.
@@ -100,5 +99,5 @@ integration_test the_same_graph_runs_live {
     bind quotes_live
     bind file_service
     bind file_reader{file_name: "tests/data/quotes.csv"}
-    assert values(run{length: 5s} exposure()) == [10000.0, 10200.0]
+    assert tick_values(run{length: 5s} exposure()) == [10000.0, 10200.0]
 }

@@ -236,7 +236,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-10
+    STDSOURCE-10
 */
 test timed_writes_each_value_at_its_time {
     assert eval{start: nine, length: 1h} timed<i64>(
@@ -252,7 +252,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-10
+    STDSOURCE-10
 */
 test timed_of_no_values_never_ticks {
     assert eval{start: nine, length: 1h} timed_with(values: []) == []
@@ -265,7 +265,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-10
+    STDSOURCE-10
 */
 test timed_keeps_its_last_value {
     assert eval{start: nine, length: 1h} timed_read(
@@ -282,7 +282,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-10
+    STDSOURCE-10
 */
 test timed_plays_a_trace_again {
     let seen = eval{start: nine, length: 10s} set_of(
@@ -301,7 +301,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-11
+    STDSOURCE-11
 */
 test timed_times_strictly_rise {
     assert raises("std.source.time_order") {
@@ -323,7 +323,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-12
+    STDSOURCE-12
 */
 test timed_value_before_the_start_fails {
     assert raises("std.source.before_start") {
@@ -341,7 +341,7 @@ Status:
     proposed
 
 Rules:
-    STD-34, STDSOURCE-8
+    STDSOURCE-8
 */
 test timed_ends_with_the_run {
     assert eval{start: nine, length: 3s} timed_with(

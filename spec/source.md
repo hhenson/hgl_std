@@ -3,8 +3,10 @@
 Status: proposed, STDSOURCE-1 to STDSOURCE-12, but for STDSOURCE-5, which is
 agreed (owner, 2026-12-18,
 [hgl_std#1](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1)).
-`paced`, `every` and `timed` are declared in [std.source](../hgl/std/source.hgl), with
-their tests in [tests/source.hgl](../tests/source.hgl) (STD-32, STD-36). The
+`paced` and `every` are declared in [std.source](../hgl/std/source.hgl), with
+their tests in [tests/source.hgl](../tests/source.hgl) (STD-32, STD-36).
+`timed` is declared and tested in the same files (STDSOURCE-8, STDSOURCE-10
+to STDSOURCE-12). The
 other rules stay proposed until the owner agrees them. Its timing
 rests on SOURCE-2 and SOURCE-3 of the language, whose sentences are proposed
 but for those that begin "Agreed:". The [modules](modules.md) page lists the
@@ -63,10 +65,11 @@ END-5), and the library adds nothing to it.
 
 ## Rules
 
-- **STDSOURCE-1.** Proposed: Each export of `std.source` is a source
-  (SOURCE-1): a `fn` with a `yield`, no temporal parameter, and a declared
-  result. It writes only with `yield`. `timed` is a graph over one such
-  source, so that its times are checked where the graph is built (FN-20).
+- **STDSOURCE-1.** Proposed: What each export of `std.source` publishes comes
+  from one source (SOURCE-1): a `fn` with a `yield`, no temporal parameter,
+  and a declared result, which writes only with `yield`. `paced` and `every`
+  are themselves that source. `timed` is a graph that checks its times as it
+  is built (FN-20) and gives the result of a private source, `played`.
 - **STDSOURCE-2.** Proposed: `paced<T>(values, period)` writes the entries
   of `values` in their order, the first `period` after the start and each
   later one `period` after the one before. An entry is a `delta<T>`
