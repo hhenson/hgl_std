@@ -49,6 +49,14 @@ const fn code_in(read: result<list<str>, error>) -> str? {
 
 fn named_lines(file_name: str) -> list<str> => lines_of(read_lines(file_name))
 
+# The line of a file that has one. Empty for any other file and on a failure.
+const fn one_line(read: result<list<str>, error>) -> str {
+    let lines = lines_of(read)
+    return if len(lines) == 1 { lines[0] } else { "" }
+}
+
+fn named_line(file_name: str) -> str => one_line(read_lines(file_name))
+
 # Rejection case: the native is private.
 const fn read_unchecked(file_name: str) -> bool {
     # expect-error(module, "import.private")
@@ -163,9 +171,8 @@ Rules:
 */
 test read_lines_reads_a_changed_file_again {
     let name = "/proc/sys/kernel/random/uuid"
-    let reads = tick_values(eval named_lines(file_name: [name, name]))
+    let reads = tick_values(eval named_line(file_name: [name, name]))
     assert len(reads) == 2
-    # One line each, and no failure, which `lines_of` gives as two texts.
-    assert len(reads[0]) == 1 && len(reads[1]) == 1
+    assert reads[0] != "" && reads[1] != ""
     assert reads[0] != reads[1]
 }
