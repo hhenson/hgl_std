@@ -227,6 +227,15 @@ void rule_8_an_error_has_an_excerpt() {
     CHECK(excerpt("abcdef\n", 3) == "abcd");
     CHECK(excerpt("\xE2\x82\xAC\n", 1).empty());
     CHECK(excerpt("a\xFF" "bc", 2) == "a\\xFFb");
+    // At the cut, a byte that can start no character is shown, and so is a start that the
+    // next byte has made wrong. Only the right start of a character is left out.
+    CHECK(excerpt("\xFF\n", 0) == "\\xFF");
+    for (const auto& [bytes, shown] : std::vector<std::pair<std::string, std::string>>{
+             {"\xF5", "\\xF5"}, {"\xC1", "\\xC1"}, {"\x80", "\\x80"}, {"\xE0\x80", "\\xE0\\x80"},
+             {"\xED\xA0", "\\xED\\xA0"}, {"\xF4\x90", "\\xF4\\x90"}, {"\xF0\x9F\xFF", "\\xF0\\x9F\\xFF"},
+             {"\xC3", ""}, {"\xE0\xA0", ""}, {"\xF0\x9F\x98", ""}}) {
+        CHECK(excerpt("a" + bytes + "b\n", bytes.size()) == "a" + shown);
+    }
     CHECK(excerpt(many, 250) == std::string(200, 'a'));
     CHECK(excerpt(std::string(199, 'a') + "\xC3\xA9" + many, 250) == std::string(199, 'a'));
 

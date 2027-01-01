@@ -60,8 +60,9 @@ namespace detail {
 
 // The bytes of the character at `at`, or 0 where no whole one is there. Well-formed UTF-8
 // as Unicode defines it: no overlong form, no surrogate, nothing above U+10FFFF. The lead
-// byte fixes the length and the range of the second byte.
-inline std::size_t character_size(std::string_view text, std::size_t at) {
+// byte fixes the length and the range of the second byte. `divided` is set where `text`
+// ends inside a character that is right as far as it goes.
+inline std::size_t character_size(std::string_view text, std::size_t at, bool* divided = nullptr) {
     const auto lead = static_cast<unsigned char>(text[at]);
     if (lead < 0x80) return 1;
     std::size_t length = 0;
@@ -80,12 +81,15 @@ inline std::size_t character_size(std::string_view text, std::size_t at) {
     } else {
         return 0;  // a continuation byte, C0, C1, or F5 and above
     }
-    if (text.size() - at < length) return 0;
-    const auto second = static_cast<unsigned char>(text[at + 1]);
-    if (second < low || second > high) return 0;
-    for (std::size_t next = at + 2; next < at + length; ++next) {
+    for (std::size_t next = at + 1; next < at + length; ++next) {
+        if (next == text.size()) {
+            if (divided != nullptr) *divided = true;
+            return 0;
+        }
         const auto byte = static_cast<unsigned char>(text[next]);
-        if (byte < 0x80 || byte > 0xBF) return 0;
+        if (byte < low || byte > high) return 0;
+        low = 0x80;  // the range of each byte after the second
+        high = 0xBF;
     }
     return length;
 }
@@ -123,13 +127,13 @@ inline std::string escaped(std::string_view text, std::size_t begin, std::size_t
     return shown;
 }
 
-// The size of `text` without a character at its end that is there in part.
+// The size of `text` without the start of a character at its end: bytes that are UTF-8 as
+// far as they go. A byte that can start none stays.
 inline std::size_t undivided_size(std::string_view text) {
     for (std::size_t back = 1; back <= 3 && back <= text.size(); ++back) {
-        const auto byte = static_cast<unsigned char>(text[text.size() - back]);
-        if ((byte & 0xC0) == 0x80) continue;
-        const std::size_t length = byte >= 0xF0 ? 4 : byte >= 0xE0 ? 3 : byte >= 0xC2 ? 2 : 1;
-        return length > back ? text.size() - back : text.size();
+        bool divided = false;
+        character_size(text, text.size() - back, &divided);
+        if (divided) return text.size() - back;
     }
     return text.size();
 }

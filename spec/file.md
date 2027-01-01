@@ -61,7 +61,7 @@ does the work of `read_lines` on the thread that calls it.
   | `std.file.encoding` | A line is not UTF-8 |
   | `std.file.line_length` | A line is longer than `max_line_length` bytes, its line end not counted. A negative limit counts as 0 |
 
-  Proposed: the message names the file. For the last two it gives the line's number, from 1, and at most 200 bytes of its text: around the first wrong byte for `std.file.encoding`, with dots for what is left out, and the start of the line for `std.file.line_length`. A byte that is not UTF-8 is written `\xFF`. No character is divided.
+  Proposed: the message names the file. For the last two it gives the line's number, from 1, and at most 200 bytes of its text: around the first wrong byte for `std.file.encoding`, with dots for what is left out, and the start of the line for `std.file.line_length`. A byte that is not UTF-8 is written `\xFF`. The start of a character at a cut is left out.
 
 - **STDFILE-9.** The end of the file does not end the run. A real-time run ends at its `end` or `length`, or when its host stops it (CRUN-2). Nothing is published once it stops.
 - **STDFILE-10.** No line is dropped to keep up: with `max_pending` lines waiting, the reader waits for room (CSVC-2). How soon an appended line is seen is not promised.
