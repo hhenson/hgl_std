@@ -22,6 +22,7 @@ fn var_short(value: f64) -> f64 => ewm_variance{span: 1.0000000000000002}(value)
 fn mean_span3(value: f64) -> f64 => ewm_mean{span: 3.0}(value)
 fn mean_quarter(value: f64) -> f64 => ewm_mean{alpha: 0.25}(value)
 fn mean_time(value: f64) -> f64 => ewm_mean{half_life: 2s}(value)
+fn mean_long(value: f64) -> f64 => ewm_mean{half_life: 9007199254740992us}(value)
 fn mean_second(value: f64) -> f64 => ewm_mean{half_life: 1s}(value)
 fn mean_near_one(value: f64) -> f64 => ewm_mean{alpha: 0.9999999999999999}(value)
 fn mean_is_nan(value: f64) -> bool => is_nan(ewm_mean{alpha: 0.5}(value))
@@ -156,6 +157,46 @@ test ewm_by_time {
     assert all_close(tick_values(distant), [0.0, 3.637978807091713e-12])
     let poisoned = eval biased_second_nan(value: [1s: 0.0 / 0.0, 5001s: 0.0, 5002s: 1.0])
     assert tick_values(poisoned) == [true, true, true]
+}
+
+/**
+Two gaps of half a half-life halve a weight exactly, so what cancels leaves no
+trace of the irrational decay between.
+
+Rules:
+    STDSTREAM-23, STDSTREAM-24, STDSTREAM-26
+*/
+test ewm_half_intervals {
+    let root = 0.7071067811865476
+    # The numerator is 2/2 - (1 - 2^-53), and the weights are 1/2, root and 1.
+    let halves = tick_values(eval mean_time(value: [0s: 2.0, 1s: 0.0, 2s: -0.9999999999999999]))
+    assert halves[2] =={rel: 1e-12} 1.1102230246251565e-16 / (1.5 + root)
+    # Each large sample meets its opposite, 1/16 and 1/4 of it, after 8 and 4
+    # gaps. The sample of 1 is left with weight 1/4. The even gaps add up to
+    # 31/16 and the odd ones to 15/8 of root.
+    let b = 1152921504606846976.0
+    let nested = tick_values(eval mean_time(value: [
+        0s: b * b, 1s: 0.0, 2s: b, 3s: 0.0, 4s: 1.0, 5s: 0.0, 6s: -b / 4.0, 7s: 0.0, 8s: -b * b / 16.0,
+    ]))
+    assert nested[8] =={rel: 1e-12} 0.25 / (1.9375 + 1.875 * root)
+    # Opposite samples one gap apart: root less its nearest number is -4.833646656726457e-17.
+    let near = tick_values(eval mean_time(value: [0s: 1.0, 1s: -root]))
+    assert near[1] =={rel: 1e-12} -4.833646656726457e-17 / (1.0 + root)
+    # STDSTREAM-26, the limit: -2a, 2 and -c for a the nearest number to the square root
+    # of 2 and c the nearest to what a leaves. The sum is 4.1e-33, or 1.5e-33 of the
+    # absolute weighted values, whose sum is 2 a. The error is at most 1e-30 of that.
+    let a = 1.4142135623730951
+    let c = -9.667293313452913e-17
+    let deep = tick_values(eval mean_time(value: [0s: -2.0 * a, 1s: 2.0, 2s: -c]))
+    let off = deep[2] - 4.138675308699414e-33 / (1.5 + root)
+    let limit = 1e-30 * (2.0 * a) / (1.5 + root)
+    assert off <= limit && off >= -limit
+    # A half-life of 2^53 us: the last two samples are exactly one apart, though an
+    # f64 cannot hold the 2^53 + 1 us since the first.
+    let long = tick_values(eval mean_long(value: [0us: 0.0, 1us: 2.0, 9007199254740993us: -1.0]))
+    assert long[2] == 0.0
+    # Equal samples stay exact at any phase.
+    assert eval mean_time(value: [0s: 0.1, 1s: 0.1, 4s: 0.1]) == [0s: 0.1, 1s: 0.1, 4s: 0.1]
 }
 
 /**
