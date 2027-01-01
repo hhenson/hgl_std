@@ -2,7 +2,8 @@
 
 Status: STDSTREAM-1 to STDSTREAM-44. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
-2026-12-11. The other rules are **proposed**.
+2026-12-11, or give the accuracy limit in STDSTREAM-26, owner, 2027-01-01. The other
+rules are **proposed**.
 
 The module declares eleven exports. The [root](../hgl/std/stream.hgl)
 declares the two agreed operations, `cumulative_sum` and `sample`.
@@ -226,6 +227,12 @@ not, it is silent.
   range, the update uses a fixed number of `f64` values per tick (West, 1979) and agrees with the
   weighted sums written out to a relative 1e-12, subject to rounding at the limits of the result
   type. A corrected variance that exceeds the finite result range gives positive infinity.
+
+  Agreed (owner, 2027-01-01, hgl_std#213): `ewm_mean` with `half_life` has a limit where values
+  cancel, since its weights are irrational and are held to about 30 digits. Let S be the weighted
+  sum and A the sum of the absolute weighted values. The relative 1e-12 holds where `|S| >= 1e-17 * A`.
+  Below that the error of S is at most `1e-30 * A`, so that of the mean is at most that over the
+  sum of the weights. Such a remainder is smaller than the rounding already in `f64` samples.
 - **STDSTREAM-27.** Proposed. Exactly one of `alpha`, `span` and `half_life` is given, with
   `0 < alpha <= 1`, finite `span >= 1`, or `half_life > 0s`. Otherwise the call fails when the graph is
   built, with `std.stream.ewm_decay`.

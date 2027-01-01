@@ -182,6 +182,15 @@ test ewm_half_intervals {
     # Opposite samples one gap apart: root less its nearest number is -4.833646656726457e-17.
     let near = tick_values(eval mean_time(value: [0s: 1.0, 1s: -root]))
     assert near[1] =={rel: 1e-12} -4.833646656726457e-17 / (1.0 + root)
+    # STDSTREAM-26, the limit: -2a, 2 and -c for a the nearest number to the square root
+    # of 2 and c the nearest to what a leaves. The sum is 4.1e-33, or 1.5e-33 of the
+    # absolute weighted values, whose sum is 2 a. The error is at most 1e-30 of that.
+    let a = 1.4142135623730951
+    let c = -9.667293313452913e-17
+    let deep = tick_values(eval mean_time(value: [0s: -2.0 * a, 1s: 2.0, 2s: -c]))
+    let off = deep[2] - 4.138675308699414e-33 / (1.5 + root)
+    let limit = 1e-30 * (2.0 * a) / (1.5 + root)
+    assert off <= limit && off >= -limit
     # A half-life of 2^53 us: the last two samples are exactly one apart, though an
     # f64 cannot hold the 2^53 + 1 us since the first.
     let long = tick_values(eval mean_long(value: [0us: 0.0, 1us: 2.0, 9007199254740993us: -1.0]))

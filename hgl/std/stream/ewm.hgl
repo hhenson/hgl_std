@@ -181,7 +181,9 @@ const fn microseconds_of(time: duration) -> EwmPair {
     return EwmPair(high: total, low: ewm_sum_error(high, low, total))
 }
 
-# 2^(phase / half_life) for a phase from zero to below half_life, within 1e-30.
+# 2^(phase / half_life) for a phase from zero to below half_life, within a relative
+# 1e-30. With u = 2^-53 the exponent and the series are off by at most about 31 u^2.
+# The squarings make that about 100 u^2 of the excess, which is at most half the result.
 const fn ewm_rise(phase: duration, half_life: duration) -> EwmPair {
     let one = EwmPair(high: 1.0, low: 0.0)
     if phase == 0s { return one }
@@ -235,8 +237,12 @@ value extra weight.
 For decay d and new value x, the total weight becomes `W = d * W + 1`.
 The weighted sum becomes `S = d * S + x`. Up to 40 parts retain the
 rounding errors of the sum. With `half_life`, weights that are whole half-lives
-apart have their exact ratio, and any other is within a relative 1e-29. Work per tick is bounded independently of
-the number of samples.
+apart have their exact ratio, and any other weight is within a relative 1e-30.
+Work per tick is bounded independently of the number of samples.
+
+The mean is within a relative 1e-12. With `half_life` this holds while the weighted
+sum is at least 1e-17 of the sum A of the absolute weighted values. Where values
+cancel further, the error of the sum is at most `1e-30 * A`.
 Equal values keep their exact mean. A value whose square is nonfinite makes this and every later mean NaN.
 
 Wilder's smoothing over N uses `alpha: 1.0 / N`. The RiskMetrics variance
