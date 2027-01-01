@@ -1,17 +1,9 @@
 #!/bin/sh
 # Which steps of recipe.toml and tests.toml a changed path starts, and that each test
 # step gets the archives it unpacks. A path that is deleted is matched like any other.
-# Steps without `paths` always run and are left out. Run from the top of the tree.
+# Steps without `paths` always run and are left out of the table. What this cannot read
+# or cannot prove is an error. Run from the top of the tree.
 set -eu
-
-# An ordinary run (tests-cpp) does not start for tests/data/, so no ordinary test may
-# read a file there. tests/file_live.hgl has integration tests alone.
-readers=$(find hgl tests -name '*.hgl' -exec grep -lF 'tests/data' {} + | LC_ALL=C sort)
-if [ "$readers" != tests/file_live.hgl ] || grep -Eq '^[[:space:]]*test[[:space:]]' tests/file_live.hgl; then
-    echo "check-paths: error: tests/data/ has another reader than the integration tests of tests/file_live.hgl: add tests/data/** to tests-cpp" >&2
-    printf '%s\n' "$readers" >&2
-    exit 1
-fi
 
 awk '
 function fail(text) { print "check-paths: error: " text; bad = 1 }
@@ -26,6 +18,23 @@ function strings(text,    out) {
     return out
 }
 
+# Each archive that a line of a command names.
+function archives(text) {
+    while (match(text, /artifacts\/[^ \t"\047;&|()<>]*/)) {
+        needs[step] = needs[step] substr(text, RSTART + 10, RLENGTH - 10) " "
+        text = substr(text, RSTART + RLENGTH)
+    }
+}
+
+# A part of the array of `key`. Arrays that matter here have strings in double quotes.
+function array(text) {
+    if (key ~ /^(paths|on|platforms|artifacts)$/) {
+        if (text ~ /\047/) fail(FILENAME " line " FNR ": a string in single quotes")
+        value[step, key] = value[step, key] strings(text)
+    }
+    unfinished = (text !~ /\][ \t]*(#.*)?$/)
+}
+
 function pattern(glob,    out, c) {
     out = "^"
     while (glob != "") {
@@ -34,35 +43,72 @@ function pattern(glob,    out, c) {
         c = substr(glob, 1, 1)
         glob = substr(glob, 2)
         if (c == "*") out = out "[^/]*"
-        else if (c ~ /[A-Za-z0-9_\/-]/) out = out c
-        else out = out "[" c "]"
+        else if (c == ".") out = out "[.]"
+        else out = out c
     }
     return out "$"
 }
 
-# `path` may be a glob too: it is covered by the same glob or by a wider one.
 function matches(step, path,    globs, n, i) {
-    n = split(paths[step], globs, " ")
-    for (i = 1; i <= n; i++) if (globs[i] == path || path ~ pattern(globs[i])) return 1
+    n = split(value[step, "paths"], globs, " ")
+    for (i = 1; i <= n; i++) if (path ~ pattern(globs[i])) return 1
     return 0
 }
 
+# Whether `wide` has every path of `glob`. For a glob with a star only two cases are
+# proved: the same glob, and a directory with all below it.
+function covers(wide, glob,    top) {
+    if (wide == glob || wide == "**") return 1
+    if (glob !~ /\*/) return glob ~ pattern(wide)
+    if (wide !~ /\/\*\*$/) return 0
+    top = substr(wide, 1, length(wide) - 2)
+    return top !~ /\*/ && index(glob, top) == 1
+}
+
+# The producer has to have all that the consumer has of `key`. None at all means any.
+function includes(producer, consumer, key,    wide, narrow, n, m, i, j, found) {
+    if (value[producer, key] == "") return
+    if (value[consumer, key] == "") {
+        fail(name[consumer] " has no limit in `" key "`, and " name[producer] ", which packs its archive, has one")
+        return
+    }
+    n = split(value[producer, key], wide, " ")
+    m = split(value[consumer, key], narrow, " ")
+    for (j = 1; j <= m; j++) {
+        found = 0
+        for (i = 1; i <= n; i++)
+            if (key == "paths" ? covers(wide[i], narrow[j]) : wide[i] == narrow[j]) found = 1
+        if (!found) fail(name[consumer] " has " narrow[j] " in `" key "`, and it is not shown that " name[producer] ", which packs its archive, covers it")
+    }
+}
+
 function starts(step, event) {
-    return on[step] == "" || index(" " on[step], " " event " ") > 0
+    return value[step, "on"] == "" || index(" " value[step, "on"], " " event " ") > 0
 }
 
 # TOML, as far as the two files use it.
 FILENAME != "-" {
-    if (script) { if ($0 ~ /^\047\047\047/) script = 0; next }
-    if ($0 ~ /^#/) next
-    if (list) { paths[step] = paths[step] strings($0); if ($0 ~ /\]/) list = 0; next }
-    if ($0 ~ /^\[/) { step = 0; if ($0 == "[[step]]") step = ++steps; next }
-    if ($0 ~ /= \047\047\047$/) { script = 1; next }
+    if (script) {
+        if ($0 ~ /^\047\047\047/) script = 0
+        else if (step) archives($0)
+        next
+    }
+    if ($0 ~ /^[ \t]*(#|$)/) next
+    if (unfinished) { array($0); next }
+    if ($0 ~ /^\[/) {
+        step = 0
+        if ($0 ~ /^\[\[step\]\]/) { step = ++steps; file[step] = FILENAME }
+        next
+    }
+    if ($0 !~ /^[A-Za-z0-9_]+ = /) { fail(FILENAME " line " FNR ": not read"); next }
+    key = $1
+    if ($3 == "\047\047\047") { script = 1; if (key == "run") runs[step] = 1; next }
+    if ($0 ~ /\047\047\047|"""/) { fail(FILENAME " line " FNR ": not read"); next }
     if (!step) next
-    if ($1 == "name") { name[step] = strings($0); sub(/ $/, "", name[step]); file[step] = FILENAME }
-    if ($1 == "on") on[step] = strings($0)
-    if ($1 == "paths") { paths[step] = strings($0); list = ($0 !~ /\]/) }
-    if ($1 == "run" && match($0, /artifacts\/[^\/]+\//)) needs[step] = substr($0, RSTART + 10, RLENGTH - 11)
+    if (key == "name") { name[step] = strings($0); sub(/ $/, "", name[step]) }
+    if (key == "run") { runs[step] = 1; archives($0) }
+    if ($3 ~ /^\[/) array(substr($0, index($0, "[")))
+    else if (key ~ /^(paths|on|platforms|artifacts)$/) fail(FILENAME " line " FNR ": not an array")
     next
 }
 
@@ -72,7 +118,7 @@ FILENAME != "-" {
     got = ""
     for (i = 3; i <= NF; i++) want = want " " $i
     for (i = 1; i <= steps; i++)
-        if (paths[i] != "" && starts(i, $1) && matches(i, $2)) got = got " " name[i]
+        if (value[i, "paths"] != "" && starts(i, $1) && matches(i, $2)) got = got " " name[i]
     if (got == "") got = " -"
     if (got != want) fail($1 " " $2 " starts" got ", expected" want)
     rows++
@@ -80,25 +126,46 @@ FILENAME != "-" {
 
 END {
     for (i = 1; i <= steps; i++) {
-        if (file[i] != "tests.toml" || needs[i] == "") continue
-        producer = 0
-        for (j = 1; j <= steps; j++) if (file[j] == "recipe.toml" && name[j] == needs[i]) producer = j
-        if (!producer) { fail(name[i] ": no step of recipe.toml makes artifacts/" needs[i]); continue }
-        archives++
-        n = split(paths[i], globs, " ")
-        for (k = 1; k <= n; k++)
-            if (!matches(producer, globs[k])) fail(name[i] " starts for " globs[k] ", and " needs[i] ", which packs its archive, does not")
+        if (name[i] == "" || !runs[i]) fail("step " i " (" name[i] ") of " file[i] " has no name or no command that is read")
+        n = split(value[i, "paths"], globs, " ")
+        for (k = 1; k <= n; k++) {
+            # `**` is read as a whole part of a path alone.
+            rest = "/" globs[k] "/"
+            while (sub(/\/\*\*\//, "/", rest)) continue
+            if (globs[k] !~ /^[A-Za-z0-9_.\/*-]+$/ || rest ~ /\*\*/) fail(name[i] ": the glob " globs[k] " is not one that this reads")
+        }
     }
-    if (!rows || !archives) fail("nothing was checked")
+    for (i = 1; i <= steps; i++) {
+        if (file[i] != "tests.toml") continue
+        count = split(needs[i], used, " ")
+        for (u = 1; u <= count; u++) {
+            producer = 0
+            for (j = 1; j <= steps; j++) {
+                if (file[j] != "recipe.toml") continue
+                n = split(value[j, "artifacts"], made, " ")
+                for (k = 1; k <= n; k++) {
+                    archive = made[k]
+                    sub(/^.*\//, "", archive)
+                    if (name[j] "/" archive == used[u]) producer = j
+                }
+            }
+            if (!producer) { fail(name[i] ": no step of recipe.toml makes artifacts/" used[u]); continue }
+            checked++
+            includes(producer, i, "paths")
+            includes(producer, i, "on")
+            includes(producer, i, "platforms")
+        }
+    }
+    if (!rows || !checked) fail("nothing was checked")
     if (bad) exit 1
-    print "check-paths: " rows " changes and the archives of " archives " steps are as expected"
+    print "check-paths: " rows " changes and " checked " uses of an archive are as expected"
 }
 ' recipe.toml tests.toml - <<'ROWS'
 # Event, changed path, and the steps in the order of recipe.toml and tests.toml.
 # `train` is any event that no step names: a step without `on` starts for it.
 
 # One input of one socket part
-pull-request tests/data/socket_peer_live.hgl.in compiler socket-live-change
+pull-request tests/live/socket_peer_live.hgl.in compiler socket-live-change
 pull-request scripts/socket-live compiler socket-live-change
 pull-request scripts/test-live compiler socket-live-change
 pull-request scripts/socket-peer compiler socket-peer-change
@@ -118,18 +185,18 @@ pull-request hgl/std/stream.hgl compiler tests-cpp socket-live-change
 pull-request hgl/std/math.hgl compiler tests-cpp
 pull-request hgl.toml compiler tests-cpp socket-live-change
 
-# Other tests. tests-live alone reads the text files, and not on a pull request.
+# Other tests
 pull-request tests/socket.hgl compiler tests-cpp
 pull-request tests/file_live.hgl compiler tests-cpp
-pull-request tests/data/lines.txt compiler
+pull-request tests/data/lines.txt compiler tests-cpp
 pull-request tests/native/hgraph/std/octet_search_test.cpp native-cpp-programs native-cpp
 
 # A path that is no longer there, or not yet
 pull-request hgl/std/socket/gone.hgl compiler tests-cpp socket-live-change socket-peer-change
 pull-request native/hgraph/std/gone.cpp compiler native-cpp-programs tests-cpp native-cpp
 
-pull-request recipe.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp native-socket-live socket-sanitizers
-pull-request tests.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp native-socket-live socket-sanitizers
+pull-request recipe.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
+pull-request tests.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
 pull-request README.md -
 pull-request spec/socket.md -
 
@@ -142,11 +209,11 @@ train scripts/socket-live compiler
 nightly native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
 nightly hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
 nightly hgl.toml compiler tests-cpp tests-live
-nightly tests/data/lines.txt compiler tests-live
-nightly tests/data/socket_peer_live.hgl.in compiler tests-live
+nightly tests/data/lines.txt compiler tests-cpp tests-live
+nightly tests/live/socket_peer_live.hgl.in compiler tests-live
 nightly scripts/socket-peer compiler socket-peer
 release native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
-release tests/data/lines.txt compiler tests-live
+release tests/data/lines.txt compiler tests-cpp tests-live
 release scripts/socket-peer compiler socket-peer
 workflow-dispatch hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
 workflow-dispatch scripts/native-socket-live compiler native-cpp-programs socket-sources native-socket-live socket-sanitizers

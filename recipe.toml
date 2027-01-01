@@ -74,7 +74,7 @@ chmod +x "$pack/toolchain/test"
 platforms = ["linux"]
 # All that starts a step of tests.toml that reads this archive. scripts/check-paths.sh
 # checks this for each archive.
-paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/live/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
