@@ -1,0 +1,103 @@
+/** One graph over a feed of quotes, for a back-test and for a live run. */
+module std_tests.replay
+
+use std.file::{file_lines, file_reader, file_service}
+use std.source::{timed}
+use std.testing::{tick_values}
+use std.text::{split}
+
+/** What the venue bids and asks. */
+export struct Quote {
+    bid: f64
+    ask: f64
+}
+
+/** The venue's quotes. The application chooses where they come from. */
+export feed quotes() -> atomic<Quote>
+
+/** The value of `quantity` at the middle of a quote. */
+fn worth(quote: atomic<Quote>, const quantity: f64) -> f64 {
+    when { return (quote.bid + quote.ask) / 2.0 * quantity }
+}
+
+/** The graph. It does not know which adaptor serves its quotes. */
+export fn exposure(const quantity: f64 = 100.0) -> f64 => worth(quotes(), quantity)
+
+/** The back-test's adaptor: quotes known before the run, each at its own time. */
+export adaptor quotes_replay{history: list<tuple<datetime, Quote>>} serves quotes {
+    quotes = timed<atomic<Quote>>(history)
+}
+
+const fn parsed(line: str) -> Quote {
+    let fields = split(line, ",")
+    return Quote(
+        bid: convert<f64>(fields[0], invalid: .fail),
+        ask: convert<f64>(fields[1], invalid: .fail),
+    )
+}
+
+fn quote_of(line: result<str?, error>) -> atomic<Quote> {
+    when is_ok(line) && line.value != null { return parsed(line.value) }
+}
+
+/** The live adaptor: a quote for each line, `BID,ASK`, that the venue's file gives. */
+export adaptor quotes_live serves quotes {
+    quotes = quote_of(file_lines())
+}
+
+/** The quotes of 5 January 2026. */
+export const fn january_5() -> list<tuple<datetime, Quote>> => [
+    (@2026-01-05T08:00:00Z, Quote(bid: 99.0, ask: 101.0)),
+    (@2026-01-05T08:00:02.5Z, Quote(bid: 101.0, ask: 103.0)),
+    (@2026-01-05T16:59:59Z, Quote(bid: 102.0, ask: 104.0)),
+    (@2026-01-05T17:00:00Z, Quote(bid: 1.0, ask: 3.0)),
+]
+
+/**
+The run of the application `std_tests.replay_backtest`: each quote is valued at
+its own time, and the one at the run's end is not written.
+
+Status:
+    proposed
+
+Rules:
+    STDSOURCE-8, STDSOURCE-10
+*/
+test a_backtest_plays_the_quotes_at_their_times {
+    bind quotes_replay{history: january_5()}
+    assert eval{start: @2026-01-05T08:00:00Z, length: 9h} exposure() ==
+        [0s: 10000.0, 2500ms: 10200.0, 8h59m59s: 10300.0]
+}
+
+/**
+A back-test that starts after its first quote fails.
+
+Status:
+    proposed
+
+Rules:
+    STDSOURCE-12
+*/
+test a_backtest_that_starts_late_fails {
+    bind quotes_replay{history: january_5()}
+    assert raises("std.source.before_start") {
+        eval{start: @2026-01-05T08:00:01Z, length: 9h} exposure()
+    }
+}
+
+/**
+The run of the application `std_tests.replay_live`: the same graph over the
+native reader, in real time.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-1, STDFILE-3
+*/
+integration_test the_same_graph_runs_live {
+    bind quotes_live
+    bind file_service
+    bind file_reader{file_name: "tests/data/quotes.csv"}
+    assert tick_values(run{length: 5s} exposure()) == [10000.0, 10200.0]
+}
