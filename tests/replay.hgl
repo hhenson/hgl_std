@@ -6,6 +6,11 @@ use std.source::{timed}
 use std.testing::{tick_values}
 use std.text::{split}
 
+errors {
+    /** A line of the venue's file is not `BID,ASK`. */
+    "std_tests.replay.line",
+}
+
 /** What the venue bids and asks. */
 export struct Quote {
     bid: f64
