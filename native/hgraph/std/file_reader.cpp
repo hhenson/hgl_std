@@ -177,11 +177,12 @@ struct FileReader::Run {
         case LineError::none:
             return true;
         case LineError::encoding:
-            return fail(failure("std.file.encoding", line() + " is not UTF-8"));
+            return fail(failure("std.file.encoding", line() + " is not UTF-8: " + lines.excerpt()));
         case LineError::line_length:
             return fail(failure("std.file.line_length",
                                 line() + " is longer than " +
-                                    std::to_string(options.max_line_length) + " bytes"));
+                                    std::to_string(options.max_line_length) +
+                                    " bytes and starts with: " + lines.excerpt()));
         }
         return true;
     }
@@ -371,6 +372,11 @@ FileReader::FileReader(FileReaderOptions options, FileOutput& output)
 FileReader::~FileReader() {
     stop();
     if (run_->thread.joinable()) run_->thread.join();
+}
+
+void FileReader::read_here(FileReaderOptions options, FileOutput& output) {
+    options.follow = false;
+    Run(std::move(options), output).read();
 }
 
 void FileReader::start() {

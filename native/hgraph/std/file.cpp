@@ -72,6 +72,35 @@ private:
     connector& out_;
     ::hgl_std::FileReader reader_;  // last: its thread ends before the rest goes
 };
+
+// What `read_lines` gives: every line, or the failure alone (STDFILE-15).
+class kept_lines final : public ::hgl_std::FileOutput
+{
+public:
+    FileLines_hgl read;
+
+    void line(::std::string&& text) override { read.lines_hgl.push_back(::std::move(text)); }
+    void end() override {}
+    void status(::hgl_std::FileStatus) override {}
+
+    void failed(const ::hgl_std::FileFailure& failure) override
+    {
+        read.lines_hgl = {};
+        read.code_hgl = failure.code;
+        read.message_hgl = failure.message;
+    }
+};
+}
+
+// STDFILE-14 to STDFILE-16.
+FileLines_hgl read_file_lines_hgl(const ::hgraph::Str& file_name_hgl, ::hgraph::Int max_line_length_hgl)
+{
+    ::hgl_std::FileReaderOptions options;
+    options.file_name = file_name_hgl;
+    options.max_line_length = static_cast<::std::size_t>(::std::max<::hgraph::Int>(max_line_length_hgl, 0));
+    kept_lines kept;
+    ::hgl_std::FileReader::read_here(::std::move(options), kept);
+    return ::std::move(kept.read);
 }
 
 ::std::unique_ptr<file_reader_hgl> file_reader_hgl::make(const options& given, connector& out)
