@@ -191,13 +191,6 @@ test as_numpy_and_pandas {
     # Less q * low = 2^-1801 the sum is just below the tie, and rounds down.
     let high = 2.582249878086909e120
     assert quantile{q: 5e-324, median_unbiased: false}([1.4164235936814247e-219, high]) == 5e-324 * high
-    # For the members -a and b and q = a / b all cancels but a * a / b: 2^-900, which is
-    # below what is held beside the members, and 2^-1000 and 2^-1074, which lose
-    # no digit either. Half of 2^-1074 is a tie and rounds to zero.
-    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-6.223015277861142e-61, 3.273390607896142e150]) == 1.1830521861667747e-271
-    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-4.909093465297727e-91, 2.5822498780869086e120]) == 9.332636185032189e-302
-    assert quantile{q: 1.1065809325636131e-221, median_unbiased: false}([-4.464794497196387e-103, 4.034765434510795e118]) == 5e-324
-    assert quantile{q: 5.5329046628180653e-222, median_unbiased: false}([-4.464794497196387e-103, 8.06953086902159e118]) == 0.0
     # 3q is 1 - 2^-54 and rounds to 1, which is the place of the second member.
     assert quantile{q: 0.3333333333333333, median_unbiased: false}([-1.0, 0.0, 1.0, 2.0]) == 0.0
     # The place is 1/2 - 2^-54, which leaves -2^-53 of the members -1 and 1.
@@ -221,4 +214,30 @@ test as_numpy_and_pandas {
     let held: dict<str, f64> = {"a": 4.0, "b": 1.0, "c": 3.0, "d": 2.0}
     assert quantile{q: 0.25, median_unbiased: false}(held) == 1.75
     assert eval numpy_low(value: [1.0, 2.0, 3.0, 4.0, 5.0]) == [_, _, _, _, 2.0]
+}
+
+/**
+For the members -a and b and q = a / b all cancels but a * a / b. The place is
+a product by 1, so no rounding of it enters.
+
+Rules:
+    STDCOLLECTION-34, STDCOLLECTION-36
+
+Status:
+    proposed
+*/
+test what_is_left_after_exact_cancellation {
+    # a = 2^-200 and b = 2^500 leave 2^-900.
+    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-6.223015277861142e-61, 3.273390607896142e150]) == 1.1830521861667747e-271
+    # a = 2^-300 and b = 2^400 leave 2^-1000.
+    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-4.909093465297727e-91, 2.5822498780869086e120]) == 9.332636185032189e-302
+    # a = 2^-340 leaves 2^-1074, the smallest number, with b = 2^394. With 2^395 it
+    # leaves half of it, a tie that rounds to zero.
+    assert quantile{q: 1.1065809325636131e-221, median_unbiased: false}([-4.464794497196387e-103, 4.034765434510795e118]) == 5e-324
+    assert quantile{q: 5.5329046628180653e-222, median_unbiased: false}([-4.464794497196387e-103, 8.06953086902159e118]) == 0.0
+}
+
+# Throwaway: the second case alone, since a test stops at its first failure.
+test before_second_case {
+    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-4.909093465297727e-91, 2.5822498780869086e120]) == 9.332636185032189e-302
 }

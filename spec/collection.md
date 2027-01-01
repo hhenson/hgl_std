@@ -289,7 +289,8 @@ Both operations are specified below and remain undeclared.
   product `(n - 1) * q` to an `f64` before interpolating: of -1, 0, 1 and 2 a `q` of 0.3333333333333333
   gives 0.0. Many trading strategies are built on these
   libraries. That definition draws the tails toward the middle, most in small samples: of the
-  numbers 1 to 20 a `q` of 0.05 gives 1.95 with it. New programs keep the default. The ends and
+  numbers 1 to 20 a `q` of 0.05 gives 1.9500000000000002 with it, the
+  `f64` after 1.95. New programs keep the default. The ends and
   the median are the same under both, and STDCOLLECTION-34 and 35 hold for both.
 
 ### Order and position

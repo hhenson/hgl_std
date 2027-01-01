@@ -50,9 +50,6 @@ const fn between(low: f64, high: f64, offset: QuantileOffset) -> f64 {
     } else {
         left_out = left_out - left
     }
-    # Where the rest cancels exactly, the product left out is the whole result. A share
-    # that small is on the first member alone, with the divisor 1 and no residual.
-    if len(parts) == 0 && left_out != 0.0 { return offset.share * (left_out / units) }
     if left_out != 0.0 { missing = if offset.share < 0.0 { -left_out } else { left_out } }
     return quotient_of(with_term(parts, trace_of(missing)), offset.divisor, units)
 }
@@ -121,7 +118,7 @@ The median is `quantile{q: 0.5}(values)`.
 
 Use `median_unbiased: false` when compatibility with the default of NumPy or
 pandas is required. For the numbers 1 to 20 the 5 % point is 1.35 by default
-and 1.95 with this option.
+and 1.9500000000000002, the `f64` after 1.95, with this option.
 
 On a connection the operator lifts as `mean` does.
 
