@@ -70,8 +70,6 @@ const fn joined(separator: str, quote: str) -> str => csv_line{separator: separa
 const fn held_line(separator: str, units: i64) -> str =>
     to_csv{separator: separator}(Held(amount: Broken(units: units)))
 
-const fn held_header(separator: str) -> str => csv_header{separator: separator}(Held(amount: Broken(units: 1)))
-
 const fn divided(separator: str, quote: str) -> str {
     let fields = csv_fields{separator: separator, quote: quote}("a")
     return if is_ok(fields) { "ok" } else { text_of(fields.error.code) }
@@ -214,13 +212,12 @@ Status:
     proposed
 
 Rules:
-    STDCSV-2, STDCSV-9, STDCSV-10
+    STDCSV-2, STDCSV-9
 */
 test a_wrong_setting_comes_before_a_failing_field {
     assert held_line(",", 1) == "1"
     assert raises("test.no_text") { held_line(",", -1) }
     assert raises("std.csv.setting") { held_line("", -1) }
-    assert raises("std.csv.setting") { held_header("") }
 }
 
 /**

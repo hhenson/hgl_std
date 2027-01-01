@@ -22,8 +22,12 @@ export native const fn to_json<R>(value: R) -> str
 
 An exception to STD-2: JSON is a format of data, and no basic operation of core's
 (STD-8, STD-23). `from_json` is a native because HGL cannot make a struct from
-fields found as the program runs. `to_json` is one with it, so that both take the
-same types from one description of a type (STDJSON-1).
+fields found as the program runs. `to_json` is one too. HGL can go through
+the fields of a struct, as `to_csv` does, and that is enough for a flat row. A JSON
+value is nested. From the description of its type the provider goes down through
+structs, lists, tuples, dictionaries and nullables to any depth, writes each value
+by STDJSON-2 and STDJSON-3 and escapes each text. Where a type is none of
+STDJSON-1, the call rejects with the field that holds it.
 
 ## Rules
 

@@ -16,10 +16,6 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __linux__
-#include <linux/magic.h>
-#include <sys/vfs.h>
-#endif
 
 namespace hgl_std {
 // Named, because file.cpp includes this file: a class of an unnamed namespace in a
@@ -79,7 +75,7 @@ struct FileReader::Run {
     std::vector<char> buffer;
     File file;
     File next_file;                // replacement held open while draining `file`
-    std::optional<bool> probe_size;  // whether this filesystem can report a synthetic size
+    std::uint64_t most = 0;        // the largest size that the system has told of `file`
     std::uint64_t offset = 0;      // how far `file` has been read
     std::optional<std::uint64_t> bound;  // where a file that is read once ends
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
@@ -152,9 +148,9 @@ struct FileReader::Run {
     }
 
     // Takes a file to be read from byte zero. No text of another file is before it.
-    void begin(File&& next) {
-        probe_size.reset();
+    void begin(File&& next, const struct stat& found) {
         file = std::move(next);
+        most = static_cast<std::uint64_t>(found.st_size);
         restart();
         event(FileEvent::opened);
     }
@@ -192,86 +188,103 @@ struct FileReader::Run {
         return fail(system_failure("std.file.read", "cannot read " + options.file_name, error));
     }
 
-    // Whether the open file is of a filesystem that makes its text up as it is read and
-    // can report a size that is not the text's. Nothing where the system fails: see errno.
-    std::optional<bool> made_as_read() const {
-#ifdef __linux__
-        struct statfs fs{};
-        int result;
-        do {
-            result = ::fstatfs(file.descriptor(), &fs);
-        } while (result < 0 && errno == EINTR);
-        if (result < 0) return std::nullopt;
-        return fs.f_type == PROC_SUPER_MAGIC || fs.f_type == SYSFS_MAGIC ||
-               fs.f_type == DEBUGFS_MAGIC || fs.f_type == TRACEFS_MAGIC ||
-               fs.f_type == CGROUP_SUPER_MAGIC || fs.f_type == CGROUP2_SUPER_MAGIC;
-#else
-        return false;
-#endif
-    }
-
-    // A file that is read once ends at the size it had when it was opened: one that grows
-    // faster than it is read would have no end (STDFILE-3). A file of /proc reports a size
-    // of zero whatever it holds, and is read until it has no more.
-    bool set_bound(const struct stat& found) {
-        if (found.st_size == 0) {
-            const auto made = made_as_read();
-            if (!made) return read_failed(errno);
-            if (*made) return true;
-        }
-        bound = static_cast<std::uint64_t>(found.st_size);
-        return true;
-    }
-
     enum class Size { unchanged, rewound, failed };
 
     Size check_size(const struct stat& now, Opened* pending = nullptr) {
-        if (static_cast<std::uint64_t>(now.st_size) >= offset) return Size::unchanged;
+        const auto size = static_cast<std::uint64_t>(now.st_size);
+        const bool fell = size < most;
+        most = std::max(most, size);
+        if (size >= offset) return Size::unchanged;
         const auto failed = [&](int error) {
             if (pending) *pending = {};
             read_failed(error);
             return Size::failed;
         };
-        // On ordinary files the observed cut is conclusive, even on the first
-        // read. A probe could see a later append and hide the truncation.
-        if (!probe_size.has_value()) {
-            probe_size = made_as_read();
-            if (!probe_size.has_value()) return failed(errno);
-        }
         if (options.on_short) options.on_short(file.descriptor());
-        if (*probe_size) {
-            char byte;
-            ssize_t count;
-            do {
-                count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset - 1));
-            } while (count < 0 && errno == EINTR);
-            if (count < 0) return failed(errno);
-            if (count > 0) return Size::unchanged;
+        if (fell) return rewind(size);  // the cut was seen, whatever was written since
+        // Some filesystems report a size that is no count of bytes, such as zero in /proc and
+        // in some of FUSE. Such a size does not fall. There the last byte read is still there,
+        // and the size is too small before and after that look. Where a file was cut and has
+        // grown again past it, the size has grown too, so a later append does not hide the cut.
+        char byte;
+        ssize_t count;
+        do {
+            count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset - 1));
+        } while (count < 0 && errno == EINTR);
+        if (count < 0) return failed(errno);
+        if (count > 0) {
+            struct stat after{};
+            if (::fstat(file.descriptor(), &after) != 0) return failed(errno);
+            // This look counts as the first does: a size that fell since is a cut.
+            const auto later = static_cast<std::uint64_t>(after.st_size);
+            if (later < offset && later >= most) {
+                most = later;
+                return Size::unchanged;
+            }
+            return rewind(later);
         }
+        return rewind(size);
+    }
+
+    Size rewind(std::uint64_t size) {
+        most = size;
         restart();
         event(FileEvent::rewound);
         return Size::rewound;
     }
 
-    // Reads until the file has no more, or to `bound`. A file that is followed and is shorter than what
-    // was read is read again from byte zero (STDFILE-6).
+    // At `bound`: whether the file ends here. It does not where the size that the system
+    // tells is no count of the bytes, such as zero in /proc and in some of FUSE: there is a
+    // byte here, and the size still has no room for it. A file that has grown tells a larger
+    // size, as the size is looked at after the byte. Nothing where the system fails: see errno.
+    std::optional<bool> ends_here() const {
+        char byte;
+        ssize_t count;
+        do {
+            count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset));
+        } while (count < 0 && errno == EINTR);
+        if (count < 0) return std::nullopt;
+        if (count == 0) return true;
+        struct stat now{};
+        if (::fstat(file.descriptor(), &now) != 0) return std::nullopt;
+        return static_cast<std::uint64_t>(now.st_size) > offset;
+    }
+
+    // Reads until the file has no more, or to `bound`. A file that is followed and is
+    // shorter than what was read is read again from byte zero (STDFILE-6).
     bool read_to_end() {
         while (!stopped()) {
+            if (bound && offset == *bound) {
+                const auto ends = ends_here();
+                if (!ends) return read_failed(errno);
+                if (*ends) {
+                    event(FileEvent::end);
+                    return !stopped();
+                }
+                bound.reset();
+            }
             std::size_t wanted = buffer.size();
             if (bound) {
                 wanted = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, *bound - offset));
             }
-            const auto count = wanted == 0 ? 0 : ::pread(file.descriptor(), buffer.data(), wanted,
-                                                         static_cast<off_t>(offset));
+            const auto count = ::pread(file.descriptor(), buffer.data(), wanted,
+                                       static_cast<off_t>(offset));
             if (count < 0) {
                 if (errno == EINTR) continue;
                 return read_failed(errno);
             }
             if (count > 0) {
                 offset += static_cast<std::uint64_t>(count);
+                // Looked at here, and minded once the lines are given (STDFILE-8): a write
+                // that comes meanwhile may hide that the file was cut.
+                struct stat now{};
+                const int error = options.follow && ::fstat(file.descriptor(), &now) != 0 ? errno : 0;
                 const std::string_view bytes(buffer.data(), static_cast<std::size_t>(count));
                 if (!check(lines.feed(bytes, [this](std::string&& text) { give(std::move(text)); })))
                     return false;
+                if (stopped()) return false;
+                if (error != 0) return read_failed(error);
+                if (options.follow && check_size(now) == Size::failed) return false;
                 continue;
             }
             if (options.follow) {
@@ -330,9 +343,11 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
-                begin(std::move(first.file));
+                // One that grows faster than it is read would have no end (STDFILE-3).
+                bound.reset();
+                if (!options.follow) bound = static_cast<std::uint64_t>(first.found.st_size);
+                begin(std::move(first.file), first.found);
                 if (stopped()) return false;
-                if (!options.follow && !set_bound(first.found)) return false;
                 output.status(FileStatus::connected);
                 return true;
             }
@@ -371,7 +386,7 @@ struct FileReader::Run {
                 }
                 File ready = std::move(next_file);
                 close();
-                begin(std::move(ready));
+                begin(std::move(ready), next->found);
                 continue;
             }
             if (!wait()) return;
@@ -380,7 +395,6 @@ struct FileReader::Run {
 
     void read() {
         restart();
-        bound.reset();
         buffer.resize(std::max<std::size_t>(options.read_size, 1));
         if (open_first()) {
             if (options.follow) {

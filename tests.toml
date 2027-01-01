@@ -67,7 +67,8 @@ needs = ["tool:g++-15"]
 # socket-live-change, socket-peer-change and native-socket-live. A part starts for the
 # files that it uses. The provider, tcp_sockets.cpp and .hpp, starts all of them.
 # This part runs the integration tests of std.socket alone, which use std.stream too.
-# At night and for a release, tests-live, socket-peer and native-socket-live run all (STD-31).
+# At night tests-live, socket-peer and native-socket-live take their place. A release runs
+# every step but the two for a pull request alone, whatever its paths (STD-31).
 [[step]]
 name = "socket-live-change"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live --socket-only"

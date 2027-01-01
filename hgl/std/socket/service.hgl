@@ -47,16 +47,18 @@ Rules:
 */
 export adaptor tcp_service serves tcp_connect, tcp_listen, tcp_received, tcp_pressure, tcp_send, tcp_pause, tcp_close, tcp_learnt {
     let attempt = listen_attempt(tcp_listen.keys)
-    let events = tcp_channel(commands(
+    let said = commands(
         tcp_connect.requests, tcp_listen.keys, attempt, tcp_received.keys,
         tcp_send.output, tcp_pause.pause, tcp_close.stream, tcp_learnt.requests,
-    ))
+    )
+    let events = in_order(tcp_channel(said), tcp_learnt.requests)
     tcp_connect = connected(events)
     tcp_listen = listening(events, tcp_learnt.requests)
     tcp_received = received(events, tcp_learnt.requests)
     tcp_pressure = pressures(events, tcp_learnt.requests)
     tcp_learnt(let_go(
         events, tcp_connect.requests, tcp_listen.keys, attempt, tcp_received.keys, tcp_pressure.keys, tcp_send.output,
+        said,
     ))
     tcp_learnt = noted(tcp_learnt.requests)
 }
@@ -78,6 +80,15 @@ struct TcpLearnt {
     forget_received: set<i64>
     /** Over, and nothing asks for their pressure any longer. */
     forget_pressure: set<i64>
+    /** Paused and resumed in this cycle, known before a piece that was on its way comes (STDSOCKET-22). */
+    paused: set<i64>
+    resumed: set<i64>
+    /** Nothing receives these any longer. */
+    unread: set<i64>
+    /** Of those, something receives these again. */
+    read_again: set<i64>
+    /** The program has closed these (STDSOCKET-26). */
+    closed: set<i64>
 }
 
 request tcp_learnt{timeout: duration = 30s}(news: atomic<TcpLearnt>) -> response<atomic<TcpLearnt>, bool>
@@ -337,6 +348,132 @@ fn listening(
     }
 }
 
+const fn has_bytes(piece: result<TcpPiece, error>) -> bool =>
+    if is_ok(piece) { len(piece.value.data) > 0 } else { false }
+
+/**
+What the channel gives, in the order that the program may have it. A piece that was on its way
+when its stream was paused waits here. So do an end or an error behind it, and the removal of
+the stream, or its handler would go before it has had them (STDSOCKET-12, STDSOCKET-22).
+*/
+fn in_order(
+    events: dict<i64, TcpEvent>, learnt: dict<tuple<requestor_id, request_id>, atomic<TcpLearnt>>,
+) -> dict<i64, TcpEvent> {
+    state paused: dict<i64, bool> = {:}
+    state unread: dict<i64, bool> = {:}
+    state closed: dict<i64, bool> = {:}
+    state waiting: dict<i64, i64> = {:}        # how many of `kept` each stream has
+    state over: dict<i64, bool> = {:}          # its removal waits behind them
+    state to: list<i64> = []                   # the stream of each of `kept`
+    state kept: list<result<TcpPiece, error>> = []
+    inject out, scheduler
+    when modified(events, learnt) && valid([]) {
+        var wake = false
+        if modified(learnt) {
+            for key, news in delta_value(learnt).updated {
+                for number in news.paused { paused[number] = true }
+                for number in news.resumed {
+                    remove(paused, number)
+                    if has(waiting, number) { wake = true }
+                }
+                for number in news.read_again { remove(unread, number) }
+                for number in news.unread {
+                    unread[number] = true
+                    if has(over, number) { wake = true }
+                }
+                # Nothing more of these is given, whenever the channel removes them.
+                for number in news.closed {
+                    closed[number] = true
+                    if has(waiting, number) {
+                        remove(waiting, number)
+                        wake = true
+                    }
+                }
+            }
+        }
+        if modified(events) {
+            for number, event in delta_value(events).updated {
+                let piece = event.received
+                let late = has(closed, number)     # an error too: nothing follows a close
+                if piece != null && (late || has(waiting, number) || (has(paused, number) && has_bytes(piece))) {
+                    if !late {
+                        waiting[number] = get(waiting, number, 0) + 1
+                        append(to, number)
+                        append(kept, piece)
+                    }
+                    # A failure can bring this, which waits for nothing.
+                    let behind = event.pressure
+                    if behind != null {
+                        out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(pressure: behind)})
+                    }
+                } else {
+                    out = delta<dict<i64, TcpEvent>>(updated: {number: event})
+                }
+            }
+            for number in delta_value(events).removed {
+                if has(waiting, number) {
+                    over[number] = true
+                    if has(unread, number) { wake = true }
+                } else {
+                    remove(paused, number)
+                    remove(unread, number)
+                    remove(closed, number)
+                    out = delta<dict<i64, TcpEvent>>(removed: {number,})
+                }
+            }
+        }
+        if wake { schedule(scheduler, 1us) }
+    }
+    when scheduled() {
+        # No piece comes in the cycle that tells of pressure (STDSOCKET-21).
+        var rises = false
+        if modified(events) {
+            for number, event in delta_value(events).updated {
+                let behind = event.pressure
+                if behind != null { if behind { rises = true } }
+            }
+        }
+        if rises { schedule(scheduler, 1us) } else {
+            # A removal is an arrival of its own, behind the last of `kept` (STDSOCKET-29).
+            # Where nothing receives the stream, it waits for none of them.
+            var gone: list<i64> = []
+            for number, one in over { if !has(waiting, number) || has(unread, number) { append(gone, number) } }
+            for number in gone {
+                remove(over, number)
+                remove(waiting, number)
+                remove(paused, number)
+                remove(unread, number)
+                remove(closed, number)
+                out = delta<dict<i64, TcpEvent>>(removed: {number,})
+            }
+            var later_to: list<i64> = []
+            var later: list<result<TcpPiece, error>> = []
+            var done: dict<i64, bool> = {:}    # one of each stream in a cycle (STDSOCKET-1)
+            var gave = false
+            var n = 0
+            for piece in kept {
+                let number = to[n]
+                n += 1
+                if has(waiting, number) {      # else its stream has gone
+                    if has(done, number) || (has(paused, number) && has_bytes(piece)) {
+                        append(later_to, number)
+                        append(later, piece)
+                    } else {
+                        gave = true
+                        out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(received: piece)})
+                        waiting[number] = waiting[number] - 1
+                    }
+                    done[number] = true        # what follows keeps its order
+                }
+            }
+            for number, one in done { if waiting[number] == 0 { remove(waiting, number) } }
+            to = later_to
+            kept = later
+            if gave && len(later) + len(over) > 0 { schedule(scheduler, 1us) }
+        }
+    }
+}
+
 /** What each stream gives, kept until it is over and nothing receives it. */
 fn received(
     events: dict<i64, TcpEvent>, learnt: dict<tuple<requestor_id, request_id>, atomic<TcpLearnt>>,
@@ -418,11 +555,13 @@ fn let_go(
     receives: set<TcpStream>,
     presses: set<TcpStream>,
     outputs: dict<requestor_id, TcpOutput>,
+    said: atomic<TcpCommands>,
 ) -> atomic<TcpLearnt> {
     state open: dict<i64, bool> = {:}
     state active: dict<TcpAddress, i64> = {:}
     state unused: dict<i64, TcpAddress> = {:}       # came in, and nothing has used it
-    when modified(events, listens, receives, presses, outputs) && valid(requests, listens, receives, presses) {
+    state left: dict<i64, bool> = {:}               # open, and said to be `unread`
+    when modified(events, listens, receives, presses, outputs, said) && valid(requests, listens, receives, presses) {
         var finish: list<i64> = []
         var silent: list<TcpAddress> = []
         var started: list<TcpAddress> = []
@@ -467,7 +606,26 @@ fn let_go(
                     if !has(presses, stream) { append(forget_pressure, number) }
                 }
                 remove(unused, number)
+                remove(left, number)
             }
+        }
+        var paused: list<i64> = []
+        var resumed: list<i64> = []
+        var unread: list<i64> = []
+        var read_again: list<i64> = []
+        var closed: list<i64> = []
+        if modified(said) {
+            for number in said.pause { if has(open, number) { append(paused, number) } }
+            for number in said.resume { if has(open, number) { append(resumed, number) } }
+            for number in said.receive {
+                if has(left, number) {
+                    remove(left, number)
+                    append(read_again, number)
+                }
+            }
+            for number in said.leave { if has(open, number) { append(unread, number) } }
+            for number in said.close { if has(open, number) { append(closed, number) } }
+            for number in unread { left[number] = true }
         }
         if modified(receives) {
             for stream in delta_value(receives).added {
@@ -499,11 +657,15 @@ fn let_go(
                 append(finish, number)
             }
         }
-        if len(started) + len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) > 0 {
+        if len(started) + len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) +
+            len(paused) + len(resumed) + len(unread) + len(read_again) + len(closed) > 0 {
             return TcpLearnt(
                 started: started, attempt: current_attempt,
                 finish: numbers(finish), silent: silent, late: numbers(late), calm: numbers(calm),
                 forget_received: numbers(forget_received), forget_pressure: numbers(forget_pressure),
+                paused: numbers(paused), resumed: numbers(resumed),
+                unread: numbers(unread), read_again: numbers(read_again),
+                closed: numbers(closed),
             )
         }
     }

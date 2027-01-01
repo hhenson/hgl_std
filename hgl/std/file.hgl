@@ -173,7 +173,8 @@ Every line of a file, read where it is called.
 Called before the run, as for a constant or a setting, its lines are a
 constant of the run. On a connection the file is read again, and the run
 waits for it, at each tick of an input. Lines that are added after the file
-was opened are not in the result.
+was opened are not in the result, but for a file whose size is no count of its
+bytes, as under `/proc`: it is read until it has no more.
 
 It is for files that do not change. A file whose content changes while the
 graph runs, or between a run and its replay, is live data and comes in through

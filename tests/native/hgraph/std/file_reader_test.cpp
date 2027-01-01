@@ -10,12 +10,15 @@
 //       tests/native/hgraph/std/file_reader_test.cpp -o file_reader_test && ./file_reader_test
 #include "std/file_reader.hpp"
 
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -38,6 +41,33 @@ using hgl_std::FileReaderOptions;
 using hgl_std::FileStatus;
 using namespace std::string_literals;
 namespace fs = std::filesystem;
+
+#ifdef __linux__
+// The inode whose size the system is made to report as `told_size`, or none. These two take
+// the place of the C library's in this program.
+static std::atomic<ino_t> sizeless{0};
+static std::atomic<off_t> told_size{0};
+static std::atomic<bool> next_size_fails{false};
+// Done once, before and after the next size that is asked of an open file.
+static std::function<void()> before_size, after_size;
+static int report(int result, struct stat* found) noexcept {
+    if (result == 0 && sizeless != 0 && found->st_ino == sizeless) found->st_size = told_size;
+    return result;
+}
+extern "C" int fstat(int descriptor, struct stat* found) noexcept {
+    if (next_size_fails.exchange(false)) {
+        errno = EIO;
+        return -1;
+    }
+    if (const auto before = std::exchange(before_size, {})) before();
+    const int result = report(::fstatat(descriptor, "", found, AT_EMPTY_PATH), found);
+    if (const auto after = std::exchange(after_size, {})) after();
+    return result;
+}
+extern "C" int stat(const char* name, struct stat* found) noexcept {
+    return report(::fstatat(AT_FDCWD, name, found, 0), found);
+}
+#endif
 
 namespace {
 
@@ -263,6 +293,99 @@ void follow_a_static_file_with_zero_reported_size() {
 #endif
 }
 
+// As a FUSE file with direct I/O may be: a regular file of size zero that has bytes. No
+// list of filesystems names them all, so the answers of the system are changed here.
+void follow_a_static_file_of_any_filesystem() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "ok\n");
+    struct stat info{};
+    CHECK(::stat(name.c_str(), &info) == 0);
+    sizeless = info.st_ino;
+    const Given given = follow(named(name), {{"opened 0"}, {"end 3"}, {"end 3", [&] {
+        fs::rename(name, folder.file("old"));
+        write(name, "new\n");
+    }}, {"replaced 3"}, {"end 3"}, {"closed 3"}, {"opened 0"}, {"end 4"}});
+    sizeless = 0;
+    CHECK((given == Given{"[connected]", "ok ok", "ok new"}));
+#endif
+}
+
+// The same where the size that is told holds the first of two reads, and not both.
+void follow_a_static_file_that_tells_too_little() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "ab\ncd\n");
+    struct stat info{};
+    CHECK(::stat(name.c_str(), &info) == 0);
+    auto options = named(name);
+    options.read_size = 3;
+    told_size = 3;
+    sizeless = info.st_ino;
+    const Given given = follow(options, {{"opened 0"}, {"end 6"}, {"end 6"}});
+    sizeless = 0;
+    told_size = 0;
+    CHECK((given == Given{"[connected]", "ok ab", "ok cd"}));
+#endif
+}
+
+// Cut as soon as it was read, and written again before the next look (STDFILE-6).
+void follow_a_cut_right_after_a_read() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "a\nfrag");
+    const Given given = follow(named(name), {{"opened 0", [&] {
+                                                 before_size = [&] { fs::resize_file(name, 0); };
+                                             }},
+                                             {"rewound 0"}, {"end 6"}},
+                               [&](std::string_view line) {
+                                   if (line == "a") append(name, "fresh\n");
+                               });
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+#endif
+}
+
+// Cut in part and then whole, with the bytes back between the two looks of one check. The
+// first size is above that of the open, so only the second one shows the cut (STDFILE-6).
+void follow_a_cut_between_two_sizes() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "");
+    auto options = named(name);
+    options.on_short = [&](int) {
+        append(name, "rag");
+        before_size = [&] { fs::resize_file(name, 0); };
+        after_size = [&] { append(name, "fresh\n"); };
+    };
+    const Given given = follow(options, {{"opened 0", [&] {
+                                              append(name, "a\nfrag");
+                                              before_size = [&] { fs::resize_file(name, 3); };
+                                          }},
+                                         {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+#endif
+}
+
+// What was read comes before the failure to ask for the size, a line that fails too (STDFILE-8).
+void follow_a_size_that_fails_after_a_read() {
+#ifdef __linux__
+    const std::pair<const char*, const char*> cases[] = {{"ok\n", "err std.file.read"},
+                                                         {"ok\n\xff\n", "err std.file.encoding"}};
+    for (const auto& [bytes, error] : cases) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, bytes);
+        const Given given = follow(named(name), {{"opened 0", [] { next_size_fails = true; }},
+                                                 {"closed " + std::to_string(std::strlen(bytes))}});
+        CHECK((given == Given{"[connected]", "ok ok", error}));
+    }
+#endif
+}
+
 void follow_a_cut_before_a_fast_append() {
     const Folder folder;
     const auto name = folder.file("events");
@@ -273,6 +396,27 @@ void follow_a_cut_before_a_fast_append() {
                                          {"end 6", [&] { fs::resize_file(name, 0); }},
                                          {"rewound 0"}, {"end 6"}});
     CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+}
+
+// Cut, filled again past what was read, cut once more, and filled again: each size that is
+// asked for is too small, and the bytes between are there. Both cuts count (STDFILE-6).
+void follow_two_cuts_and_two_appends() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "a\nfrag");
+    auto options = named(name);
+    options.on_short = [&, first = true](int) mutable {
+        if (!std::exchange(first, false)) return;
+        append(name, "other\n");
+        before_size = [&] { fs::resize_file(name, 0); };
+        after_size = [&] { append(name, "fresh\n"); };
+    };
+    const Given given = follow(options, {{"opened 0"},
+                                         {"end 6", [&] { fs::resize_file(name, 0); }},
+                                         {"rewound 0"}, {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok other", "ok fresh"}));
+#endif
 }
 
 void follow_a_cut_during_the_first_read() {
@@ -297,8 +441,8 @@ void follow_probe_failure() {
     std::string version;
     std::getline(std::ifstream(source), version);
     const auto length = std::to_string(version.size() + 1);
-    // Probe at EOF, then during replacement before and after opening the new file.
-    for (int fail_at : {1, 2, 3}) {
+    // Probe after the read, at EOF, then during replacement before and after opening the new file.
+    for (int fail_at : {1, 2, 3, 4}) {
         const Folder folder;
         const auto name = folder.file("events");
         fs::create_symlink(source, name);
@@ -306,7 +450,7 @@ void follow_probe_failure() {
         int probes = 0;
         options.on_short = [&](int fd) {
             if (++probes != fail_at) return;
-            if (fail_at == 3) CHECK(is_open(name));
+            if (fail_at == 4) CHECK(is_open(name));
             // Make the next pread fail without freeing the reader's descriptor.
             const int sink = ::open("/dev/null", O_WRONLY);
             CHECK(sink >= 0);
@@ -316,7 +460,7 @@ void follow_probe_failure() {
             }
         };
         std::vector<Step> steps{{"opened 0"}};
-        if (fail_at > 1) {
+        if (fail_at > 2) {
             steps.push_back({"end " + length, [&] {
                 fs::remove(name);
                 write(name, "new\n");
@@ -408,6 +552,27 @@ void a_file_that_grows_is_read_to_the_size_it_had() {
         if (event == FileEvent::opened) append(name, "late\n");
     };
     CHECK((read_once(options).given == Given{"[connected]", "end", "[not_connected]"}));
+}
+
+// A size that is no count of the bytes does not cut the text off, on any filesystem: the
+// answers of the system are changed here. It may be zero, or hold a part of the text.
+void read_once_a_file_that_tells_too_little() {
+#ifdef __linux__
+    for (const int told : {0, 3, 4}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, "ab\ncd\nlast");
+        struct stat info{};
+        CHECK(::stat(name.c_str(), &info) == 0);
+        told_size = told;
+        sizeless = info.st_ino;
+        const Read read = read_once(named(name));
+        sizeless = 0;
+        told_size = 0;
+        CHECK((read.given ==
+               Given{"[connected]", "ok ab", "ok cd", "ok last", "end", "[not_connected]"}));
+    }
+#endif
 }
 
 // A file of /proc reports a size of zero, and is read all the same.
@@ -1108,11 +1273,18 @@ void a_stop_suppresses_later_status() {
 int main() {
     check_1_read_once();
     follow_a_static_file_with_zero_reported_size();
+    follow_a_static_file_of_any_filesystem();
+    follow_two_cuts_and_two_appends();
+    follow_a_static_file_that_tells_too_little();
+    follow_a_cut_right_after_a_read();
+    follow_a_cut_between_two_sizes();
+    follow_a_size_that_fails_after_a_read();
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
     read_on_the_callers_thread();
     a_file_that_grows_is_read_to_the_size_it_had();
+    read_once_a_file_that_tells_too_little();
     read_once_a_file_with_zero_reported_size();
     failure_to_open();
     failure_to_read();
