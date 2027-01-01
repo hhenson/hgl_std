@@ -26,13 +26,16 @@ function archives(text) {
     }
 }
 
-# A part of the array of `key`. Arrays that matter here have strings in double quotes.
-function array(text) {
-    if (key ~ /^(paths|on|platforms|artifacts)$/) {
-        if (text ~ /\047/) fail(FILENAME " line " FNR ": a string in single quotes")
-        value[step, key] = value[step, key] strings(text)
-    }
-    unfinished = (text !~ /\][ \t]*(#.*)?$/)
+function unread() { fail(FILENAME " line " FNR ": a form of TOML that this does not read: " $0) }
+
+# A part of the array of `key`: strings in double quotes, without a blank or an escape,
+# and nothing else on the line, so that no comment is taken for a value.
+function array(text,    rest) {
+    rest = text
+    gsub(/"[^"\\ \t]*"/, "", rest)
+    if (rest !~ /^\[?[ \t,]*\]?[ \t]*$/) unread()
+    value[step, key] = value[step, key] strings(text)
+    unfinished = (rest !~ /\]/)
 }
 
 function pattern(glob,    out, c) {
@@ -86,10 +89,11 @@ function starts(step, event) {
     return value[step, "on"] == "" || index(" " value[step, "on"], " " event " ") > 0
 }
 
-# TOML, as far as the two files use it.
+# TOML, as far as the two files use it. Each other form is an error, never a guess.
 FILENAME != "-" {
     if (script) {
-        if ($0 ~ /^\047\047\047/) script = 0
+        if ($0 == "\047\047\047") script = 0
+        else if ($0 ~ /\047\047\047/) unread()
         else if (step) archives($0)
         next
     }
@@ -97,18 +101,28 @@ FILENAME != "-" {
     if (unfinished) { array($0); next }
     if ($0 ~ /^\[/) {
         step = 0
-        if ($0 ~ /^\[\[step\]\]/) { step = ++steps; file[step] = FILENAME }
+        if ($0 == "[[step]]") { step = ++steps; file[step] = FILENAME }
+        else if ($0 !~ /^\[\[[a-z]+\]\]$/) unread()
         next
     }
-    if ($0 !~ /^[A-Za-z0-9_]+ = /) { fail(FILENAME " line " FNR ": not read"); next }
+    if ($0 !~ /^[A-Za-z0-9_]+ = [^ \t]/) { unread(); next }
     key = $1
-    if ($3 == "\047\047\047") { script = 1; if (key == "run") runs[step] = 1; next }
-    if ($0 ~ /\047\047\047|"""/) { fail(FILENAME " line " FNR ": not read"); next }
+    if (key == "step") unread()
+    if ($0 == key " = \047\047\047") { script = 1; if (key == "run") runs[step] = 1; next }
+    if ($0 ~ /\047\047\047|"""/) { unread(); next }
+    if ($3 ~ /^\[/) { array(substr($0, index($0, "["))); next }
+    if (key ~ /^(paths|on|platforms|artifacts)$/) unread()
     if (!step) next
-    if (key == "name") { name[step] = strings($0); sub(/ $/, "", name[step]) }
-    if (key == "run") { runs[step] = 1; archives($0) }
-    if ($3 ~ /^\[/) array(substr($0, index($0, "[")))
-    else if (key ~ /^(paths|on|platforms|artifacts)$/) fail(FILENAME " line " FNR ": not an array")
+    if (key == "name") {
+        if ($0 !~ /^name = "[A-Za-z0-9_-]+"$/) unread()
+        name[step] = strings($0)
+        sub(/ $/, "", name[step])
+    }
+    if (key == "run") {
+        if ($0 !~ /^run = "[^"\\]*"$/) unread()
+        runs[step] = 1
+        archives($0)
+    }
     next
 }
 
@@ -125,6 +139,7 @@ FILENAME != "-" {
 }
 
 END {
+    if (script || unfinished) fail("a string or an array of TOML has no end")
     for (i = 1; i <= steps; i++) {
         if (name[i] == "" || !runs[i]) fail("step " i " (" name[i] ") of " file[i] " has no name or no command that is read")
         n = split(value[i, "paths"], globs, " ")
