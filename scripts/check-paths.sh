@@ -85,6 +85,9 @@ function includes(producer, consumer, key,    wide, narrow, n, m, i, j, found) {
     }
 }
 
+# A release passes every test (STD-31), so what it changed limits none of its steps.
+function touched(step, event, path) { return event == "release" || matches(step, path) }
+
 function starts(step, event) {
     return value[step, "on"] == "" || index(" " value[step, "on"], " " event " ") > 0
 }
@@ -132,7 +135,7 @@ FILENAME != "-" {
     got = ""
     for (i = 3; i <= NF; i++) want = want " " $i
     for (i = 1; i <= steps; i++)
-        if (value[i, "paths"] != "" && starts(i, $1) && matches(i, $2)) got = got " " name[i]
+        if (value[i, "paths"] != "" && starts(i, $1) && touched(i, $1, $2)) got = got " " name[i]
     if (got == "") got = " -"
     if (got != want) fail($1 " " $2 " starts" got ", expected" want)
     rows++
@@ -220,16 +223,18 @@ train native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sour
 train hgl/std/socket.hgl compiler tests-cpp
 train scripts/socket-live compiler
 
-# At night, for a release and by hand, the full steps take their place.
+# At night and by hand, the full steps take their place, each for its paths.
 nightly native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
 nightly hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
 nightly hgl.toml compiler tests-cpp tests-live
 nightly tests/data/lines.txt compiler tests-cpp tests-live
 nightly tests/live/socket_peer_live.hgl.in compiler tests-live
 nightly scripts/socket-peer compiler socket-peer
-release native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
-release tests/data/lines.txt compiler tests-cpp tests-live
-release scripts/socket-peer compiler socket-peer
 workflow-dispatch hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
 workflow-dispatch scripts/native-socket-live compiler native-cpp-programs socket-sources native-socket-live socket-sanitizers
+
+# A release runs all of them, whatever it changed.
+release native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
+release scripts/socket-peer compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
+release README.md compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
 ROWS
