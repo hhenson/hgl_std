@@ -1,0 +1,12 @@
+# The same graph over the native file reader, in real time. Run from the top of the repository.
+application std_tests.replay_live
+
+use std.file::{file_reader, file_service}
+use std_tests.replay::{exposure, quotes_live}
+
+inject run_config{length: 5s}
+bind quotes_live
+bind file_service
+bind file_reader{file_name: "tests/data/quotes.csv"}
+
+run exposure()
