@@ -72,8 +72,9 @@ chmod +x "$pack/toolchain/test"
 (cd "$pack" && tar -cf "$pack.tar" -- *)
 '''
 platforms = ["linux"]
-# Every step of tests.toml that reads this archive starts for some of these.
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+# All that starts a step of tests.toml that reads this archive. scripts/check-paths.sh
+# checks this for each archive.
+paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/live/**", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/test-live", "scripts/socket-live", "scripts/socket-peer", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 cargo_group = "compiler"
 memcap_gb = 8
 time = "30m"
@@ -128,6 +129,32 @@ parser = "lines"
 patterns = { error = ['^.+:\d+:\d+: (fatal )?error: .+$', '^native-cpp: error: .+$'] }
 needs = ["tool:g++-15"]
 artifacts = ["$HGL_AI_BUILD_DIR/native-test-programs.tar"]
+
+# The TCP provider's source for socket-sanitizers, which needs no hgl. No step reads it
+# yet: a Ready build takes its steps from main, so this one has to be there first.
+[[step]]
+name = "socket-sources"
+run = '''
+set -eu
+tar -cf "$HGL_AI_BUILD_DIR/socket-sources.tar" native/hgraph/std/tcp_sockets.cpp native/hgraph/std/tcp_sockets.hpp
+'''
+platforms = ["linux"]
+paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+memcap_gb = 1
+time = "2m"
+parser = "lines"
+patterns = { error = ['^tar: .+$'] }
+artifacts = ["$HGL_AI_BUILD_DIR/socket-sources.tar"]
+
+# Which steps a change starts, and that each has its archive.
+[[step]]
+name = "check-paths"
+run = "scripts/check-paths.sh"
+platforms = ["linux"]
+memcap_gb = 1
+time = "2m"
+parser = "lines"
+patterns = { error = ['^check-paths: error: .+$'] }
 
 [[step]]
 name = "check-python"

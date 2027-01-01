@@ -9,7 +9,8 @@ env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
 name = "tests-cpp"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/test"
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
+# tests/live/ has only the template of scripts/socket-live, which this step does not read.
+paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
 # The tester gives CMAKE_BUILD_PARALLEL_LEVEL the jobs that it grants, here and below:
 # 8 unless the host sets another number. One compiler process of the generated code
 # takes up to 1290 MiB (measured), so each job has 1536 MiB and eight have 12 GiB.
@@ -27,7 +28,7 @@ name = "tests-live"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live"
 platforms = ["linux"]
 on = ["release", "nightly", "workflow-dispatch"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "recipe.toml", "tests.toml"]
+paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "tests/live/**", "scripts/test-live", "scripts/socket-live", "recipe.toml", "tests.toml"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 12
 memory_per_job_mib = 1536
@@ -73,6 +74,7 @@ run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live --socket-o
 platforms = ["linux"]
 on = ["pull-request"]
 paths = [
+    "hgl.toml",
     "hgl/std/socket.hgl",
     "hgl/std/socket/**",
     "hgl/std/stream.hgl",
@@ -80,9 +82,11 @@ paths = [
     "native/hgraph/std/socket.hpp",
     "native/hgraph/std/tcp_sockets.cpp",
     "native/hgraph/std/tcp_sockets.hpp",
-    "tests/data/socket_peer_live.hgl.in",
+    "tests/live/socket_peer_live.hgl.in",
     "scripts/socket-live",
     "scripts/test-live",
+    "recipe.toml",
+    "tests.toml",
 ]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 12
@@ -104,6 +108,8 @@ paths = [
     "native/hgraph/std/tcp_sockets.cpp",
     "native/hgraph/std/tcp_sockets.hpp",
     "scripts/socket-peer",
+    "recipe.toml",
+    "tests.toml",
 ]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 12
@@ -127,13 +133,15 @@ patterns = { error = ['^native-socket-live: .+$', '^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
 
 # std-pack supplies native/. The tester supplies tests/ and scripts/.
+# One step for both sanitizers: the tester runs steps in turn, and each waits for its
+# memory. Either takes less than 1 GiB (measured), its build included.
 [[step]]
 name = "socket-sanitizers"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/native-socket-live --sanitizers"
 env = { CXX = "g++-15" }
 platforms = ["linux"]
 paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
-memcap_gb = 8
+memcap_gb = 4
 time = "30m"
 parser = "lines"
 patterns = { error = ['^.*(ERROR: AddressSanitizer|WARNING: ThreadSanitizer|failed: ).+$'] }
