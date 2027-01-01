@@ -130,7 +130,7 @@ patterns = { error = ['^.+:\d+:\d+: (fatal )?error: .+$', '^native-cpp: error: .
 needs = ["tool:g++-15"]
 artifacts = ["$HGL_AI_BUILD_DIR/native-test-programs.tar"]
 
-# The TCP provider's source for the two sanitizer steps, which need no hgl.
+# The TCP provider's source for socket-sanitizers, which needs no hgl.
 [[step]]
 name = "socket-sources"
 run = '''

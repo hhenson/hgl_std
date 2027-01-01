@@ -102,13 +102,13 @@ pull-request tests/data/socket_peer_live.hgl.in compiler socket-live-change
 pull-request scripts/socket-live compiler socket-live-change
 pull-request scripts/test-live compiler socket-live-change
 pull-request scripts/socket-peer compiler socket-peer-change
-pull-request scripts/native-socket-live native-cpp-programs socket-sources native-socket-live socket-address-sanitizer socket-thread-sanitizer
-pull-request scripts/pack-socket-checks socket-sources socket-address-sanitizer socket-thread-sanitizer
-pull-request tests/native/hgraph/std/tcp_sockets_test.cpp native-cpp-programs socket-sources native-cpp native-socket-live socket-address-sanitizer socket-thread-sanitizer
+pull-request scripts/native-socket-live native-cpp-programs socket-sources native-socket-live socket-sanitizers
+pull-request scripts/pack-socket-checks socket-sources socket-sanitizers
+pull-request tests/native/hgraph/std/tcp_sockets_test.cpp native-cpp-programs socket-sources native-cpp native-socket-live socket-sanitizers
 
 # Shared sources
-pull-request native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-address-sanitizer socket-thread-sanitizer
-pull-request native/hgraph/std/tcp_sockets.hpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-address-sanitizer socket-thread-sanitizer
+pull-request native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
+pull-request native/hgraph/std/tcp_sockets.hpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
 pull-request native/hgraph/std/socket.cpp compiler native-cpp-programs tests-cpp native-cpp socket-live-change socket-peer-change
 pull-request native/hgraph/std/socket.hpp compiler native-cpp-programs tests-cpp native-cpp socket-live-change socket-peer-change
 pull-request native/hgraph/std/file.cpp compiler native-cpp-programs tests-cpp native-cpp
@@ -128,26 +128,26 @@ pull-request tests/native/hgraph/std/octet_search_test.cpp native-cpp-programs n
 pull-request hgl/std/socket/gone.hgl compiler tests-cpp socket-live-change socket-peer-change
 pull-request native/hgraph/std/gone.cpp compiler native-cpp-programs tests-cpp native-cpp
 
-pull-request recipe.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp native-socket-live socket-address-sanitizer socket-thread-sanitizer
-pull-request tests.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp native-socket-live socket-address-sanitizer socket-thread-sanitizer
+pull-request recipe.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp native-socket-live socket-sanitizers
+pull-request tests.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp native-socket-live socket-sanitizers
 pull-request README.md -
 pull-request spec/socket.md -
 
 # The three socket parts stay out of the landing train.
-train native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-address-sanitizer socket-thread-sanitizer
+train native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-sanitizers
 train hgl/std/socket.hgl compiler tests-cpp
 train scripts/socket-live compiler
 
 # At night, for a release and by hand, the full steps take their place.
-nightly native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-address-sanitizer socket-thread-sanitizer
+nightly native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
 nightly hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
 nightly hgl.toml compiler tests-cpp tests-live
 nightly tests/data/lines.txt compiler tests-live
 nightly tests/data/socket_peer_live.hgl.in compiler tests-live
 nightly scripts/socket-peer compiler socket-peer
-release native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-address-sanitizer socket-thread-sanitizer
+release native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
 release tests/data/lines.txt compiler tests-live
 release scripts/socket-peer compiler socket-peer
 workflow-dispatch hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
-workflow-dispatch scripts/native-socket-live native-cpp-programs socket-sources native-socket-live socket-address-sanitizer socket-thread-sanitizer
+workflow-dispatch scripts/native-socket-live native-cpp-programs socket-sources native-socket-live socket-sanitizers
 ROWS

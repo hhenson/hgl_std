@@ -84,8 +84,8 @@ server and client against real peers. `scripts/native-socket-live` runs the
 loopback cases of the packed C++ test program.
 
 The standalone test binary runs scripted cases by default. Pass `--live` for
-loopback peers and real deadlines. The steps `socket-address-sanitizer` and
-`socket-thread-sanitizer` each run both groups under one sanitizer.
+loopback peers and real deadlines. The `socket-sanitizers` integration step
+runs both groups under AddressSanitizer and ThreadSanitizer separately.
 The [macOS job](.github/workflows/socket-macos.yml) runs both groups with
 Apple Clang from the checkout. On macOS or Linux with a C++20 compiler that
 supports both sanitizers, run the same checks from the repository root.
@@ -93,8 +93,6 @@ supports both sanitizers, run the same checks from the repository root.
 ```sh
 scripts/native-socket-live --sanitizers
 ```
-
-Add `address` or `thread` to run one of them.
 
 Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`
 and `tick_offsets` read a trace.

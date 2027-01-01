@@ -128,28 +128,17 @@ parser = "lines"
 patterns = { error = ['^native-socket-live: .+$', '^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
 
-# One step for each sanitizer, so that the two can run at the same time.
 # socket-sources.tar supplies the provider. The tester supplies tests/ and scripts/.
+# One step for both sanitizers: the tester runs steps in turn, and each waits for its
+# memory. Either takes less than 1 GiB (measured), its build included.
 [[step]]
-name = "socket-address-sanitizer"
-run = "tar -xf artifacts/socket-sources/socket-sources.tar && scripts/native-socket-live --sanitizers address"
+name = "socket-sanitizers"
+run = "tar -xf artifacts/socket-sources/socket-sources.tar && scripts/native-socket-live --sanitizers"
 env = { CXX = "g++-15" }
 platforms = ["linux"]
 paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
-memcap_gb = 8
+memcap_gb = 4
 time = "30m"
 parser = "lines"
-patterns = { error = ['^.*(ERROR: AddressSanitizer|failed: ).+$'] }
-needs = ["tool:g++-15"]
-
-[[step]]
-name = "socket-thread-sanitizer"
-run = "tar -xf artifacts/socket-sources/socket-sources.tar && scripts/native-socket-live --sanitizers thread"
-env = { CXX = "g++-15" }
-platforms = ["linux"]
-paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
-memcap_gb = 8
-time = "30m"
-parser = "lines"
-patterns = { error = ['^.*(WARNING: ThreadSanitizer|failed: ).+$'] }
+patterns = { error = ['^.*(ERROR: AddressSanitizer|WARNING: ThreadSanitizer|failed: ).+$'] }
 needs = ["tool:g++-15"]
