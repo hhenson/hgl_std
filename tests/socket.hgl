@@ -1,6 +1,6 @@
 module std_tests.socket
 
-use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
+use std.socket::{TcpAccepted, TcpAddress, TcpCommands, TcpEvent, TcpOutput, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service, tcp_stream}
 use std_tests.socket_network::{FAR, HERE, TAKEN, TAKEN_LATE, THERE, client, echo, memory_network, octets, told, whole, word}
 
 # `tcp_service` over a network in memory. HGL writes no literal of `bytes`, so the tests
@@ -382,6 +382,8 @@ fn code_of(failure: error) -> str {
     }
 }
 
+fn listener_count(on: atomic<TcpAddress>) -> i64 => len(tcp_listen(on).streams)
+
 fn refused(on: atomic<TcpAddress>) -> str => code_of(tcp_listen(on).failure)
 
 /**
@@ -396,6 +398,7 @@ Rules:
 test an_address_that_is_taken_is_a_failure {
     bind tcp_service
     bind memory_network
+    assert eval listener_count(on: [0us: TAKEN]) == [1us: 0]
     assert eval refused(on: [0us: TAKEN]) == [1us: "std.socket.listen"]
 }
 
@@ -449,6 +452,7 @@ Rules:
 test a_failure_that_comes_late_is_forgotten {
     bind tcp_service
     bind memory_network
+    assert eval failures(on: [0us: TAKEN_LATE, 5us: HERE, 8us: TAKEN_LATE]) == [500us: "std.socket.listen"]
     assert eval failures(on: [0us: TAKEN_LATE, 5us: HERE, 40us: TAKEN_LATE]) == [500us: "std.socket.listen"]
 }
 
@@ -469,6 +473,7 @@ Rules:
 test a_connection_that_comes_late_is_not_kept {
     bind tcp_service
     bind memory_network
+    assert eval coming_in(on: [0us: FAR, 5us: HERE, 8us: FAR], to: [2us: FAR]) == []
     assert eval coming_in(on: [0us: FAR, 5us: HERE, 14us: FAR], to: [2us: FAR]) == []
 }
 
@@ -522,4 +527,76 @@ test a_stream_knows_its_other_side {
     bind tcp_service
     bind memory_network
     assert eval peers(to: [5us: HERE]) == [500us: "here:1 client:5"]
+}
+
+# One idle connection per address. Count commands without formatting every stream.
+fn arrivals(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+    inject out
+    state newest: i64 = 0
+    when modified(commands) {
+        for on in commands.listen {
+            newest += 1
+            out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
+                attempt: commands.attempt, accepted: TcpAccepted(peer: HERE, on: on), pressure: false)})
+        }
+    }
+}
+
+fn batch_sizes(commands: atomic<TcpCommands>) -> str {
+    when modified(commands) {
+        return convert<str>(len(commands.listen)) + "/" + convert<str>(len(commands.unlisten)) +
+            "/" + convert<str>(len(commands.send)) + "/" + convert<str>(len(commands.finish))
+    }
+}
+
+adaptor batches serves tcp_channel, told {
+    tcp_channel = arrivals(tcp_channel.send)
+    told = batch_sizes(tcp_channel.send)
+}
+
+const fn batch(size: i64, offset: i64) -> dict<i64, i64> {
+    var entries: dict<i64, i64> = {:}
+    for i in 0..<size { entries[i] = offset + i }
+    return entries
+}
+
+fn send_byte(number: i64) -> bool {
+    tcp_send(TcpOutput(stream: tcp_stream(number, HERE), data: octets("x")))
+    return true
+}
+
+fn many_senders(numbers: dict<i64, i64>) -> str {
+    map(send_byte, numbers)
+    return whole(told())
+}
+
+fn local_address(port: i64) -> atomic<TcpAddress> {
+    when { return TcpAddress(host: "local", port: port) }
+}
+
+fn listen_at(port: i64) -> i64 => len(tcp_listen(local_address(port)).streams)
+
+fn many_listeners(ports: dict<i64, i64>) -> str {
+    map(listen_at, ports)
+    return whole(told())
+}
+
+/**
+Moving senders registers each new stream once and finishes each old one.
+Dropping listeners finishes the idle connections in one batch.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-11, STDSOCKET-18, STDSOCKET-25
+*/
+test socket_batches {
+    bind tcp_service
+    bind batches
+    assert eval many_senders(numbers: [0us: batch(500, 1), 20us: batch(500, 501)]) ==
+        [500us: "0/0/500/0 0/0/500/500"]
+    let ports = batch(100, 9000)
+    assert eval many_listeners(ports: [0us: ports, 20us: delta<dict<i64, i64>>(removed: keys(ports))]) ==
+        [500us: "100/0/0/0 0/100/0/0 0/0/0/100"]
 }

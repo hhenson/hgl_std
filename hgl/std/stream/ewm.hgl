@@ -21,11 +21,119 @@ const fn ewm_settings(alpha: f64?, span: f64?, half_life: duration?) -> bool {
     return given == 1 && good
 }
 
-# Add the low part of the rounded product after cancellation, while the
-# numerator is still undivided.
-const fn ewm_numerator(x: f64, prior: f64, value: f64) -> f64 {
-    return (x * prior + value) + product_error(x, prior)
+# TwoSum recovers the rounding error of left + right in either order.
+const fn ewm_sum_error(left: f64, right: f64, total: f64) -> f64 {
+    let added = total - left
+    return (left - (total - added)) + (right - added)
 }
+
+# Scale a nonoverlapping expansion, smallest first (Shewchuk, 1997).
+# Fold each product's low bits into the running sum before its high bits.
+const fn ewm_scaled(parts: list<f64>, count: i64, factor: f64) -> list<f64> {
+    var result_parts: list<f64> = []
+    var carry = 0.0
+    for i in 0..<count {
+        let piece = parts[i]
+        let low = product_error(piece, factor)
+        let partial = carry + low
+        let first = ewm_sum_error(carry, low, partial)
+        if first != 0.0 { append(result_parts, first) }
+        let high = piece * factor
+        carry = partial + high
+        let second = ewm_sum_error(partial, high, carry)
+        if second != 0.0 { append(result_parts, second) }
+    }
+    if carry != 0.0 { append(result_parts, carry) }
+    return result_parts
+}
+
+# Add one term, retaining all the residues in increasing order.
+const fn ewm_grow(scaled: list<f64>, value: f64) -> list<f64> {
+    var errors: list<f64> = []
+    var carry = value
+    for piece in scaled {
+        let total = carry + piece
+        let lost = ewm_sum_error(carry, piece, total)
+        if lost != 0.0 { append(errors, lost) }
+        carry = total
+    }
+    if carry != 0.0 { append(errors, carry) }
+    return errors
+}
+
+# Pack from the largest end. Each nonzero residue begins at most half
+# an ulp from the preceding sum.
+const fn ewm_packed(errors: list<f64>) -> list<f64> {
+    var packed: list<f64> = []
+    var carry = 0.0
+    for i in 0..<len(errors) {
+        let piece = errors[len(errors) - 1 - i]
+        let total = carry + piece
+        let lost = ewm_sum_error(carry, piece, total)
+        if lost == 0.0 {
+            carry = total
+        } else {
+            append(packed, total)
+            carry = lost
+        }
+    }
+    if carry != 0.0 { append(packed, carry) }
+    return packed
+}
+
+const fn ewm_product(parts: list<f64>, left: f64, right: f64) -> list<f64> {
+    let more = ewm_grow(parts, product_error(left, right))
+    return ewm_grow(more, left * right)
+}
+
+# Form (span - 1) * old + (span + 1) * value before division. Keep
+# span and the unit separate so neither sum rounds before cancellation.
+const fn ewm_span(parts: list<f64>, count: i64, span: f64, value: f64) -> list<f64> {
+    # Reduce both factors by powers of 2^128 to leave room for products.
+    var factor = span
+    var unit = 1.0
+    while factor >= 3.402823669209385e38 {
+        factor = factor / 3.402823669209385e38
+        unit = unit / 3.402823669209385e38
+    }
+    var remaining = ewm_scaled(parts, count, factor)
+    for i in 0..<count { remaining = ewm_grow(remaining, -parts[i] * unit) }
+    remaining = ewm_product(remaining, value, factor)
+    remaining = ewm_grow(remaining, value * unit)
+
+    # Long division. Subtract each quotient term times the exact divisor.
+    # Forty terms cover the scaled sample range even for recurring quotients.
+    var quotient: list<f64> = []
+    var steps = 0
+    while len(remaining) > 0 && steps < 40 {
+        let term = remaining[len(remaining) - 1] / (factor + unit)
+        if term == 0.0 { return quotient }
+        quotient = ewm_grow(quotient, term)
+        remaining = ewm_product(remaining, -term, factor)
+        remaining = ewm_grow(remaining, -term * unit)
+        steps += 1
+    }
+    return quotient
+}
+
+# Residual of (span - 1) / (span + 1), including rounding of the denominator.
+const fn span_error(span: f64, decay: f64) -> f64 {
+    let denominator = span + 1.0
+    let lost = (span - denominator) + 1.0
+    if span <= 3.0 {
+        let remainder = (span - 1.0 - decay * denominator) - product_error(decay, denominator)
+        return (remainder - decay * lost) / denominator
+    }
+    # Here 1 - decay is exact. Shrink large factors for the Dekker split.
+    let discount = 1.0 - decay
+    let scale = if denominator >= 1e300 { 4294967296.0 } else { 1.0 }
+    let remainder = (discount * denominator - 2.0) + product_error(discount, denominator / scale) * scale
+    return (remainder + discount * lost) / denominator
+}
+
+# In units of 2^-256 even subnormal samples start normal. The finite-square
+# bound leaves room for an i64 count of scaled samples and the Dekker split.
+const EWM_SCALE: f64 = 1.157920892373162e77
 
 /**
 The exponentially weighted mean of all values published so far.
@@ -38,8 +146,10 @@ the recursion `y = (1 - alpha) * y + alpha * x`, which gives the first
 value extra weight.
 
 For decay d and new value x, the total weight becomes `W = d * W + 1`.
-The mean moves from m to `m + (x - m) / W`. Equal values therefore keep
-their exact mean. A value whose square is nonfinite makes this and every later mean NaN.
+The weighted sum becomes `S = d * S + x`. Up to 40 parts retain the
+rounding errors of the sum. Work per tick is bounded independently of
+the number of samples.
+Equal values keep their exact mean. A value whose square is nonfinite makes this and every later mean NaN.
 
 Wilder's smoothing over N uses `alpha: 1.0 / N`. The RiskMetrics variance
 of returns r is `ewm_mean{alpha: 0.06}(r * r)`. Apply core's `sqrt` to the
@@ -136,10 +246,23 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
     inject clock
     state at: datetime? = null
     state weight: f64 = 0.0
+    state weight_low: f64 = 0.0
     state average: f64 = 0.0
+    # The undivided mean numerator spans exponents -1074 through at most
+    # 831 (scaled samples below 2^768 and fewer than 2^64 ticks). Packed terms
+    # are separated by at least 52 bits, so 40 slots cover the range.
+    state parts: list<f64, 40> = [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    ]
+    state used: i64 = 0
+    state equal: bool = true
     state residual: f64 = 0.0
     state correction: f64 = 0.0
     state population: f64 = 0.0
+    state population_scale: f64 = 1.0
     when {
         let now = clock.evaluation_time
         let before = at
@@ -151,32 +274,64 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
         let factor = if before == null { 0.0 }
                      else if half_life != null { exp(0.5 * exponent) }
                      else if alpha != null { 1.0 - alpha }
+                     else if span != null && span <= 3.0 { (span - 1.0) / (span + 1.0) }
                      else if span != null { 1.0 - 2.0 / (span + 1.0) }
                      else { 0.0 }
         let second = if half_life != null { factor } else { 1.0 }
         let partial = second * weight
         let decay = if before != null && half_life != null { exp(exponent) } else { factor }
         let prior = decay * weight
-        weight = prior + 1.0
+        let discount_error = if before == null { 0.0 }
+                             else if alpha != null { (1.0 - decay) - alpha }
+                             else if span != null { span_error(span, decay) }
+                             else { 0.0 }
+        # Weights only add positive terms. Two parts suffice for their sum.
+        let next_weight = prior + 1.0
+        let tail = product_error(weight, decay) + ewm_sum_error(prior, 1.0, next_weight) +
+                   weight * discount_error + weight_low * decay
+        weight = next_weight + tail
+        weight_low = ewm_sum_error(next_weight, tail, weight)
 
         # Two mathematical weights can be positive even when the prior rounds to zero.
         let has_history = before != null && (half_life != null || factor > 0.0)
         let previous = average
         let off = (value - previous) - residual
-        # A subnormal decay loses precision before weighting the sample.
-        # In that case use the factored offset update below.
-        let normal_decay = decay >= 2.2250738585072014e-308
         if is_nan(previous) || !is_finite(value * value) {
             average = 0.0 / 0.0
             residual = 0.0
         } else if !has_history {
             average = value
             residual = 0.0
-        } else if normal_decay && ((previous > 0.0 && value < 0.0) || (previous < 0.0 && value > 0.0)) {
-            # Combine opposite signs before division to preserve cancellation.
-            let numerator = ewm_numerator(previous, prior, value) + residual * prior
-            average = numerator / weight
-            residual = 0.0
+            parts[0] = value * EWM_SCALE
+            used = 1
+            equal = true
+        } else if !variance {
+            equal = equal && previous == value
+            let sample_value = value * EWM_SCALE
+            var updated: list<f64> = []
+            if span != null && discount_error != 0.0 {
+                updated = ewm_span(parts, used, span, sample_value)
+            } else {
+                # Apply very small time decays in halves before they underflow.
+                let split = half_life != null && decay < 2.2250738585072014e-308
+                updated = ewm_scaled(parts, used, if split { factor } else { decay })
+                if split { updated = ewm_scaled(updated, len(updated), second) }
+                # Multiply every part by both pieces of 1 - alpha. Add all
+                # product errors before packing, including low times low.
+                if discount_error != 0.0 {
+                    for i in 0..<used { updated = ewm_product(updated, parts[i], discount_error) }
+                }
+                updated = ewm_grow(updated, sample_value)
+            }
+            let packed = ewm_packed(updated)
+            used = len(packed)
+            var numerator = 0.0
+            for i in 0..<used {
+                let piece = packed[used - 1 - i]
+                parts[i] = piece
+                numerator += piece
+            }
+            if !equal { average = (numerator / weight) / EWM_SCALE }
         } else {
             # Retain the roundoff of the mean update for the next deviation.
             let base = if prior < 1.0 { value } else { previous }
@@ -189,16 +344,25 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
         # Track (W² - V) / W directly, even when W rounds to one.
         let divisor = (correction * second) * factor + 2.0
         correction = prior / weight * divisor
-        let old_population = population
         if is_nan(average) {
-            population = average
             if bias || has_history { return average }
         } else {
+            # Keep small populations in units of 2^-512. Scale distances
+            # before squaring and round back only for publication.
+            let scale = if off > -1.0 && off < 1.0 && population / population_scale < 1.0 {
+                EWM_SCALE
+            } else { 1.0 }
+            let square = scale * scale
+            let old_population = population * (square / population_scale)
+            let distance = off * scale
+            population_scale = square
             population = (old_population * factor) * (partial / weight) +
-                         (off * factor) * ((off / weight) * (partial / weight))
-            if bias { return population }
+                         (distance * factor) * ((distance / weight) * (partial / weight))
+            if bias { return population / square }
             # Cancel the earlier fraction before applying the correction.
-            if has_history { return old_population * (weight / divisor) + (off / divisor) * off }
+            if has_history {
+                return (old_population * (weight / divisor) + (distance / divisor) * distance) / square
+            }
         }
     }
 }

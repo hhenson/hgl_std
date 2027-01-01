@@ -51,7 +51,8 @@ fn telling(commands: atomic<TcpCommands>) -> str {
 fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
     inject out, scheduler
     state newest: i64 = 0
-    state listening: dict<TcpAddress, bool> = {:}
+    state attempts: dict<i64, i64> = {:}
+    state listening: dict<TcpAddress, i64> = {:}
     state other: dict<i64, i64> = {:}          # the other end of each stream that is not over
     state reading: dict<i64, bool> = {:}
     state paused: dict<i64, bool> = {:}
@@ -70,29 +71,31 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
             if on == TAKEN {
                 newest += 1
                 out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
-                    not_listening: on, received: failure("std.socket.listen"))})
+                    attempt: commands.attempt, not_listening: on, received: failure("std.socket.listen"))})
                 append(leaving, newest)
             } else if on == TAKEN_LATE {
                 newest += 1
                 lag[newest] = LAG
                 late[newest] = on
-            } else { listening[on] = true }
+                attempts[newest] = commands.attempt
+            } else { listening[on] = commands.attempt }
         }
         for asked in commands.connect {
             newest += 1
             let near = newest
             other[near] = 0
             out = delta<dict<i64, TcpEvent>>(updated: {near: delta<TcpEvent>(opened: asked, pressure: false)})
-            if get(listening, asked.to, false) {
+            if has(listening, asked.to) {
                 newest += 1
                 other[near] = newest
                 other[newest] = near
                 if asked.to == FAR {
                     lag[newest] = LAG
                     late[newest] = asked.to
+                    attempts[newest] = listening[asked.to]
                 } else {
                     out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
-                        accepted: TcpAccepted(peer: CLIENT, on: asked.to), pressure: false)})
+                        attempt: listening[asked.to], accepted: TcpAccepted(peer: CLIENT, on: asked.to), pressure: false)})
                 }
             } else {
                 append(to, near)
@@ -224,11 +227,11 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
             if lag[number] == 0 {
                 if on == TAKEN_LATE {
                     out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(
-                        not_listening: on, received: failure("std.socket.listen"))})
+                        attempt: attempts[number], not_listening: on, received: failure("std.socket.listen"))})
                     append(leaving, number)
                 } else {
                     out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(
-                        accepted: TcpAccepted(peer: CLIENT, on: on), pressure: false)})
+                        attempt: attempts[number], accepted: TcpAccepted(peer: CLIENT, on: on), pressure: false)})
                 }
             }
         }
@@ -238,6 +241,7 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         for number in due {
             remove(lag, number)
             remove(late, number)
+            remove(attempts, number)
         }
         if moved { schedule(scheduler, 1us) }
     }

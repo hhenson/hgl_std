@@ -128,6 +128,8 @@ Rules:
     STD-40, STDCOLLECTION-26
 */
 test numerical_range {
+    # Both opposite pairs cancel, leaving one unit among five members.
+    assert mean([1e40, 1e20, 1.0, -1e20, -1e40]) == 0.2
     assert mean([-1e308, 1e308]) == 0.0
     assert mean([1e16, 1.0, -1e16]) =={rel: 1e-15} 0.3333333333333333
     assert variance{ddof: 0}([-1e154, 1e154]) =={rel: 1e-15} 1e308
@@ -137,6 +139,8 @@ test numerical_range {
 
     let smallest_normal = 2.2250738585072014e-308
     let smallest = smallest_normal / 4503599627370496.0
+    # The three remaining units divided by five round to one unit.
+    assert mean([1.0, smallest, -1.0, smallest, smallest]) == smallest
     assert mean([1e308, 1e308, -1e308, -1e308, smallest, smallest, smallest, smallest, smallest]) == smallest
     # Halving the positive boundary term rounds it up to smallest_normal.
     let boundary = 2.0 * smallest_normal

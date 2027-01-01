@@ -180,6 +180,7 @@ export struct TcpSend { stream: i64
 
 /** What the program sends in one cycle. The socket does it in the order of the fields. An `i64` is a stream's number. */
 export struct TcpCommands {
+    attempt: i64                         # identifies this batch of new listens
     listen: list<TcpAddress>
     unlisten: list<TcpAddress>
     connect: list<TcpConnect>        # an address, with the key of its request
@@ -194,6 +195,7 @@ export struct TcpCommands {
 
 /** What comes back, for one stream. */
 export struct TcpEvent {
+    attempt: i64                         # original listen batch
     opened: atomic<TcpConnect>           # answers a `connect`, with its address and key
     accepted: atomic<TcpAccepted>        # came in: its other side, and the address it came in on
     not_listening: atomic<TcpAddress>    # no stream: this address failed, and the error is in `received`
@@ -204,9 +206,10 @@ export struct TcpEvent {
 export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
 ```
 
-- **STDSOCKET-29.** What serves `tcp_channel` gives each stream a number, never the same one twice in a run.
+- **STDSOCKET-29.** What serves `tcp_channel` gives each stream a number, never the same one twice in a run, including across bindings.
   1. The first event of a stream has `opened` or `accepted`, and `pressure: false`. An `opened` comes before anything else that its cycle asked for.
   2. Its pieces follow in order, then the end or the error. When it is over, its key is removed, by an arrival of its own behind its last event.
   3. Where a stream fails or is over while its `pressure` is `true`, a `false` comes with that.
   4. An address that fails has a number of its own, with `not_listening` and the error, and then loses its key.
   5. It ignores the number of a stream that is over, in every field of `TcpCommands`.
+  6. Each batch of new listens has a fresh `attempt`. The channel returns it with each `accepted` or `not_listening`, even after a stop. The service drops failures and finishes unused connections from earlier attempts.
