@@ -41,7 +41,10 @@ export adaptor quotes_replay{history: list<tuple<datetime, Quote>>} serves quote
     quotes = known(timed<atomic<Quote>>(history))
 }
 
-/** The quote of a line `BID,ASK`, or an `err` for any other line. */
+/**
+The quote of a line `BID,ASK`, or an `err` for a line that is not two fields.
+A field that is no number stops the run with `convert.invalid`.
+*/
 const fn parsed(line: str) -> result<Quote, error> {
     let fields = split(line, ",")
     if len(fields) != 2 {
@@ -194,17 +197,19 @@ test a_line_that_is_no_quote_is_a_failure {
 }
 
 /**
-A field that is no number makes an `err` of its line too.
+A field that is no number stops the run, and is not taken for a quote.
 
 Status:
     proposed
 
 Rules:
-    STD-47, STD-58
+    STD-21
 */
-test a_field_that_is_no_number_is_a_failure {
-    assert is_err(parsed("99.0,x"))
-    assert is_ok(parsed("99.0,101.0"))
+test a_field_that_is_no_number_stops_the_run {
+    bind quotes_live
+    bind file_service
+    bind scripted{lines: [ok("99.0,x"), ok("99.0,101.0")]}
+    assert raises("convert.invalid") { eval outcomes() }
 }
 
 /**
