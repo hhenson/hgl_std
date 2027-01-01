@@ -2,8 +2,8 @@
 
 Status: STDSTREAM-1 to STDSTREAM-44. Rules marked **agreed** restate the
 [module table](modules.md) (STD-33) and its operations table (STD-34), owner,
-2026-12-11, or give the accuracy limit in STDSTREAM-26, owner, 2027-01-01. The other
-rules are **proposed**.
+2026-12-11. The other rules are **proposed**. The accuracy limit in STDSTREAM-26 is the
+operator's decision of 2027-01-01.
 
 The module declares eleven exports. The [root](../hgl/std/stream.hgl)
 declares the two agreed operations, `cumulative_sum` and `sample`.
@@ -228,7 +228,7 @@ not, it is silent.
   weighted sums written out to a relative 1e-12, subject to rounding at the limits of the result
   type. A corrected variance that exceeds the finite result range gives positive infinity.
 
-  Agreed (owner, 2027-01-01, hgl_std#213): `ewm_mean` with `half_life` has a limit where values
+  Decided by the operator (2027-01-01, hgl_std#213): `ewm_mean` with `half_life` has a limit where values
   cancel, since its weights are irrational and are held to about 30 digits. Let S be the weighted
   sum and A the sum of the absolute weighted values. The relative 1e-12 holds where `|S| >= 1e-17 * A`.
   Below that the error of S is at most `1e-30 * A`, so that of the mean is at most that over the
