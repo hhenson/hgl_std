@@ -10,6 +10,7 @@
 //       tests/native/hgraph/std/file_reader_test.cpp -o file_reader_test && ./file_reader_test
 #include "std/file_reader.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -37,6 +38,22 @@ using hgl_std::FileReaderOptions;
 using hgl_std::FileStatus;
 using namespace std::string_literals;
 namespace fs = std::filesystem;
+
+#ifdef __linux__
+// The inode whose size the system is made to report as zero, or none. These two take the
+// place of the C library's in this program.
+static std::atomic<ino_t> sizeless{0};
+static int report(int result, struct stat* found) noexcept {
+    if (result == 0 && sizeless != 0 && found->st_ino == sizeless) found->st_size = 0;
+    return result;
+}
+extern "C" int fstat(int descriptor, struct stat* found) noexcept {
+    return report(::fstatat(descriptor, "", found, AT_EMPTY_PATH), found);
+}
+extern "C" int stat(const char* name, struct stat* found) noexcept {
+    return report(::fstatat(AT_FDCWD, name, found, 0), found);
+}
+#endif
 
 namespace {
 
@@ -259,6 +276,25 @@ void follow_a_static_file_with_zero_reported_size() {
         CHECK((follow(named(name, 4096), {{"opened 0"}, {end}, {end}}) ==
                Given{"[connected]", "ok " + line}));
     }
+#endif
+}
+
+// As a FUSE file with direct I/O may be: a regular file of size zero that has bytes. No
+// list of filesystems names them all, so the answers of the system are changed here.
+void follow_a_static_file_of_any_filesystem() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "ok\n");
+    struct stat info{};
+    CHECK(::stat(name.c_str(), &info) == 0);
+    sizeless = info.st_ino;
+    const Given given = follow(named(name), {{"opened 0"}, {"end 3"}, {"end 3", [&] {
+        fs::rename(name, folder.file("old"));
+        write(name, "new\n");
+    }}, {"replaced 3"}, {"end 3"}, {"closed 3"}, {"opened 0"}, {"end 4"}});
+    sizeless = 0;
+    CHECK((given == Given{"[connected]", "ok ok", "ok new"}));
 #endif
 }
 
@@ -1031,6 +1067,7 @@ void a_stop_suppresses_later_status() {
 int main() {
     check_1_read_once();
     follow_a_static_file_with_zero_reported_size();
+    follow_a_static_file_of_any_filesystem();
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();
     follow_probe_failure();

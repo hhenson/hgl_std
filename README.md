@@ -69,7 +69,8 @@ hgl test --target hgraph --integration-only
 ```
 
 The release steps `tests-live`, `socket-peer` and `native-socket-live` run at
-night, for a release and on manual dispatch. A pull request starts the socket
+night, for a release and on manual dispatch. A release runs its steps whatever
+it changed (STD-31). A pull request starts the socket
 parts that use a changed file, on Linux: `socket-live-change` (the integration
 tests of `std.socket` alone), `socket-peer-change` and `native-socket-live`. A
 change of the provider, `tcp_sockets.cpp` or `tcp_sockets.hpp`, starts all

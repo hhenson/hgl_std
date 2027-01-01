@@ -425,6 +425,12 @@ test a_failed_address_is_tried_again {
 
 fn failures(on: atomic<TcpAddress>) -> str => whole(refused(on))
 
+fn message_of(failure: error) -> str {
+    when modified(failure) { return failure.message }
+}
+
+fn failed_attempts(on: atomic<TcpAddress>) -> str => whole(message_of(tcp_listen(on).failure))
+
 /**
 What a failed address gave is gone with its callers: the next one is told once.
 
@@ -452,8 +458,8 @@ Rules:
 test a_failure_that_comes_late_is_forgotten {
     bind tcp_service
     bind memory_network
-    assert eval failures(on: [0us: TAKEN_LATE, 5us: HERE, 8us: TAKEN_LATE]) == [500us: "std.socket.listen"]
-    assert eval failures(on: [0us: TAKEN_LATE, 5us: HERE, 40us: TAKEN_LATE]) == [500us: "std.socket.listen"]
+    assert eval failed_attempts(on: [0us: TAKEN_LATE, 5us: HERE, 8us: TAKEN_LATE]) == [500us: "attempt 3"]
+    assert eval failed_attempts(on: [0us: TAKEN_LATE, 5us: HERE, 40us: TAKEN_LATE]) == [500us: "attempt 3"]
 }
 
 fn coming_in(on: atomic<TcpAddress>, to: atomic<TcpAddress>) -> i64 {
@@ -527,6 +533,78 @@ test a_stream_knows_its_other_side {
     bind tcp_service
     bind memory_network
     assert eval peers(to: [5us: HERE]) == [500us: "here:1 client:5"]
+}
+
+fn same_stream(left: TcpStream, right: TcpStream) -> bool {
+    when modified(left, right) { return left == right }
+}
+
+fn dialled_twice(to: atomic<TcpAddress>) -> bool =>
+    same_stream(ok_value(tcp_connect(to).outcome), ok_value(tcp_connect{path: "second"}(to).outcome))
+
+/**
+Streams of two bindings are two, though each binding numbers its own.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-17, STDSOCKET-29
+*/
+test streams_of_two_bindings_differ {
+    bind tcp_service
+    bind memory_network
+    bind tcp_service at "second"
+    bind memory_network{first: 1_000} at "second"
+    assert eval dialled_twice(to: [0us: HERE]) == [1us: false]
+}
+
+# Its piece is on its way when the stream is paused, as one is that the socket has handed
+# over, and it comes though nothing resumed the stream.
+fn handed_over(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+    when modified(commands) {
+        if len(commands.connect) > 0 {
+            return delta<dict<i64, TcpEvent>>(updated:
+                {1: delta<TcpEvent>(opened: commands.connect[0], pressure: false)})
+        }
+        if has(commands.pause, 1) {
+            return delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
+        }
+        if has(commands.resume, 1) {
+            return delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("b"))))})
+        }
+    }
+}
+
+adaptor late_pieces serves tcp_channel {
+    tcp_channel = handed_over(tcp_channel.send)
+}
+
+fn while_held(said: str, hold: bool) -> str {
+    when modified(said) { return if hold { said + " too early" } else { said } }
+}
+
+fn paused_late(to: atomic<TcpAddress>, hold: bool) -> str {
+    let stream = ok_value(tcp_connect(to).outcome)
+    return whole(while_held(holding(stream, hold), hold))
+}
+
+/**
+A piece that was on its way when the program paused comes after the resume, before what
+follows it, and none is lost.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-1, STDSOCKET-22
+*/
+test a_piece_on_its_way_waits_for_the_resume {
+    bind tcp_service
+    bind late_pieces
+    assert eval paused_late(to: [0us: HERE], hold: [0us: true, 20us: false]) == [500us: "a b"]
+    assert eval paused_late(to: [0us: HERE], hold: [0us: true, 20us: false, 40us: true, 60us: false]) ==
+        [500us: "a b a b"]
 }
 
 # One idle connection per address. Count commands without formatting every stream.

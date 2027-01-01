@@ -342,8 +342,10 @@ Returns:
     the stream ends. Watching alone does not keep the stream open.
 
 Ticks:
-    On the initial state and when pressure changes. A pressure rise is
-    delivered before any more pieces on any stream.
+    On the initial state and when the told state changes, which can be less
+    often than the queue crosses its marks: before the first true is offered,
+    repeated crossings give one true, and a false if pressure has cleared.
+    A pressure rise is delivered before any more pieces on any stream.
 
 Validity:
     Needs a valid stream. The result becomes valid when its pressure state
@@ -437,8 +439,9 @@ Args:
 
 Ticks:
     A valid true takes effect in the publishing cycle. A false or a caller
-    leaving withdraws that caller's pause. An end or error with no preceding
-    bytes still arrives while paused.
+    leaving withdraws that caller's pause. A piece that was on its way comes
+    after the resume. An end or error with no preceding bytes still arrives
+    while paused.
 
 Validity:
     Both `stream` and `paused` must be valid to hold back the stream.

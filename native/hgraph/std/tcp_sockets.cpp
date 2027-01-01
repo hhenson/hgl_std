@@ -810,6 +810,13 @@ struct TcpSockets::Carried {
 
     std::map<std::int64_t, Told> told;
     std::vector<std::pair<TcpAddress, std::int64_t>> listening;
+    // A connection that was asked for, and whose opening was not told (STDSOCKET-7).
+    struct Asked {
+        std::int64_t number = 0;  // zero: it has none yet
+        TcpConnect connect;
+        std::optional<TcpFailure> failure;  // why there is none, where that was known
+    };
+    std::vector<Asked> asked;
     const std::shared_ptr<Searches> searches;
 };
 
@@ -862,7 +869,8 @@ private:
             Mailbox::Mail mail = mailbox_->take();
             if (mail.stopping) {
                 if (mail.unclaimed) news_.push_front(std::move(*mail.unclaimed));
-                break;
+                leave_the_rest(std::move(mail.cycles));
+                return;
             }
             // Not before: a start that is stopped at once leaves it to the next one.
             if (first) tell_of_the_start_before();
@@ -888,14 +896,21 @@ private:
             // What the output has said meanwhile is read before the network is waited for.
             wait();
         }
-        leave_the_rest();
     }
 
     // The next start tells what the program has not been told, and nothing stays open until
-    // then (STDSOCKET-11).
-    void leave_the_rest() {
+    // then (STDSOCKET-11). `unseen`: cycles that came with the stop, of which nothing was done.
+    void leave_the_rest(std::vector<Cycle> unseen) {
         std::set<std::int64_t> more;  // more than its end was not told
-        for (const auto& news : news_) {
+        std::map<std::int64_t, std::size_t> asked;  // where in `carried_.asked` a stream is
+        for (auto& news : news_) {
+            if (news.opened) {
+                asked.emplace(news.stream, carried_.asked.size());
+                carried_.asked.push_back({news.stream, std::move(*news.opened), {}});
+            } else if (const auto at = asked.find(news.stream); at != asked.end() && news.failure) {
+                carried_.asked[at->second].failure = std::move(news.failure);
+                continue;
+            }
             if (news.not_listening) carried_.listening.emplace_back(*news.not_listening, *news.attempt);
             if (news.piece || news.failure) more.insert(news.stream);
             const auto told = carried_.told.find(news.stream);
@@ -905,6 +920,19 @@ private:
         }
         for (const auto& [number, listener] : listeners_)
             carried_.listening.emplace_back(listener.on, listener.attempt);
+        for (auto& cycle : unseen) {
+            auto& listening = carried_.listening;
+            for (auto& each : cycle.said.connect) carried_.asked.push_back({0, std::move(each), {}});
+            for (const auto& on : cycle.said.listen) {
+                const bool there = std::any_of(listening.begin(), listening.end(),
+                                               [&](const auto& each) { return each.first == on; });
+                if (!there) listening.emplace_back(on, cycle.said.attempt);
+            }
+            for (const auto& on : cycle.said.unlisten) {
+                std::erase_if(listening, [&](const auto& each) { return each.first == on; });
+            }
+        }
+        unseen.clear();
         news_.clear();
         listeners_.clear();
         for (auto& [number, stream] : streams_) release(stream, stream.failure.has_value());
@@ -932,6 +960,17 @@ private:
                 news.pressure = false;
                 news_.push_back(std::move(news));
             }
+            news_of_the_end(number);
+        }
+        for (auto& each : std::exchange(carried_.asked, {})) {
+            const auto number = each.number != 0 ? each.number : next_number();
+            TcpNews opened = news_of(number);
+            opened.opened = std::move(each.connect);
+            opened.pressure = false;
+            news_.push_back(std::move(opened));
+            TcpNews failed = news_of(number);
+            failed.failure = each.failure ? std::move(*each.failure) : TcpFailure{"std.socket.read", why};
+            news_.push_back(std::move(failed));
             news_of_the_end(number);
         }
         for (auto& [on, attempt] : std::exchange(carried_.listening, {})) not_listening(on, attempt, why);

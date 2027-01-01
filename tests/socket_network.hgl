@@ -23,6 +23,10 @@ const fn weight(piece: result<TcpPiece, error>) -> i64 =>
 
 const fn failure(code: str) -> result<TcpPiece, error> => err(error(message: code, code: code))
 
+/** Says which batch of listens failed, so that a test can tell one from another. */
+const fn refusal(attempt: i64) -> result<TcpPiece, error> =>
+    err(error(message: "attempt " + convert<str>(attempt), code: "std.socket.listen"))
+
 /** What the program told the network, for the tests that look at that: feeds `told`. */
 export feed told() -> str
 
@@ -48,9 +52,9 @@ fn telling(commands: atomic<TcpCommands>) -> str {
     }
 }
 
-fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+fn network(commands: atomic<TcpCommands>, const first: i64) -> dict<i64, TcpEvent> {
     inject out, scheduler
-    state newest: i64 = 0
+    state newest: i64 = first
     state attempts: dict<i64, i64> = {:}
     state listening: dict<TcpAddress, i64> = {:}
     state other: dict<i64, i64> = {:}          # the other end of each stream that is not over
@@ -71,7 +75,7 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
             if on == TAKEN {
                 newest += 1
                 out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
-                    attempt: commands.attempt, not_listening: on, received: failure("std.socket.listen"))})
+                    attempt: commands.attempt, not_listening: on, received: refusal(commands.attempt))})
                 append(leaving, newest)
             } else if on == TAKEN_LATE {
                 newest += 1
@@ -227,7 +231,7 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
             if lag[number] == 0 {
                 if on == TAKEN_LATE {
                     out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(
-                        attempt: attempts[number], not_listening: on, received: failure("std.socket.listen"))})
+                        attempt: attempts[number], not_listening: on, received: refusal(attempts[number]))})
                     append(leaving, number)
                 } else {
                     out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(
@@ -247,9 +251,12 @@ fn network(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
     }
 }
 
-/** Every stream of a test, in memory. */
-export adaptor memory_network serves tcp_channel, told {
-    tcp_channel = network(tcp_channel.send)
+/**
+Every stream of a test, in memory. Its numbers begin behind `first`: no two bindings of one run
+may give the same (STDSOCKET-29), and a test adaptor cannot see another's, so each has its own.
+*/
+export adaptor memory_network{first: i64 = 0} serves tcp_channel, told {
+    tcp_channel = network(tcp_channel.send, first)
     told = telling(tcp_channel.send)
 }
 
