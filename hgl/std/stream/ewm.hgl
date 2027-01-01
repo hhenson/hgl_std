@@ -365,10 +365,15 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
         let before = at
         at = now
 
+        let by_time = half_life != null && !variance
         # Factor time decay so a weighted sample can remain representable
-        # even when the decay alone rounds to zero.
-        let exponent = if before != null && half_life != null { ln(0.5) * ((now - before) / half_life) } else { 0.0 }
+        # even when the decay alone rounds to zero. The mean by time takes its
+        # decay from the halvings and the rise below, and needs none of this.
+        let exponent = if before != null && half_life != null && variance {
+            ln(0.5) * ((now - before) / half_life)
+        } else { 0.0 }
         let factor = if before == null { 0.0 }
+                     else if by_time { 1.0 }
                      else if half_life != null { exp(0.5 * exponent) }
                      else if alpha != null { 1.0 - alpha }
                      else if span != null && span <= 3.0 { (span - 1.0) / (span + 1.0) }
@@ -376,13 +381,12 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
                      else { 0.0 }
         let second = if half_life != null { factor } else { 1.0 }
         let partial = second * weight
-        let decay = if before != null && half_life != null { exp(exponent) } else { factor }
+        let decay = if before != null && half_life != null && variance { exp(exponent) } else { factor }
         let prior = decay * weight
         let discount_error = if before == null { 0.0 }
                              else if alpha != null { (1.0 - decay) - alpha }
                              else if span != null { span_error(span, decay) }
                              else { 0.0 }
-        let by_time = half_life != null && !variance
         var rise = EwmPair(high: 1.0, low: 0.0)
         var halved_first = 1.0
         var halved_second = 1.0

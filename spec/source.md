@@ -45,7 +45,8 @@ that is possible (STD-37).
 A source does not meet that: it sets its own next evaluation with each
 `yield`, and keeps its place from one `yield` to the next (SOURCE-1). It is
 a graph-style temporal function, and the preference does not apply to it.
-The module declares no value function. A value function over a time or a
+The module exports no value function. Its two private ones, `times_rise` and
+`not_passed`, check the times of `timed`. A value function over a time or a
 constant belongs where its subject does, and a program lifts it onto a
 source: a `const fn` of a `datetime` given `every(period: 1h)` is evaluated
 at each of its ticks (FN-6).
@@ -145,7 +146,11 @@ The rules are proposed.
   is the run's start, unless the source is in a part that starts later: a
   branch selected then, or a captured part that starts again (ERR-8). There
   an earlier value fails too. To start part way through a history, give the
-  entries from that time on.
+  entries from that time on. Where T publishes whole, as a scalar does, that is
+  enough. Where an entry is a change, as of a set, a dictionary, a list or a
+  struct, the first entry kept has to be the whole value at its time, written as
+  a change from nothing: the change alone loses what was held before. Of
+  `{1, 2}` and then 3 added, a start at the second entry gives `{1, 2, 3}`.
 
 A value at or after the run's end is not written, and is no failure
 (STDSOURCE-8).
@@ -239,12 +244,12 @@ STD-55). The graph does not know which it is. The program is in
 [replay_live](../tests/replay_live.hgl).
 
 ```hgl
-export feed quotes() -> atomic<Quote>
+export feed quotes() -> result<Quote, error>
 
-export fn exposure(const quantity: f64 = 100.0) -> f64 => worth(quotes(), quantity)
+export fn exposure(const quantity: f64 = 100.0) -> result<f64, error> => worth(quotes(), quantity)
 
 export adaptor quotes_replay{history: list<tuple<datetime, Quote>>} serves quotes {
-    quotes = timed<atomic<Quote>>(history)
+    quotes = known(timed<atomic<Quote>>(history))
 }
 
 export adaptor quotes_live serves quotes {
@@ -276,6 +281,11 @@ bind file_reader{file_name: "tests/data/quotes.csv"}
 
 run exposure()
 ```
+
+The feed gives a quote or an `err`, and `exposure` gives a failure on (STD-47,
+STD-58). `known` makes an `ok` of each quote of the history. `quote_of` makes an
+`err` of a file that cannot be read and of a line that is not `BID,ASK`. The end of
+the file gives nothing.
 
 `january_5` is a value function that gives the history. It is HGL source, so
 this back-test plays no file. Playing one, from the lines that `read_lines`

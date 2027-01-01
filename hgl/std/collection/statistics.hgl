@@ -116,6 +116,8 @@ const fn divisor(count: i64, ddof: i64) -> f64 {
 const fn with_product(parts: list<f64>, factor: f64, left: f64, right: f64) -> list<f64> {
     let product = left * right
     let low = product_error(left, right)
+    # A factor of 1 or -1 loses nothing. The split in product_error can overflow.
+    if factor == 1.0 || factor == -1.0 { return with_term(with_term(parts, factor * low), factor * product) }
     let high_part = factor * product
     let low_part = factor * low
     var found = with_term(parts, product_error(factor, low))

@@ -138,6 +138,9 @@ as a scalar does, it is the value. The list is held whole for the run. In the
 place of a live feed, in an adaptor of the same service, it makes a back-test
 of the graph that reads the feed.
 
+To start part way through a history of changes, as of a set, give as the first
+entry the whole value at that time. The change alone lacks what was held before.
+
 Type Args:
     T: The type of the result. It has a `delta<T>`. Write it: it cannot be
         inferred from `values`.
@@ -172,6 +175,9 @@ Examples:
         values: [(opening, 10), (opening + 3s, 20)],
     ) == [0s: 10, 3s: 20]
     ~~~
+
+Notes:
+    Holds: n values, the whole of `values`, for the run.
 
 Rules:
     STD-17, STDSOURCE-1, STDSOURCE-8, STDSOURCE-10, STDSOURCE-11, STDSOURCE-12

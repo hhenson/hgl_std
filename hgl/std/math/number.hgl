@@ -94,8 +94,13 @@ Adds a number to a sum that is held exactly.
 
 The sum is a list of parts, the smallest first, whose bits do not overlap. Each
 addition keeps what rounding took from it as a part of its own, so terms that
-cancel leave every digit of the rest. Start from an empty list, which is zero,
-and add the parts in order to read the sum as one `f64`.
+cancel leave every digit of the rest. Start from an empty list, which is zero.
+
+To read the sum as one `f64`, add the parts in order. That gives the nearest
+`f64`, except where the last addition meets a tie that a smaller part should
+decide: then it can give the other neighbour. The parts of 2^53, 1 and 2^-60 add
+up to 2^53, and 2^53 + 2 is nearer. Add the negated reading with `with_term` to
+get the parts of what it left out.
 On a connection, the function is lifted and evaluated at each tick of an input.
 
 The result is exact where the term and every sum along the way are below 1e300
@@ -114,6 +119,10 @@ Examples:
     assert with_term([1e20], 1.0) == [1.0, 1e20]
     assert with_term([1.0, 1e20], -1e20) == [1.0]
     ~~~
+
+Notes:
+    Holds: nothing. The parts are the caller's. Compare Python's `math.fsum`,
+    which gives only the total, rounded once.
 
 Rules:
     STD-17, STD-37, STDMATH-32

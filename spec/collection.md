@@ -285,8 +285,8 @@ Both operations are specified below and remain undeclared.
   and the failure comes where the lift is first given its collection.
 - **STDCOLLECTION-36.** Proposed. `{median_unbiased: false}` is for compatibility, where a program
   has to give the figures of NumPy: its default, and that of pandas, is another definition
-  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. As NumPy does, it rounds the product
-  `(n - 1) * q` to an `f64` before interpolating: of -1, 0, 1 and 2 a `q` of 0.3333333333333333
+  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. As NumPy 2.6.0 does, it rounds the
+  product `(n - 1) * q` to an `f64` before interpolating: of -1, 0, 1 and 2 a `q` of 0.3333333333333333
   gives 0.0. Many trading strategies are built on these
   libraries. That definition draws the tails toward the middle, most in small samples: of the
   numbers 1 to 20 a `q` of 0.05 gives 1.95 with it. New programs keep the default. The ends and

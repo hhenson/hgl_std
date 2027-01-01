@@ -92,7 +92,7 @@ test quantiles_of_members {
     assert quantile{q: 0.5}([0.0, smallest]) == 0.0
     assert quantile{q: 0.5}([-smallest, 0.0]) == 0.0
     assert quantile{q: 0.5}([smallest, 2.0 * smallest]) == 2.0 * smallest
-    # The share is 1/4, and 5/4 of the smallest number rounds down.
+    # The share is just below 1/4, and just below 5/4 of the smallest number rounds down.
     assert quantile{q: 0.39285714285714285}([smallest, 2.0 * smallest]) == smallest
 
     # Adjacent shares straddle the definition 8 clamp at 2 / 43.
@@ -191,6 +191,13 @@ test as_numpy_and_pandas {
     # Less q * low = 2^-1801 the sum is just below the tie, and rounds down.
     let high = 2.582249878086909e120
     assert quantile{q: 5e-324, median_unbiased: false}([1.4164235936814247e-219, high]) == 5e-324 * high
+    # For the members -a and b and q = a / b all cancels but a * a / b: 2^-900, which is
+    # below what is held beside the members, and 2^-1000 and 2^-1074, which lose
+    # no digit either. Half of 2^-1074 is a tie and rounds to zero.
+    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-6.223015277861142e-61, 3.273390607896142e150]) == 1.1830521861667747e-271
+    assert quantile{q: 1.90109156629516e-211, median_unbiased: false}([-4.909093465297727e-91, 2.5822498780869086e120]) == 9.332636185032189e-302
+    assert quantile{q: 1.1065809325636131e-221, median_unbiased: false}([-4.464794497196387e-103, 4.034765434510795e118]) == 5e-324
+    assert quantile{q: 5.5329046628180653e-222, median_unbiased: false}([-4.464794497196387e-103, 8.06953086902159e118]) == 0.0
     # 3q is 1 - 2^-54 and rounds to 1, which is the place of the second member.
     assert quantile{q: 0.3333333333333333, median_unbiased: false}([-1.0, 0.0, 1.0, 2.0]) == 0.0
     # The place is 1/2 - 2^-54, which leaves -2^-53 of the members -1 and 1.
@@ -203,8 +210,8 @@ test as_numpy_and_pandas {
     assert quantile{q: 0.25, median_unbiased: false}([1.0, 3.0]) == 1.5
     assert quantile{q: 0.75, median_unbiased: false}([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]) == 5.5
     assert quantile{q: 0.8, median_unbiased: false}([-3.0, 8.0, 0.5, 2.0, -1.0, 7.0, 4.0]) =={rel: 1e-15} 6.4
-    assert quantile{q: 0.05, median_unbiased: false}(twenty) =={rel: 1e-14} 1.95
-    assert quantile{q: 0.95, median_unbiased: false}(twenty) =={rel: 1e-14} 19.05
+    assert quantile{q: 0.05, median_unbiased: false}(twenty) == 1.9500000000000002
+    assert quantile{q: 0.95, median_unbiased: false}(twenty) == 19.05
     assert quantile{q: 0.05, median_unbiased: true}(twenty) == quantile{q: 0.05}(twenty)
     assert quantile{q: 0.5, median_unbiased: false}(four) == quantile{q: 0.5}(four)
     assert quantile{q: 0.0, median_unbiased: false}(four) == 1.0
