@@ -1,6 +1,6 @@
 module std_tests.math_number
 
-use std.math::{is_finite, is_nan, product_error}
+use std.math::{is_finite, is_nan, product_error, with_term}
 use std.stream::{cumulative_sum}
 
 /** The use case: only values that are numbers reach what follows. */
@@ -72,4 +72,26 @@ test product_errors {
     assert is_nan(product_error(nan, 1.0))
     assert is_nan(product_error(infinity, 1.0))
     assert eval lost(left: [3.0, 0.1], right: [10.0, _]) == [0.0, quarter]
+}
+
+fn grown(parts: list<f64>, term: f64) -> list<f64> => with_term(parts, term)
+
+/**
+`with_term` keeps each digit that an addition loses, drops what cancels and lifts.
+
+Rules:
+    STDMATH-32
+*/
+test sums_in_parts {
+    let none: list<f64> = []
+    assert with_term(none, 2.5) == [2.5]
+    assert with_term(none, 0.0) == none
+    assert with_term([1e20], 1.0) == [1.0, 1e20]
+    assert with_term([1.0, 1e20], 0.0) == [1.0, 1e20]
+    assert with_term([1.0, 1e20], -1e20) == [1.0]
+    assert with_term([2.5], -2.5) == none
+    # The larger number may be the term or the part. 2^53 + 1 is a tie and rounds to even.
+    assert with_term([1.0], 9007199254740992.0) == [1.0, 9007199254740992.0]
+    assert with_term([9007199254740992.0], 1.0) == [1.0, 9007199254740992.0]
+    assert eval grown(parts: [[1e20]], term: [1.0]) == [[1.0, 1e20]]
 }

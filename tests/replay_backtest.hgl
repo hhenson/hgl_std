@@ -1,0 +1,9 @@
+# The graph of std_tests.replay over the quotes of one day, in simulation.
+application std_tests.replay_backtest
+
+use std_tests.replay::{exposure, january_5, quotes_replay}
+
+inject run_config{start: @2026-01-05T08:00:00Z, length: 9h}
+bind quotes_replay{history: january_5()}
+
+eval exposure()

@@ -82,6 +82,19 @@ test quantiles_of_members {
     # The exact midpoint is half a minimum subnormal and rounds to zero.
     assert quantile{q: 0.5}([-2.2250738585072024e-308, 2.225073858507202e-308]) == 0.0
 
+    # With T = 2^54 and A = 5790342378047779 the share is 1/2 - 7/(3T), and the
+    # result -A T + (2A + 3) T (1/2 - 7/(3T)) = 3T/2 - 7(2A + 3)/3 is 1/3.
+    let wide = 18014398509481984.0
+    let count = 5790342378047779.0
+    assert quantile{q: 0.49999999999999994}([-count * wide, (count + 3.0) * wide]) == 1.0 / 3.0
+    # Half the smallest number is a tie and rounds to zero, and one and a half to two.
+    let smallest = 5e-324
+    assert quantile{q: 0.5}([0.0, smallest]) == 0.0
+    assert quantile{q: 0.5}([-smallest, 0.0]) == 0.0
+    assert quantile{q: 0.5}([smallest, 2.0 * smallest]) == 2.0 * smallest
+    # The share is 1/4, and 5/4 of the smallest number rounds down.
+    assert quantile{q: 0.39285714285714285}([smallest, 2.0 * smallest]) == smallest
+
     # Adjacent shares straddle the definition 8 clamp at 2 / 43.
     let first_finite = [
         0.0, infinity, infinity, infinity, infinity, infinity, infinity,
@@ -173,6 +186,15 @@ test as_numpy_and_pandas {
     let infinity = 1.0 / 0.0
     assert quantile{q: 0.25, median_unbiased: false}(four) == 1.75
     assert quantile{q: 0.0, median_unbiased: false}([0.0, infinity]) == 0.0
+    assert quantile{q: 0.5, median_unbiased: false}([0.0, 5e-324]) == 0.0
+    # The low member, 2^-727, is half a last digit of q * high = (1 + 2^-52) 2^-674.
+    # Less q * low = 2^-1801 the sum is just below the tie, and rounds down.
+    let high = 2.582249878086909e120
+    assert quantile{q: 5e-324, median_unbiased: false}([1.4164235936814247e-219, high]) == 5e-324 * high
+    # 3q is 1 - 2^-54 and rounds to 1, which is the place of the second member.
+    assert quantile{q: 0.3333333333333333, median_unbiased: false}([-1.0, 0.0, 1.0, 2.0]) == 0.0
+    # The place is 1/2 - 2^-54, which leaves -2^-53 of the members -1 and 1.
+    assert quantile{q: 0.49999999999999994, median_unbiased: false}([-1.0, 1.0]) == -1.1102230246251565e-16
     assert quantile{q: 1e-17, median_unbiased: false}([0.0, infinity]) == infinity
     assert quantile{q: 0.75, median_unbiased: false}(four) == 3.25
     assert quantile{q: 0.25, median_unbiased: false}(five) == 2.0

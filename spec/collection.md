@@ -173,7 +173,8 @@ program adds a candidate for a type of its own as the [library shape](library.md
   it holds its least number of values, as the list of what it holds, oldest first (FN-12).
 - **STDCOLLECTION-22.** Proposed. `mean` is the sum of the members over their number. Of no member
   it is NaN. Of members all equal to v it is exactly v. A NaN member makes it NaN, and infinite
-  members give what IEEE addition of the members gives.
+  members give what IEEE addition of the members gives. Of finite members it is the exact quotient
+  rounded once, a tie to even, whatever their order: the mean of 0.0 and 5e-324 is 0.0.
 - **STDCOLLECTION-23.** Proposed. `variance` is the sum of the squared distances of the members
   from their mean, over their number less `ddof`: 1 where it is not given, the sample variance, and
   0 for the population's. An empty collection, a divisor of zero or less, or a NaN or infinite
@@ -189,8 +190,8 @@ program adds a candidate for a type of its own as the [library shape](library.md
 - **STDCOLLECTION-26.** Proposed. Handle empty input and non-finite members under
   STDCOLLECTION-22 through STDCOLLECTION-24 before subtracting the first member. For `mean`,
   a NaN or a mixture of positive and negative infinity gives NaN. Infinities of just one sign
-  give that infinity. For finite members, add to the first member the sum of the differences
-  from it divided by the full count, including the first member's zero difference.
+  give that infinity. For finite members, hold the sum exactly
+  ([`with_term`](math.md#with_term)) and round once, at the division by the count.
   For the variance correction, square the sum of the distances. For the covariance
   correction, multiply the two sums of distances. Divide each correction by the member count
   and subtract it from the corresponding numerator (Chan, Golub and LeVeque, 1983).
@@ -275,14 +276,18 @@ Both operations are specified below and remain undeclared.
 - **STDCOLLECTION-34.** Proposed. Of no member it is NaN, and a NaN member makes it NaN (STD-21).
   An infinity is a member as any other: between a finite member and an infinite one the result is
   that infinity, and between the two infinities NaN. A result never lies outside the two members
-  it lies between, and equal neighbours give their value exactly.
+  it lies between, and equal neighbours give their value exactly. Between finite members the
+  interpolation between them at the place is exact and rounded once, a tie to even. The place
+  of STDCOLLECTION-33 is exact too. That of STDCOLLECTION-36 is rounded first.
 - **STDCOLLECTION-35.** Proposed. `q` is a setting with no default: `quantile{q: 0.95}(values)`.
   A `q` outside 0 to 1, a NaN among them, fails the call with `std.collection.quantile_range`,
   before the members are read. On a connection `q` is fixed when the graph is built (EXPR-14),
   and the failure comes where the lift is first given its collection.
 - **STDCOLLECTION-36.** Proposed. `{median_unbiased: false}` is for compatibility, where a program
   has to give the figures of NumPy: its default, and that of pandas, is another definition
-  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. Many trading strategies are built on these
+  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. As NumPy does, it rounds the product
+  `(n - 1) * q` to an `f64` before interpolating: of -1, 0, 1 and 2 a `q` of 0.3333333333333333
+  gives 0.0. Many trading strategies are built on these
   libraries. That definition draws the tails toward the middle, most in small samples: of the
   numbers 1 to 20 a `q` of 0.05 gives 1.95 with it. New programs keep the default. The ends and
   the median are the same under both, and STDCOLLECTION-34 and 35 hold for both.
@@ -353,5 +358,6 @@ bound for each dictionary traversal. Compare Python `math.fsum` by purpose.
 ## Core boundary
 
 `std.collection` uses core's deltas, arithmetic, comparisons and collection
-operations. Its statistics also use [`std.math`'s `product_error`](math.md#product_error).
+operations. Its statistics also use [`std.math`'s `product_error`](math.md#product_error) and
+[`with_term`](math.md#with_term).
 These operations need no native (STD-2).

@@ -14,9 +14,10 @@ fn first_of(words: dict<i64, str>) -> str {
     when modified(words) { for key, one in delta_value(words).updated { return one } }
 }
 
-# One connection comes in. At its pause a piece is on its way, and then the other side breaks it:
-# the error and the removal come while it is paused.
-fn broken(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+# One connection comes in. At its pause a piece is on its way. The other side breaks the connection
+# `wait` after the pause, or after the close if `at_close`: first the error comes, and `wait` later
+# the removal.
+fn broken(commands: atomic<TcpCommands>, const at_close: bool, const wait: duration) -> dict<i64, TcpEvent> {
     inject out, scheduler
     state step: i64 = 0
     when modified(commands) {
@@ -26,23 +27,24 @@ fn broken(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         }
         if has(commands.pause, 1) {
             out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
-            schedule(scheduler, 1us)
+            if !at_close { schedule(scheduler, wait) }
         }
+        if at_close && has(commands.close, 1) { schedule(scheduler, wait) }
     }
     when scheduled() {
         step += 1
         if step == 1 {
             out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(
                 received: err(error(message: "reset", code: "std.socket.read")), pressure: false)})
-            schedule(scheduler, 1us)
+            schedule(scheduler, wait)
         } else {
             out = delta<dict<i64, TcpEvent>>(removed: {1,})
         }
     }
 }
 
-adaptor breaks serves tcp_channel {
-    tcp_channel = broken(tcp_channel.send)
+adaptor breaks{at_close: bool, wait: duration} serves tcp_channel {
+    tcp_channel = broken(tcp_channel.send, at_close, wait)
 }
 
 fn heard_by_handlers(on: atomic<TcpAddress>, hold: bool) -> str =>
@@ -60,7 +62,7 @@ Rules:
 */
 test a_paused_handler_gets_the_piece_and_the_error_behind_it {
     bind tcp_service
-    bind breaks
+    bind breaks{at_close: false, wait: 1us}
     assert eval heard_by_handlers(on: [0us: HERE], hold: [0us: true, 50us: false]) == [500us: "a !std.socket.read"]
 }
 
@@ -92,39 +94,8 @@ Rules:
 */
 test a_paused_stream_that_is_closed_goes {
     bind tcp_service
-    bind breaks
+    bind breaks{at_close: false, wait: 1us}
     assert eval open_streams(on: [0us: HERE], tick: [50us: true]) == [1us: 1, 52us: 0]
-}
-
-# A piece is on its way at the pause. Long after the close the other side breaks the
-# connection, and the removal comes later still.
-fn slow_to_close(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
-    inject out, scheduler
-    state step: i64 = 0
-    when modified(commands) {
-        for on in commands.listen {
-            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(
-                attempt: commands.attempt, accepted: TcpAccepted(peer: THERE, on: on), pressure: false)})
-        }
-        if has(commands.pause, 1) {
-            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
-        }
-        if has(commands.close, 1) { schedule(scheduler, 10us) }
-    }
-    when scheduled() {
-        step += 1
-        if step == 1 {
-            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(
-                received: err(error(message: "reset", code: "std.socket.read")), pressure: false)})
-            schedule(scheduler, 10us)
-        } else {
-            out = delta<dict<i64, TcpEvent>>(removed: {1,})
-        }
-    }
-}
-
-adaptor closes_late serves tcp_channel {
-    tcp_channel = slow_to_close(tcp_channel.send)
 }
 
 fn holding_and_closing(stream: TcpStream, hold: bool, tick: signal) -> str {
@@ -147,7 +118,7 @@ Rules:
 */
 test a_close_drops_what_waited {
     bind tcp_service
-    bind closes_late
+    bind breaks{at_close: true, wait: 10us}
     assert eval heard_after_close(on: [0us: HERE], hold: [0us: true, 50us: false], tick: [50us: true]) == []
     assert eval heard_after_close(on: [0us: HERE], hold: [0us: true, 60us: false], tick: [50us: true]) == []
     assert eval heard_after_close(on: [0us: HERE], hold: [0us: true, 50us: false], tick: [90us: true]) == [52us: "a"]

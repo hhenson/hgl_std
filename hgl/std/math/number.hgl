@@ -88,3 +88,47 @@ export const fn product_error(left: f64, right: f64) -> f64 {
     let remainder = ((product - high_left * high_right) - low_left * high_right) - high_left * low_right
     return low_left * low_right - remainder
 }
+
+/**
+Adds a number to a sum that is held exactly.
+
+The sum is a list of parts, the smallest first, whose bits do not overlap. Each
+addition keeps what rounding took from it as a part of its own, so terms that
+cancel leave every digit of the rest. Start from an empty list, which is zero,
+and add the parts in order to read the sum as one `f64`.
+On a connection, the function is lifted and evaluated at each tick of an input.
+
+The result is exact where the term and every sum along the way are below 1e300
+in size. A zero part is left out. A NaN or an infinity gives no usable parts.
+
+Args:
+    parts: The sum so far, as this function gave it, or an empty list.
+    term: The number to add.
+
+Returns:
+    The parts of the new sum.
+
+Examples:
+    ~~~hgl
+    # One is lost beside 1e20, and is kept as a part.
+    assert with_term([1e20], 1.0) == [1.0, 1e20]
+    assert with_term([1.0, 1e20], -1e20) == [1.0]
+    ~~~
+
+Rules:
+    STD-17, STD-37, STDMATH-32
+*/
+export const fn with_term(parts: list<f64>, term: f64) -> list<f64> {
+    var kept: list<f64> = []
+    var carried = term
+    for piece in parts {
+        # The rounding error of the sum, whichever of the two is larger (Shewchuk, 1997).
+        let next = carried + piece
+        let added = next - carried
+        let lost = (carried - (next - added)) + (piece - added)
+        if lost != 0.0 { append(kept, lost) }
+        carried = next
+    }
+    if carried != 0.0 { append(kept, carried) }
+    return kept
+}
