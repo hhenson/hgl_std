@@ -1,6 +1,6 @@
 module std.collection part statistics
 
-use std.math::{is_finite, is_nan, product_error}
+use std.math::{is_finite, is_nan, product_error, with_term}
 
 # NaN has no literal (NUM-3).
 const fn no_number() -> f64 => 0.0 / 0.0
@@ -15,96 +15,100 @@ const fn addition_error(total: f64, term: f64, next: f64) -> f64 {
     return (term - next) + total
 }
 
-# A product less a number near it, with the product's rounding error restored
-# after the subtraction. The sign is that of the exact difference.
-const fn product_less(left: f64, right: f64, less: f64) -> f64 {
-    return (left * right - less) + product_error(left, right)
+# The parts of a sum times a power of two.
+const fn scaled_by(parts: list<f64>, factor: f64) -> list<f64> {
+    var scaled: list<f64> = []
+    for piece in parts { append(scaled, piece * factor) }
+    return scaled
 }
 
-# Recover the low bits lost at each addition before dividing by the count.
-const fn average_offsets(values: list<f64>, origin: f64, scale: f64) -> f64 {
-    var total = 0.0
-    var errors: list<f64> = []
-    var unscaled_remainder = 0.0
-    for value in values {
-        let scaled = value / scale
-        # Recover scaling roundoff in the original units, including values
-        # that rounded up from the subnormal range to the smallest normal.
-        if scale != 1.0 && magnitude(scaled) <= 2.2250738585072014e-308 {
-            unscaled_remainder += value - scaled * scale
-        }
-        let offset = scaled - origin
-        let next = total + offset
-        if !is_finite(next) { return next }
-        # Only inexact additions need a pass over the nonoverlapping parts.
-        let lost = addition_error(total, offset, next)
-        if lost != 0.0 { errors = with_term(errors, lost) }
-        total = next
+# An exact sum over a divisor, rounded once to 53 bits with a tie to even.
+const fn nearest_quotient(parts: list<f64>, divided_by: f64) -> f64 {
+    let near = total_of(parts) / divided_by
+    let rest = with_product(parts, -1.0, near, divided_by)
+    let step = total_of(rest) / divided_by
+    let found = near + step
+    # Only where near + step is a tie can the digits that step lost decide.
+    let off = addition_error(near, step, found)
+    let beyond = found + 2.0 * off
+    if off != 0.0 && beyond - found == 2.0 * off {
+        let side = total_of(with_product(rest, -1.0, step, divided_by))
+        if (side > 0.0 && off > 0.0) || (side < 0.0 && off < 0.0) { return beyond }
     }
-    # Cancel across all parts before dividing, so even a subnormal sum
-    # gets a single rounding at division.
-    let combined = if len(errors) == 0 { total } else { total_of(with_term(errors, total)) }
-    let count = convert<f64>(len(values))
-    if scale != 1.0 {
-        if unscaled_remainder != 0.0 {
-            let restored = combined * scale
-            if is_finite(restored) { return (restored + unscaled_remainder) / count }
-        }
-        return combined * (scale / count)
-    }
-    return combined / count
+    return found
 }
 
+# An exact sum over a divisor and over units, a power of two, rounded once.
+# The units lift a result below the normal range to where its digits are kept.
+const fn quotient_of(parts: list<f64>, divided_by: f64, units: f64) -> f64 {
+    let found = nearest_quotient(parts, divided_by)
+    let normal = 2.2250738585072014e-308 * units
+    if found == 0.0 || magnitude(found) >= normal { return found / units }
+    # Beside the smallest normal number the last digit is the smallest subnormal,
+    # so the exact sum is rounded there and not a second time by the division.
+    let bias = if found < 0.0 { -normal } else { normal }
+    let rounded = (nearest_quotient(with_product(parts, 1.0, bias, divided_by), divided_by) - bias) / units
+    if rounded == 0.0 && found < 0.0 { return -0.0 }
+    return rounded
+}
+
+# A value in units. Beside a large one a tiny value decides only a tie, so where
+# the units or a later product would lose it, a small value of its sign stands in.
+const fn in_units(value: f64, units: f64) -> f64 {
+    let scaled = value * units
+    if value == 0.0 || magnitude(scaled) >= 1e-270 { return scaled }
+    return if value < 0.0 { -1e-270 } else { 1e-270 }
+}
+
+# The exact sum over the count, rounded once, so the order does not matter.
+# Members from 1e270 are summed apart in units of 2^64, where no sum overflows.
 const fn mean_of(values: list<f64>) -> f64 {
     if len(values) == 0 { return no_number() }
-    let first = values[0]
     var nonfinite = 0.0
-    var origin = first
+    # Members that are all -0.0 keep their sign.
+    var total = -0.0
+    var errors: list<f64> = []
+    var large: list<f64> = []
     for value in values {
-        if is_finite(value) {
-            # For mixed signs, shifting to zero preserves small members.
-            if (first >= 0.0 && value < 0.0) || (first <= 0.0 && value > 0.0) {
-                origin = 0.0
-            }
-        } else {
+        if !is_finite(value) {
             nonfinite += value
+        } else if magnitude(value) >= 1e270 {
+            large = with_term(large, value * 5.421010862427522e-20)
+            total += 0.0
+        } else {
+            let next = total + value
+            # Only inexact additions need a pass over the parts.
+            let lost = addition_error(total, value, next)
+            if lost != 0.0 { errors = with_term(errors, lost) }
+            total = next
         }
     }
     if !is_finite(nonfinite) { return nonfinite }
-    let offset = average_offsets(values, origin, 1.0)
-    if offset == 0.0 { return origin }
-    let average = origin + offset
-    if is_finite(average) { return average }
-
-    # Halve the terms only as much as needed. Normalizing by the largest
-    # member can erase small terms that survive cancellation of large ones.
-    var scale = 2.0
-    for attempt in 0..<64 {
-        let scaled_average = average_offsets(values, 0.0, scale)
-        if is_finite(scaled_average) { return scaled_average }
-        scale *= 2.0
+    let count = convert<f64>(len(values))
+    var parts = with_term(errors, total)
+    if magnitude(total_of(large)) >= 1e250 {
+        var tiny = 0.0
+        for piece in parts {
+            if magnitude(piece) < 1.0 {
+                tiny += piece
+            } else {
+                large = with_term(large, piece * 5.421010862427522e-20)
+            }
+        }
+        large = with_term(large, in_units(tiny, 5.421010862427522e-20))
+        return quotient_of(large, count, 5.421010862427522e-20)
     }
-    return no_number()
+    # The large members cancel, so their sum fits beside the others.
+    for piece in large { parts = with_term(parts, piece * 18446744073709551616.0) }
+    if len(parts) == 0 { return if total == 0.0 { total } else { 0.0 } }
+    # 2^900 keeps a small sum clear of the subnormal range.
+    let units = if magnitude(total_of(parts)) < 1.0 { 8.452712498170644e270 } else { 1.0 }
+    return quotient_of(scaled_by(parts, units), count, units)
 }
 
 const fn divisor(count: i64, ddof: i64) -> f64 {
     if ddof < 0 { return convert<f64>(count) - convert<f64>(ddof) }
     return convert<f64>(count - ddof)
-}
-
-# Add a term to a sum held exactly, as parts that do not overlap and grow in
-# size (Shewchuk, 1997).
-const fn with_term(parts: list<f64>, term: f64) -> list<f64> {
-    var kept: list<f64> = []
-    var carried = term
-    for piece in parts {
-        let next = carried + piece
-        let lost = addition_error(carried, piece, next)
-        if lost != 0.0 { append(kept, lost) }
-        carried = next
-    }
-    if carried != 0.0 { append(kept, carried) }
-    return kept
 }
 
 # Add factor * left * right to a sum held exactly.
@@ -193,9 +197,7 @@ const fn exact_moment(left: list<f64>, right: list<f64>, count: f64) -> f64 {
         # Otherwise it fits in the units of the next level.
         settled = level == 0 || magnitude(total_of(parts)) > 1e60
         if !settled {
-            var lowered: list<f64> = []
-            for piece in parts { append(lowered, piece * 5.260135901548374e210) }
-            parts = lowered
+            parts = scaled_by(parts, 5.260135901548374e210)
             level = level - 1
         }
     }

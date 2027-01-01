@@ -2,34 +2,34 @@ module std.collection part quantile
 
 use std.math::{is_finite, product_error}
 
+# How far a place lies past a member, times divisor: exactly share + residual.
 struct QuantileOffset {
     share: f64
     residual: f64
+    divisor: f64
 }
 
-# The residual is signed in the direction of increasing rank. Restore it
-# together with the product error after cancellation at the nearer member.
+# With the offset as a fraction N / D from the nearer member, the result is
+# (D * nearer + N * (high - low)) / D. The sum is exact and is rounded once.
 const fn between(low: f64, high: f64, offset: QuantileOffset) -> f64 {
-    let share = offset.share
-    let along = if share < 0.0 { 1.0 + share } else { share }
-    let rest = if share < 0.0 { -share } else { 1.0 - share }
-    if along <= 0.0 || low == high { return low }
-    if rest <= 0.0 { return high }
-    # Sum across zero before halving so subnormal products round only once.
-    if along == 0.5 && offset.residual == 0.0 && low < 0.0 && high > 0.0 { return (low + high) * 0.5 }
-    if !is_finite(low) || !is_finite(high) { return low * rest + high * along }
-    # Halve finite endpoints when their distance exceeds the finite range.
-    # Both endpoints then participate in the same compensated interpolation.
-    let units = if is_finite(high - low) { 1.0 } else { 2.0 }
-    let left = low / units
-    let right = high / units
-    let step = right - left
-    let base = if share < 0.0 { right } else { left }
-    let found = base + share * step
-    # Leave room for the 27-bit split in product_error.
-    let scale = if step >= 1e300 { 4294967296.0 } else { 1.0 }
-    let lost = product_error(share, step / scale) * scale + offset.residual * step
-    return (found + (lost + share * addition_error(right, -left, step))) * units
+    if low == high { return low }
+    if !is_finite(low) || !is_finite(high) { return low + high }
+    let size = if magnitude(low) > magnitude(high) { magnitude(low) } else { magnitude(high) }
+    # The units are 2^-64, 1, 2^500 and 2^1000. They keep the products of the
+    # larger member, and what rounding takes from them, in the normal range.
+    let units = if size >= 1e270 { 5.421010862427522e-20 }
+                else if size >= 1e120 { 1.0 }
+                else if size >= 1e-30 { 3.273390607896142e150 }
+                else { 1.0715086071862673e301 }
+    let left = in_units(low, units)
+    let right = in_units(high, units)
+    let nearer = if offset.share < 0.0 { right } else { left }
+    var parts = with_product([], offset.divisor, nearer, 1.0)
+    for along in [offset.residual, offset.share] {
+        parts = with_product(parts, 1.0, along, right)
+        parts = with_product(parts, -1.0, along, left)
+    }
+    return quotient_of(parts, offset.divisor, units)
 }
 
 # How far the place of q lies past a member, both counted from zero.
@@ -37,19 +37,18 @@ const fn between(low: f64, high: f64, offset: QuantileOffset) -> f64 {
 # cannot hide on which side of the member it lies.
 const fn unbiased_offset(count: f64, q: f64, member: f64) -> QuantileOffset {
     let factor = 3.0 * count + 1.0
-    let place = 3.0 * member + 2.0
-    let difference = factor * q - place
+    let difference = factor * q - (3.0 * member + 2.0)
     let low = product_error(factor, q)
-    let numerator = difference + low
-    let share = numerator / 3.0
-    let remainder = addition_error(difference, low, numerator) - product_less(share, 3.0, numerator)
-    return QuantileOffset(share: share, residual: remainder / 3.0)
+    let share = difference + low
+    return QuantileOffset(share: share, residual: addition_error(difference, low, share), divisor: 3.0)
 }
 
 # Definition 7 rounds its place as NumPy does. For q below 1 the rounded
 # product stays below count - 1.
 const fn numpy_offset(count: f64, q: f64, member: f64) -> QuantileOffset {
-    return QuantileOffset(share: (count - 1.0) * q - member, residual: 0.0)
+    let place = (count - 1.0) * q
+    let share = place - member
+    return QuantileOffset(share: share, residual: addition_error(place, -member, share), divisor: 1.0)
 }
 
 const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f64) -> QuantileOffset) -> f64
@@ -61,7 +60,8 @@ const fn quantile_of(values: list<f64>, q: f64, offset_of: const fn(f64, f64, f6
     let order = ascending_positions(values)
     let count = convert<f64>(n)
     # Measure from the nearest member, where the side of the place matters.
-    var nearest: i64 = convert<i64>(offset_of(count, q, 0.0).share + 0.5, rounding: .floor)
+    let start = offset_of(count, q, 0.0)
+    var nearest: i64 = convert<i64>(start.share / start.divisor + 0.5, rounding: .floor)
     if nearest < 0 { nearest = 0 }
     if nearest > n - 1 { nearest = n - 1 }
     let offset = offset_of(count, q, convert<f64>(nearest))

@@ -226,6 +226,9 @@ not, it is silent.
   range, the update uses a fixed number of `f64` values per tick (West, 1979) and agrees with the
   weighted sums written out to a relative 1e-12, subject to rounding at the limits of the result
   type. A corrected variance that exceeds the finite result range gives positive infinity.
+  With `half_life`, weights of `ewm_mean` that are whole half-lives apart have their exact ratio.
+  Any other is within a relative 1e-29, so samples at such times that cancel to less than about
+  1e-17 of their size can leave a larger error.
 - **STDSTREAM-27.** Proposed. Exactly one of `alpha`, `span` and `half_life` is given, with
   `0 < alpha <= 1`, finite `span >= 1`, or `half_life > 0s`. Otherwise the call fails when the graph is
   built, with `std.stream.ewm_decay`.

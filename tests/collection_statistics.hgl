@@ -142,6 +142,21 @@ test numerical_range {
     # The three remaining units divided by five round to one unit.
     assert mean([1.0, smallest, -1.0, smallest, smallest]) == smallest
     assert mean([1e308, 1e308, -1e308, -1e308, smallest, smallest, smallest, smallest, smallest]) == smallest
+    # Half the smallest number is a tie and rounds to zero in either order, and
+    # one and a half to two.
+    assert mean([smallest, 0.0]) == 0.0
+    assert mean([0.0, smallest]) == 0.0
+    assert mean([smallest, 2.0 * smallest]) == 2.0 * smallest
+    assert mean([2.0 * smallest, smallest]) == 2.0 * smallest
+    # The first two are (2^53 - 1) 2^971 and (2^53 - 2) 2^971. A quarter of their sum
+    # is halfway between the halves of the two, so the smallest number decides.
+    let greatest = 1.7976931348623157e308
+    let below = 1.7976931348623155e308
+    assert mean([greatest, below, 0.0, smallest]) == greatest / 2.0
+    assert mean([-smallest, below, 0.0, greatest]) == below / 2.0
+    # Members that are all -0.0 give -0.0, and a cancelled sum gives 0.0.
+    assert 1.0 / mean([-0.0, -0.0]) == -1.0 / 0.0
+    assert 1.0 / mean([1e300, -1e300]) == 1.0 / 0.0
     # Halving the positive boundary term rounds it up to smallest_normal.
     let boundary = 2.0 * smallest_normal
     assert mean([
