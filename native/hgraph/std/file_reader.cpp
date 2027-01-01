@@ -373,6 +373,11 @@ FileReader::~FileReader() {
     if (run_->thread.joinable()) run_->thread.join();
 }
 
+void FileReader::read_here(FileReaderOptions options, FileOutput& output) {
+    options.follow = false;
+    Run(std::move(options), output).read();
+}
+
 void FileReader::start() {
     if (run_->thread.joinable()) run_->thread.join();
     run_->stopping = false;  // no other thread is there to read it

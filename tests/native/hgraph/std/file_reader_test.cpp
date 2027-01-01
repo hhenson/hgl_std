@@ -22,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -344,6 +345,30 @@ void check_1_read_once() {
         CHECK((read_once(options).given == Given{"[connected]", "ok a", "ok \xE2\x82\xAC",
                                                  "ok last", "end", "[not_connected]"}));
     }
+}
+
+// For `read_lines` (STDFILE-14, STDFILE-15): all on the caller's thread, and `follow` is
+// not used.
+void read_on_the_callers_thread() {
+    const Folder folder;
+    const auto name = folder.file("events");
+    const auto read = [](FileReaderOptions options) {
+        Signal over;
+        Trace trace(over);
+        const auto caller = std::this_thread::get_id();
+        trace.on_line = [caller](std::string_view) { CHECK(std::this_thread::get_id() == caller); };
+        options.follow = true;
+        FileReader::read_here(std::move(options), trace);
+        return Read{trace.given, trace.message};
+    };
+    write(name, "a\r\n\nb");
+    CHECK((read(named(name)).given == Given{"[connected]", "ok a", "ok ", "ok b", "end", "[not_connected]"}));
+    CHECK(!is_open(name));
+    write(name, "a\n\xFF\nb\n");
+    const Read bad = read(named(name));
+    CHECK((bad.given == Given{"[connected]", "ok a", "err std.file.encoding"}));
+    CHECK(bad.message == "line 2 of " + name + " is not UTF-8");
+    CHECK((read(named(folder.file("none"))).given == Given{"err std.file.open"}));
 }
 
 void failure_to_open() {
@@ -1034,6 +1059,7 @@ int main() {
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
+    read_on_the_callers_thread();
     failure_to_open();
     failure_to_read();
     checks_2_to_6_follow();

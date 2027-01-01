@@ -1,6 +1,7 @@
 module std_tests.file
 
-use std.file::{file_input, file_lines, file_service}
+use std.file::{file_input, file_lines, file_service, read_lines}
+use std.file as module_file
 
 # STDFILE-13: an adaptor of HGL stands in for the native reader. What it gives
 # reaches the channel's call one smallest step later (CSVC-12).
@@ -26,6 +27,26 @@ fn code_of(line: result<str?, error>) -> str? {
 }
 
 fn codes() -> str? => code_of(file_lines())
+
+# The lines, or the code of the failure and its message.
+const fn lines_of(read: result<list<str>, error>) -> list<str> {
+    if is_ok(read) { return read.value }
+    let code = code_in(read)
+    return if code != null { [code, read.error.message] } else { [read.error.message] }
+}
+
+const fn code_in(read: result<list<str>, error>) -> str? {
+    if is_ok(read) { return null }
+    return read.error.code
+}
+
+fn named_lines(file_name: str) -> list<str> => lines_of(read_lines(file_name))
+
+# Rejection case: the native is private.
+const fn read_unchecked(file_name: str) -> bool {
+    # expect-error(module, "import.private")
+    return module_file::read_file_lines(file_name, 0).code == null
+}
 
 /**
 Each line ticks, one equal to the line before and a blank one too.
@@ -70,4 +91,52 @@ test a_failure_has_a_code {
     bind file_service
     bind scripted{lines: [ok("a"), err(error(code: "std.file.encoding", message: "line 2 is not UTF-8"))]}
     assert eval codes() == [2.001ms: "std.file.encoding"]
+}
+
+/**
+Every line of the file, by the line rules of `file_lines`.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-2, STDFILE-14
+*/
+test read_lines_gives_every_line {
+    assert lines_of(read_lines("tests/data/lines.txt")) == ["a", "a", "", "b"]
+    assert lines_of(read_lines("tests/data/empty.txt")) == []
+}
+
+/**
+A failure is a value with the code of `file_lines`, names the file and the
+line, and gives none of the lines before it.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-8, STDFILE-15
+*/
+test read_lines_gives_a_failure_as_a_value {
+    assert code_in(read_lines("tests/data/absent.txt")) == "std.file.open"
+    assert code_in(read_lines("tests/data")) == "std.file.open"
+    assert lines_of(read_lines("tests/data/not_utf8.txt")) ==
+        ["std.file.encoding", "line 2 of tests/data/not_utf8.txt is not UTF-8"]
+    assert lines_of(read_lines{max_line_length: 0}("tests/data/lines.txt")) ==
+        ["std.file.line_length", "line 1 of tests/data/lines.txt is longer than 0 bytes"]
+    assert code_in(read_lines{max_line_length: -1}("tests/data/lines.txt")) == "std.file.line_length"
+}
+
+/**
+On a connection the file is read at each tick of its name, an equal one too.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-16
+*/
+test read_lines_reads_at_each_tick {
+    assert eval named_lines(file_name: ["tests/data/empty.txt", _, "tests/data/lines.txt", "tests/data/lines.txt"]) ==
+        [[], _, ["a", "a", "", "b"], ["a", "a", "", "b"]]
 }

@@ -83,11 +83,11 @@ Examples:
     adaptor scripted_file serves file_input {
         file_input = lines_then_end()
     }
-    fn read_lines() -> result<str?, error> => file_lines()
+    fn read_file() -> result<str?, error> => file_lines()
 
     bind scripted_file
     bind file_service
-    assert eval read_lines() == [1.001ms: ok("ready"), 2.001ms: ok(null)]
+    assert eval read_file() == [1.001ms: ok("ready"), 2.001ms: ok(null)]
     ~~~
 
 Rules:
@@ -165,4 +165,49 @@ Rules:
 */
 export adaptor file_service serves file_lines {
     file_lines = file_input()
+}
+
+/**
+Every line of a file, read where it is called.
+
+Called before the run, as for a constant or a setting, its lines are a
+constant of the run. On a connection the file is read again, and the run
+waits for it, at each tick of an input. For a file that grows, and for lines
+that arrive one by one, use `file_lines`.
+
+Options:
+    - `max_line_length`: Maximum bytes per line, excluding LF and any CR
+      immediately before it. Defaults to 1,048,576. A negative limit counts as zero.
+
+Args:
+    file_name: The file to read.
+
+Returns:
+    `ok(lines)`, which is empty for an empty file, or `err(e)` with the code
+    that `file_lines` gives. The message names the file, and the line where
+    one is at fault. No line is given with a failure.
+
+Ticks:
+    At each tick of an input once all are valid. An equal result ticks again.
+
+Validity:
+    `file_name` and the setting must be valid.
+
+Examples:
+    ~~~hgl
+    let lines = read_lines("no-such-directory/prices.csv")
+    assert is_err(lines) && lines.error.code == "std.file.open"
+    ~~~
+
+Notes:
+    Holds: nothing. Compare Python's `readlines`, which keeps the line ends.
+
+Rules:
+    STD-56, STDFILE-2, STDFILE-14, STDFILE-15, STDFILE-16
+*/
+export const fn read_lines{max_line_length: i64 = 1_048_576}(file_name: str) -> result<list<str>, error> {
+    let read = read_file_lines(file_name, max_line_length)
+    let code = read.code
+    if code != null { return err(error(code: code, message: read.message)) }
+    return ok(read.lines)
 }

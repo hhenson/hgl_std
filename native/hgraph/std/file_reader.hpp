@@ -68,6 +68,10 @@ public:
     // Stops, and waits for the thread. The output must not hold `line` back by then.
     ~FileReader();
 
+    // Reads a file once, on the caller's thread, and returns when `output` has its end or
+    // its failure. `options.follow` is not used. For std.file's `read_lines`.
+    static void read_here(FileReaderOptions options, FileOutput& output);
+
     FileReader(const FileReader&) = delete;
     FileReader& operator=(const FileReader&) = delete;
 

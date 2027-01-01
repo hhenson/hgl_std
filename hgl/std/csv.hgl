@@ -1,0 +1,306 @@
+/** Lines of comma-separated values: one line to its fields and back, and a struct as a line. */
+module std.csv
+
+errors {
+    /**
+    A quoted field does not close, or has text between its closing quote and the next separator.
+
+    Examples:
+        ~~~hgl
+        let fields = csv_fields("7,\"ABC")
+        assert is_err(fields) && fields.error.code == "std.csv.quote"
+        ~~~
+
+    Rules:
+        STD-21, STDCSV-4
+    */
+    "std.csv.quote",
+    /**
+    The settings cannot divide a line: `separator` and `quote` are each one
+    character, differ, and are no CR or LF.
+
+    Examples:
+        ~~~hgl
+        const fn joined(separator: str) -> str => csv_line{separator: separator}(["a", "b"])
+        assert raises("std.csv.setting") { joined("") }
+        ~~~
+
+    Rules:
+        STD-21, STD-58, STDCSV-2
+    */
+    "std.csv.setting",
+}
+
+const fn csv_settings(separator: str, quote: str) -> bool =>
+    len(separator) == 1 && len(quote) == 1 && separator != quote &&
+        separator != "\n" && separator != "\r" && quote != "\n" && quote != "\r"
+
+/**
+The fields of one line, in order.
+
+A field that starts with a quote keeps the separators inside it, and two
+quotes inside it are one. Any other field is taken as written, its white
+space and quotes included.
+
+Options:
+    - `separator`: The one character between two fields. Defaults to a comma.
+    - `quote`: The one character around a quoted field. Defaults to `"`.
+
+Args:
+    line: The line, without its line end.
+
+Returns:
+    `ok(fields)`, which is `[""]` for an empty line, or `err(e)`. For the code
+    `std.csv.quote` the message gives the field's position, counted from 1,
+    its text and the line. Settings that cannot divide a line give
+    `std.csv.setting`.
+
+Ticks:
+    At each tick of an input once all are valid. An equal result ticks again.
+
+Validity:
+    `line` and the settings must be valid.
+
+Examples:
+    ~~~hgl
+    let fields = csv_fields("7,\"a,\"\"b\"\"\",")
+    assert is_ok(fields) && fields.value == ["7", "a,\"b\"", ""]
+    ~~~
+
+Notes:
+    Holds: nothing. Compare Python's `csv.reader`, which takes text after a
+    closing quote into the field.
+
+Rules:
+    STDCSV-2, STDCSV-3, STDCSV-4, STDCSV-6
+*/
+export const fn csv_fields{separator: str = ",", quote: str = "\""}(line: str) -> result<list<str>, error>
+    expect csv_settings(separator, quote) raises "std.csv.setting"
+{
+    let split = split_fields(line, separator, quote)
+    let problem = split.problem
+    if problem != null { return err(error(code: "std.csv.quote", message: problem)) }
+    return ok(split.fields)
+}
+
+/**
+One line of `fields`, without a line end.
+
+A field is quoted where it holds the separator, the quote, a CR or an LF, and
+a quote inside it is written twice. `csv_fields` with the same settings gives
+the fields back.
+
+Options:
+    - `separator`: The one character between two fields. Defaults to a comma.
+    - `quote`: The one character around a quoted field. Defaults to `"`.
+
+Args:
+    fields: The fields, in order.
+
+Returns:
+    The line. No field and one empty field both give an empty line.
+
+Ticks:
+    At each tick of an input once all are valid. An equal result ticks again.
+
+Validity:
+    `fields` and the settings must be valid.
+
+Raises:
+    - `std.csv.setting`: A setting is not one character, or the two are equal.
+
+Examples:
+    ~~~hgl
+    assert csv_line(["7", "a,b", ""]) == "7,\"a,b\","
+    assert csv_line{separator: "|"}(["7", "a,b"]) == "7|a,b"
+    ~~~
+
+Notes:
+    Holds: nothing. Compare Python's `csv.writer`.
+
+Rules:
+    STDCSV-2, STDCSV-5, STDCSV-6
+*/
+export const fn csv_line{separator: str = ",", quote: str = "\""}(fields: list<str>) -> str
+    expect csv_settings(separator, quote) raises "std.csv.setting"
+    => join_fields(fields, separator, quote)
+
+/**
+The text of one field, before any quoting.
+
+A program adds a candidate for a type of its own.
+
+Type Args:
+    T: The type of the value.
+
+Args:
+    value: The value to write.
+
+Returns:
+    The text.
+
+Ticks:
+    For the library's candidates, at each tick of `value`. An equal result ticks again.
+
+Validity:
+    `value` must be valid for the library's candidates.
+
+Examples:
+    ~~~hgl
+    assert csv_text(101.5) == "101.5"
+    assert csv_text("a,b") == "a,b"
+    let none: i64? = null
+    assert csv_text(none) == ""
+    ~~~
+
+Rules:
+    STD-17, STDCSV-7, STDCSV-8
+*/
+export operator csv_text<T>(value: T) -> str
+
+/**
+A scalar as `format` writes it with no specifier (FMT-5): a text as it is, a
+number in its shortest form, a date or a time in ISO 8601.
+
+Examples:
+    ~~~hgl
+    assert csv_text(true) == "true"
+    assert csv_text(@2026-03-01) == "2026-03-01"
+    ~~~
+
+Rules:
+    STDCSV-7
+*/
+impl const fn csv_text<T>(value: T) -> str
+    requires T in {str, bool, i64, f64, date, time, datetime, duration}
+    => format("{}", value)
+
+/**
+An enum's member by its name.
+
+Examples:
+    ~~~hgl
+    enum Side { buy, sell }
+    assert csv_text(Side.sell) == "sell"
+    ~~~
+
+Rules:
+    STDCSV-7
+*/
+impl const fn csv_text<E>(value: E) -> str requires E in enum => convert<str>(value)
+
+/**
+A nullable value: an empty field for null, and otherwise the text of its value.
+
+Examples:
+    ~~~hgl
+    let price: f64? = 1.5
+    assert csv_text(price) == "1.5"
+    ~~~
+
+Rules:
+    STDCSV-8
+*/
+impl const fn csv_text<T>(value: T?) -> str requires csv_text(T) -> str {
+    if value != null { return csv_text(value) }
+    return ""
+}
+
+/**
+A struct as one line: the text of each field, in the struct's order.
+
+Type Args:
+    R: The struct. Each of its fields has a type that `csv_text` takes.
+
+Options:
+    - `separator`: The one character between two fields. Defaults to a comma.
+    - `quote`: The one character around a quoted field. Defaults to `"`.
+
+Args:
+    row: The struct to write.
+
+Returns:
+    The line, without a line end.
+
+Ticks:
+    At each tick of an input once all are valid. An equal result ticks again.
+
+Validity:
+    Every field of `row`, and the settings, must be valid. To write each
+    publication whole, take `row` as an `atomic`.
+
+Raises:
+    - `std.csv.setting`: A setting is not one character, or the two are equal.
+
+Examples:
+    ~~~hgl
+    struct Fill {
+        id: i64
+        venue: str
+        price: f64?
+    }
+    assert to_csv(Fill(id: 7, venue: "A,B", price: 101.5)) == "7,\"A,B\",101.5"
+    assert to_csv{separator: "|"}(Fill(id: 8, venue: "X", price: null)) == "8|X|"
+    ~~~
+
+Notes:
+    Holds: nothing. Compare pandas `to_csv` and Spark SQL `to_csv`.
+
+Rules:
+    STDCSV-2, STDCSV-9
+*/
+export const fn to_csv<R>{separator: str = ",", quote: str = "\""}(row: R) -> str
+    requires R in struct && each T in field_types(R) { csv_text(T) -> str }
+{
+    var fields: list<str> = []
+    for name, value in row { append(fields, csv_text(value)) }
+    return csv_line{separator: separator, quote: quote}(fields)
+}
+
+/**
+The names of a struct's fields as one line, in the order of `to_csv`.
+
+Type Args:
+    R: The struct.
+
+Options:
+    - `separator`: The one character between two fields. Defaults to a comma.
+    - `quote`: The one character around a quoted field. Defaults to `"`.
+
+Args:
+    row: Any value of the struct. Only its type is used.
+
+Returns:
+    The line, without a line end.
+
+Ticks:
+    At each tick of an input once all are valid. An equal result ticks again.
+
+Validity:
+    Every field of `row`, and the settings, must be valid.
+
+Raises:
+    - `std.csv.setting`: A setting is not one character, or the two are equal.
+
+Examples:
+    ~~~hgl
+    struct Fill {
+        id: i64
+        venue: str
+    }
+    assert csv_header(Fill(id: 7, venue: "X")) == "id,venue"
+    ~~~
+
+Notes:
+    Holds: nothing.
+
+Rules:
+    STDCSV-2, STDCSV-10
+*/
+export const fn csv_header<R>{separator: str = ",", quote: str = "\""}(row: R) -> str
+    requires R in struct
+{
+    var fields: list<str> = []
+    for name in row { append(fields, name) }
+    return csv_line{separator: separator, quote: quote}(fields)
+}

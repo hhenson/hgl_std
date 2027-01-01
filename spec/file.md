@@ -1,11 +1,13 @@
 # std.file
 
-Status: STDFILE-1 to STDFILE-13, proposed, but for what a rule marks as agreed.
+Status: STDFILE-1 to STDFILE-16, proposed, but for what a rule marks as agreed.
 The owner agreed the stream, the native and the unfinished line on 2026-12-22
 ([hgl_std#1, comment 110248](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110248), 9 to 11),
 and the name `max_line_length`
 ([hgl_std#39, comment 122440](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/39#issuecomment-122440)).
-The module is in [std.file](../hgl/std/file.hgl), its native in
+The owner agreed `read_lines` on 2027-01-01
+([hgl_std#215](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/215)).
+The module is in [std.file](../hgl/std/file.hgl), its natives in
 [the part `native`](../hgl/std/file/native.hgl), and its tests are in
 [tests/file.hgl](../tests/file.hgl) and
 [tests/file_live.hgl](../tests/file_live.hgl).
@@ -18,6 +20,7 @@ file, read once or followed.
 | `feed file_lines() -> result<str?, error>` | Each line, then `ok(null)` for the end, or one `err` |
 | `adaptor file_service serves file_lines` | `file_lines` from what `file_input` receives |
 | `channel file_input() -> result<str?, error>` | What a reader gives. A test binds an adaptor of its own for it |
+| `const fn read_lines{max_line_length: i64 = 1_048_576}(file_name: str) -> result<list<str>, error>` | Every line of a file, read where it is called. Compare Python `readlines`, NumPy `loadtxt` |
 
 ## Natives
 
@@ -25,11 +28,20 @@ file, read once or followed.
 export native adaptor file_reader{
     file_name: str, follow: bool = false, max_line_length: i64 = 1_048_576,
 } serves file_input
+
+struct FileLines {
+    lines: list<str>
+    code: str?
+    message: str
+}
+
+native const fn read_file_lines(file_name: str, max_line_length: i64) -> FileLines
 ```
 
 An exception to STD-2, agreed by the owner: core has no operation that reads a
 file, and HGL over core cannot write one. A provider reads the file on a thread
-of its own and offers each line to the channel.
+of its own and offers each line to the channel. `read_file_lines` is private and
+does the work of `read_lines` on the thread that calls it.
 
 ## Rules
 
@@ -54,6 +66,9 @@ of its own and offers each line to the channel.
 - **STDFILE-11.** A second file has a path of its own: `bind file_service at "fills"`, `bind file_reader{file_name: "fills.txt"} at "fills"`, read as `file_lines{path: "fills"}()`. A file name is fixed in the application's source: what starts an application cannot replace an option of a `bind` (SVC-11).
 - **STDFILE-12.** The channel's status is `connecting` while the reader waits for a file, `connected` while one is open, and `not_connected` after `ok(null)`. After `err(e)` the reader ends itself with a terminal `failed` and the same error (CSVC-40). A status can arrive before lines that still wait, so `file_service` does not use it.
 - **STDFILE-13.** It runs in real time only. Under `eval` the native reader fails admission (SVC-28), so a test binds an HGL stand-in for `file_input`.
+- **STDFILE-14.** Proposed. `read_lines` reads a file once, from byte zero to its end, and gives its lines by STDFILE-2. Text after the last LF is a last line, and an empty file gives no line. It does not wait for a file or follow one.
+- **STDFILE-15.** Proposed. A failure of `read_lines` is an `err` with a code of STDFILE-8, and never ends the run. Its message names the file, and the line where one is at fault. None of the lines before it is given.
+- **STDFILE-16.** Proposed. Called before the run, its lines are a constant of the run (STD-56). On a connection it is its lift (FN-6): the file is read at each tick of an input, and the run waits for it. It runs in simulation too.
 
 ## Example
 
