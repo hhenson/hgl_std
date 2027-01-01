@@ -222,6 +222,9 @@ fn timed_with(const values: list<tuple<datetime, i64>>) -> i64 => timed<i64>(val
 
 fn set_of(value: set<i64>) -> set<i64> => value
 
+# A trace is no `const` argument of an eval, and what a `const fn` gives is (TST-3).
+const fn entries(trace: list<tuple<datetime, delta<set<i64>>>>) -> list<tuple<datetime, delta<set<i64>>>> => trace
+
 fn timed_read(beat: bool, const values: list<tuple<datetime, i64>>) -> i64 =>
     sample(beat, timed<i64>(values: values))
 
@@ -285,8 +288,9 @@ test timed_plays_a_trace_again {
     let seen = eval{start: nine, length: 10s} set_of(
         value: [1s: {1, 2}, 4s: delta<set<i64>>(added: {3,}, removed: {1,})],
     )
-    assert eval{start: nine, length: 10s} timed<set<i64>>(values: seen) == [1s: {1, 2}, 4s: {2, 3}]
-    assert eval{start: nine - 1m, length: 10m} timed<set<i64>>(values: seen) == [61s: {1, 2}, 64s: {2, 3}]
+    let recorded = entries(seen)
+    assert eval{start: nine, length: 10s} timed<set<i64>>(values: recorded) == [1s: {1, 2}, 4s: {2, 3}]
+    assert eval{start: nine - 1m, length: 10m} timed<set<i64>>(values: recorded) == [61s: {1, 2}, 64s: {2, 3}]
 }
 
 /**

@@ -128,7 +128,9 @@ The rules are proposed.
   `timed<T>` for a T with no delta. An entry at the start is written in the
   first cycle. After the last one `timed` finishes as `paced` does
   (STDSOURCE-4). `values` has the type of a trace (TST-16, CRUN-8), so what an
-  `eval` returned plays again. A trace holds published changes alone: a loss
+  `eval` returned plays again. A test gives the trace to a `const fn` first,
+  whose result is the list: a trace itself is no `const` argument of an eval
+  (TST-3). A trace holds published changes alone: a loss
   of validity is not in it.
 - **STDSOURCE-11.** Proposed: The times of `values` strictly rise:
   `expect times_rise<T>(values) raises "std.source.time_order"`. Equal or
