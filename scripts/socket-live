@@ -4,7 +4,7 @@ tests.toml. With `--socket-only`, the tests of std.socket alone: `socket-live-ch
 whose copy of the project has no other test to build or run. Run from the top of the tree that std-pack.tar is unpacked in, which has
 tests/ and scripts/ too.
 
-Each test of tests/data/socket_peer_live.hgl.in has a peer here of the same name, and
+Each test of tests/live/socket_peer_live.hgl.in has a peer here of the same name, and
 `the_other_host_vanishes` has the two `the_peer_vanishes...`. Each peer is on a
 free port of the loopback address that is bound before anything is built. The ports are
 written into a copy of the project, because a test takes no argument from outside, and
@@ -365,7 +365,7 @@ def main():
         (project / "toolchain").symlink_to(top / "toolchain")
 
         peers = start_peers()
-        template = string.Template((top / "tests" / "data" / TEMPLATE).read_text(encoding="utf-8"))
+        template = string.Template((top / "tests" / "live" / TEMPLATE).read_text(encoding="utf-8"))
         ports = {peer.name: peer.port for peer in peers}
         ports.update({peer.name + "_signal": peer.marker.getsockname()[1]
                       for peer in peers if peer.marker is not None})
