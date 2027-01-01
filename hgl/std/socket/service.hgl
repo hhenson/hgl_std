@@ -83,10 +83,12 @@ struct TcpLearnt {
     /** Paused and resumed in this cycle, known before a piece that was on its way comes (STDSOCKET-22). */
     paused: set<i64>
     resumed: set<i64>
-    /** Nothing receives these any longer, or they are closed. */
+    /** Nothing receives these any longer. */
     unread: set<i64>
     /** Of those, something receives these again. */
     read_again: set<i64>
+    /** The program has closed these (STDSOCKET-26). */
+    closed: set<i64>
 }
 
 request tcp_learnt{timeout: duration = 30s}(news: atomic<TcpLearnt>) -> response<atomic<TcpLearnt>, bool>
@@ -359,6 +361,7 @@ fn in_order(
 ) -> dict<i64, TcpEvent> {
     state paused: dict<i64, bool> = {:}
     state unread: dict<i64, bool> = {:}
+    state closed: dict<i64, bool> = {:}
     state waiting: dict<i64, i64> = {:}        # how many of `kept` each stream has
     state over: dict<i64, bool> = {:}          # its removal waits behind them
     state to: list<i64> = []                   # the stream of each of `kept`
@@ -378,15 +381,26 @@ fn in_order(
                     unread[number] = true
                     if has(over, number) { wake = true }
                 }
+                # Nothing more of these is given, whenever the channel removes them.
+                for number in news.closed {
+                    closed[number] = true
+                    if has(waiting, number) {
+                        remove(waiting, number)
+                        wake = true
+                    }
+                }
             }
         }
         if modified(events) {
             for number, event in delta_value(events).updated {
                 let piece = event.received
-                if piece != null && (has(waiting, number) || (has(paused, number) && has_bytes(piece))) {
-                    waiting[number] = get(waiting, number, 0) + 1
-                    append(to, number)
-                    append(kept, piece)
+                let late = piece != null && has(closed, number) && is_ok(piece)
+                if piece != null && (late || has(waiting, number) || (has(paused, number) && has_bytes(piece))) {
+                    if !late {
+                        waiting[number] = get(waiting, number, 0) + 1
+                        append(to, number)
+                        append(kept, piece)
+                    }
                     # A failure can bring this, which waits for nothing.
                     let behind = event.pressure
                     if behind != null {
@@ -403,6 +417,7 @@ fn in_order(
                 } else {
                     remove(paused, number)
                     remove(unread, number)
+                    remove(closed, number)
                     out = delta<dict<i64, TcpEvent>>(removed: {number,})
                 }
             }
@@ -428,6 +443,7 @@ fn in_order(
                 remove(waiting, number)
                 remove(paused, number)
                 remove(unread, number)
+                remove(closed, number)
                 out = delta<dict<i64, TcpEvent>>(removed: {number,})
             }
             var later_to: list<i64> = []
@@ -597,6 +613,7 @@ fn let_go(
         var resumed: list<i64> = []
         var unread: list<i64> = []
         var read_again: list<i64> = []
+        var closed: list<i64> = []
         if modified(said) {
             for number in said.pause { if has(open, number) { append(paused, number) } }
             for number in said.resume { if has(open, number) { append(resumed, number) } }
@@ -607,7 +624,7 @@ fn let_go(
                 }
             }
             for number in said.leave { if has(open, number) { append(unread, number) } }
-            for number in said.close { if has(open, number) { append(unread, number) } }
+            for number in said.close { if has(open, number) { append(closed, number) } }
             for number in unread { left[number] = true }
         }
         if modified(receives) {
@@ -641,13 +658,14 @@ fn let_go(
             }
         }
         if len(started) + len(finish) + len(silent) + len(late) + len(calm) + len(forget_received) + len(forget_pressure) +
-            len(paused) + len(resumed) + len(unread) + len(read_again) > 0 {
+            len(paused) + len(resumed) + len(unread) + len(read_again) + len(closed) > 0 {
             return TcpLearnt(
                 started: started, attempt: current_attempt,
                 finish: numbers(finish), silent: silent, late: numbers(late), calm: numbers(calm),
                 forget_received: numbers(forget_received), forget_pressure: numbers(forget_pressure),
                 paused: numbers(paused), resumed: numbers(resumed),
                 unread: numbers(unread), read_again: numbers(read_again),
+                closed: numbers(closed),
             )
         }
     }

@@ -11,18 +11,21 @@
 #include "std/file_reader.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -40,16 +43,22 @@ using namespace std::string_literals;
 namespace fs = std::filesystem;
 
 #ifdef __linux__
-// The inode whose size the system is made to report as zero, or none. These two take the
-// place of the C library's in this program.
+// The inode whose size the system is made to report as `told_size`, or none. These two take
+// the place of the C library's in this program.
 static std::atomic<ino_t> sizeless{0};
+static std::atomic<off_t> told_size{0};
+static std::atomic<bool> next_size_fails{false};
 // Done once, before and after the next size that is asked of an open file.
 static std::function<void()> before_size, after_size;
 static int report(int result, struct stat* found) noexcept {
-    if (result == 0 && sizeless != 0 && found->st_ino == sizeless) found->st_size = 0;
+    if (result == 0 && sizeless != 0 && found->st_ino == sizeless) found->st_size = told_size;
     return result;
 }
 extern "C" int fstat(int descriptor, struct stat* found) noexcept {
+    if (next_size_fails.exchange(false)) {
+        errno = EIO;
+        return -1;
+    }
     if (const auto before = std::exchange(before_size, {})) before();
     const int result = report(::fstatat(descriptor, "", found, AT_EMPTY_PATH), found);
     if (const auto after = std::exchange(after_size, {})) after();
@@ -303,6 +312,58 @@ void follow_a_static_file_of_any_filesystem() {
 #endif
 }
 
+// The same where the size that is told holds the first of two reads, and not both.
+void follow_a_static_file_that_tells_too_little() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "ab\ncd\n");
+    struct stat info{};
+    CHECK(::stat(name.c_str(), &info) == 0);
+    auto options = named(name);
+    options.read_size = 3;
+    told_size = 3;
+    sizeless = info.st_ino;
+    const Given given = follow(options, {{"opened 0"}, {"end 6"}, {"end 6"}});
+    sizeless = 0;
+    told_size = 0;
+    CHECK((given == Given{"[connected]", "ok ab", "ok cd"}));
+#endif
+}
+
+// Cut as soon as it was read, and written again before the next look (STDFILE-6).
+void follow_a_cut_right_after_a_read() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "a\nfrag");
+    const Given given = follow(named(name), {{"opened 0", [&] {
+                                                 before_size = [&] { fs::resize_file(name, 0); };
+                                             }},
+                                             {"rewound 0"}, {"end 6"}},
+                               [&](std::string_view line) {
+                                   if (line == "a") append(name, "fresh\n");
+                               });
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+#endif
+}
+
+// What was read comes before the failure to ask for the size, a line that fails too (STDFILE-8).
+void follow_a_size_that_fails_after_a_read() {
+#ifdef __linux__
+    const std::pair<const char*, const char*> cases[] = {{"ok\n", "err std.file.read"},
+                                                         {"ok\n\xff\n", "err std.file.encoding"}};
+    for (const auto& [bytes, error] : cases) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, bytes);
+        const Given given = follow(named(name), {{"opened 0", [] { next_size_fails = true; }},
+                                                 {"closed " + std::to_string(std::strlen(bytes))}});
+        CHECK((given == Given{"[connected]", "ok ok", error}));
+    }
+#endif
+}
+
 void follow_a_cut_before_a_fast_append() {
     const Folder folder;
     const auto name = folder.file("events");
@@ -358,8 +419,8 @@ void follow_probe_failure() {
     std::string version;
     std::getline(std::ifstream(source), version);
     const auto length = std::to_string(version.size() + 1);
-    // Probe at EOF, then during replacement before and after opening the new file.
-    for (int fail_at : {1, 2, 3}) {
+    // Probe after the read, at EOF, then during replacement before and after opening the new file.
+    for (int fail_at : {1, 2, 3, 4}) {
         const Folder folder;
         const auto name = folder.file("events");
         fs::create_symlink(source, name);
@@ -367,7 +428,7 @@ void follow_probe_failure() {
         int probes = 0;
         options.on_short = [&](int fd) {
             if (++probes != fail_at) return;
-            if (fail_at == 3) CHECK(is_open(name));
+            if (fail_at == 4) CHECK(is_open(name));
             // Make the next pread fail without freeing the reader's descriptor.
             const int sink = ::open("/dev/null", O_WRONLY);
             CHECK(sink >= 0);
@@ -377,7 +438,7 @@ void follow_probe_failure() {
             }
         };
         std::vector<Step> steps{{"opened 0"}};
-        if (fail_at > 1) {
+        if (fail_at > 2) {
             steps.push_back({"end " + length, [&] {
                 fs::remove(name);
                 write(name, "new\n");
@@ -406,6 +467,30 @@ void check_1_read_once() {
         CHECK((read_once(options).given == Given{"[connected]", "ok a", "ok \xE2\x82\xAC",
                                                  "ok last", "end", "[not_connected]"}));
     }
+}
+
+// For `read_lines` (STDFILE-14, STDFILE-15): all on the caller's thread, and `follow` is
+// not used.
+void read_on_the_callers_thread() {
+    const Folder folder;
+    const auto name = folder.file("events");
+    const auto read = [](FileReaderOptions options) {
+        Signal over;
+        Trace trace(over);
+        const auto caller = std::this_thread::get_id();
+        trace.on_line = [caller](std::string_view) { CHECK(std::this_thread::get_id() == caller); };
+        options.follow = true;
+        FileReader::read_here(std::move(options), trace);
+        return Read{trace.given, trace.message};
+    };
+    write(name, "a\r\n\nb");
+    CHECK((read(named(name)).given == Given{"[connected]", "ok a", "ok ", "ok b", "end", "[not_connected]"}));
+    CHECK(!is_open(name));
+    write(name, "a\n\xFF\nb\n");
+    const Read bad = read(named(name));
+    CHECK((bad.given == Given{"[connected]", "ok a", "err std.file.encoding"}));
+    CHECK(bad.message == "line 2 of " + name + " is not UTF-8: \\xFF");
+    CHECK((read(named(folder.file("none"))).given == Given{"err std.file.open"}));
 }
 
 void failure_to_open() {
@@ -528,7 +613,7 @@ void check_9_a_line_has_a_limit() {
     const Read read = read_bytes("abcd\nabcde\nb\n", 4);
     CHECK((read.given == Given{"[connected]", "ok abcd", "err std.file.line_length"}));
     CHECK(read.message.starts_with("line 2 of "));
-    CHECK(read.message.ends_with(" is longer than 4 bytes"));
+    CHECK(read.message.find(" is longer than 4 bytes and starts with: ") != std::string::npos);
     // The last line, which only the end of the file ends.
     CHECK((read_bytes("abcd\r", 4).given == Given{"[connected]", "err std.file.line_length"}));
 
@@ -1095,9 +1180,13 @@ int main() {
     follow_a_static_file_with_zero_reported_size();
     follow_a_static_file_of_any_filesystem();
     follow_two_cuts_and_two_appends();
+    follow_a_static_file_that_tells_too_little();
+    follow_a_cut_right_after_a_read();
+    follow_a_size_that_fails_after_a_read();
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
+    read_on_the_callers_thread();
     failure_to_open();
     failure_to_read();
     checks_2_to_6_follow();

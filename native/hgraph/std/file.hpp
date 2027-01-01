@@ -1,13 +1,23 @@
-// Written by hgl prepare, format 1: the provider of module std.file for hgraph. Do not edit.
+// Written by hgl prepare, format 3: the provider of module std.file for hgraph. Do not edit.
 #pragma once
 
 #include <hglrt/connector.h>
+#include <hglrt/values.h>
 #include <hgraph/types/primitive_types.h>
 #include <memory>
 #include <optional>
 
 namespace hgl_native::std_hgl::file_hgl::n_
 {
+struct FileLines_hgl
+{
+    ::hglrt::list<::hgraph::Str> lines_hgl;
+    ::std::optional<::hgraph::Str> code_hgl;
+    ::hgraph::Str message_hgl;
+};
+
+::hgl_native::std_hgl::file_hgl::n_::FileLines_hgl read_file_lines_hgl(const ::hgraph::Str& file_name_hgl, ::hgraph::Int max_line_length_hgl);
+
 struct file_reader_hgl
 {
     struct options

@@ -939,7 +939,17 @@ private:
         unseen.clear();
         news_.clear();
         listeners_.clear();
-        for (auto& [number, stream] : streams_) release(stream, stream.failure.has_value());
+        for (auto& [number, stream] : streams_) {
+            // One that waited behind bytes, or behind a token, is no news yet.
+            if (stream.failure && !stream.over) {
+                if (const auto told = carried_.told.find(number); told != carried_.told.end()) {
+                    told->second.failure = stream.failure;
+                } else if (const auto at = asked.find(number); at != asked.end()) {
+                    carried_.asked[at->second].failure = stream.failure;
+                }
+            }
+            release(stream, stream.failure.has_value());
+        }
         streams_.clear();
         spare_ = {};
         // What was sent since the last look goes too, with no lock held: a token may keep the

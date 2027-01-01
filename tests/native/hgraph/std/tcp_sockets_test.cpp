@@ -3757,6 +3757,37 @@ void a_restart_keeps_every_reply() {
     CHECK(output.wait_for(expected.size()) == expected);
 }
 
+// So does a failure that waits for the token of the last piece, and is no news yet.
+void a_restart_keeps_a_failure_behind_a_piece() {
+    Script script;
+    int pair[2];
+    local_pair(pair);
+    script.options.pending_socket = [&] { return pair[0]; };
+    Holds output;
+    ScriptedSockets sockets(script.options, output);
+    sockets.start();
+    TcpCommands said;
+    said.connect.push_back({{}, {"127.0.0.1", 80}});
+    said.receive.push_back(1);
+    sockets.send(std::move(said));
+    need(::write(pair[1], "a", 1) == 1, "a piece before the failure");
+    output.wait_for(2);
+    said = {};
+    said.send.push_back({1, data_of(""), true});
+    said.send.push_back({1, data_of("x"), false});
+    sockets.send(std::move(said));
+    // Refused behind it, so the socket has done the sends once this is told.
+    said = {};
+    said.connect.push_back({{}, {"127.0.0.1", 0}});
+    sockets.send(std::move(said));
+    CHECK((output.wait_for(5) == Said{"1 opened", "1 a", "2 opened", "2 std.socket.connect", "2 over"}));
+    sockets.stop();
+    sockets.start();
+    const Said all = output.wait_for(7);
+    CHECK(all.size() == 7 && all[5] == "1 std.socket.write" && all[6] == "1 over");
+    ::close(pair[1]);
+}
+
 // After a stop no more is given than the call that is under way, and the next start tells the
 // rest of what the start before it had to tell.
 void a_stop_while_something_is_given() {
@@ -3976,7 +4007,8 @@ void a_search_that_comes_after_a_stop() {
     said.attempt = 54;
     said.listen.push_back({"next", 80});
     sockets.send(std::move(said));
-    CHECK(has(output.wait_for(6)[4], " attempt 54"));
+    const Said all = output.wait_for(6);
+    CHECK(all.size() == 6 && has(all[4], " attempt 54"));
     const std::lock_guard lock(mutex);
     CHECK((hosts == Said{"next"}));
 }
@@ -4126,7 +4158,8 @@ public:
     void give(TcpNews&& news) override {
         TcpCommands said;
         if (news.accepted) said.receive.push_back(news.stream);
-        if (news.attempt) CHECK(*news.attempt == attempt);
+        const bool listens = news.accepted || news.not_listening;
+        CHECK(news.attempt == (listens ? std::optional<std::int64_t>(attempt) : std::nullopt));
         if (news.not_listening) {
             said.attempt = ++attempt;
             said.listen.push_back(*news.not_listening);
@@ -4390,6 +4423,7 @@ const Test units[] = {
     TEST(a_piece_before_claim),
     TEST(a_stop_before_claim),
     TEST(a_restart_keeps_every_reply),
+    TEST(a_restart_keeps_a_failure_behind_a_piece),
     TEST(unlisten_before_offer),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),

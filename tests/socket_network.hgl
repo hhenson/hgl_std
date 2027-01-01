@@ -253,11 +253,11 @@ fn network(commands: atomic<TcpCommands>, const binding: i64, const bindings: i6
 
 /**
 Every stream of a test, in memory. No two bindings of one run may give the same number
-(STDSOCKET-29), and a test adaptor cannot see another. So a test with two or more binds each
-with their count as `bindings` and its own `binding`, from 0. Their numbers then take turns,
-and never meet however many there are.
+(STDSOCKET-29), and a test adaptor cannot see another. So each `bind` has to say how many
+`bindings` there are, and which `binding` it is, from 0. Their numbers take turns, and never
+meet however many there are.
 */
-export adaptor memory_network{binding: i64 = 0, bindings: i64 = 1} serves tcp_channel, told {
+export adaptor memory_network{binding: i64, bindings: i64} serves tcp_channel, told {
     tcp_channel = network(tcp_channel.send, binding, bindings)
     told = telling(tcp_channel.send)
 }

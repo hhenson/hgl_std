@@ -75,7 +75,7 @@ struct FileReader::Run {
     std::vector<char> buffer;
     File file;
     File next_file;                // replacement held open while draining `file`
-    bool sized = false;            // the system has told a size of `file` that holds what was read
+    std::uint64_t most = 0;        // the largest size that the system has told of `file`
     std::uint64_t offset = 0;      // how far `file` has been read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
@@ -147,9 +147,9 @@ struct FileReader::Run {
     }
 
     // Takes a file to be read from byte zero. No text of another file is before it.
-    void begin(File&& next) {
+    void begin(File&& next, const struct stat& found) {
         file = std::move(next);
-        sized = false;
+        most = static_cast<std::uint64_t>(found.st_size);
         restart();
         event(FileEvent::opened);
     }
@@ -173,11 +173,12 @@ struct FileReader::Run {
         case LineError::none:
             return true;
         case LineError::encoding:
-            return fail(failure("std.file.encoding", line() + " is not UTF-8"));
+            return fail(failure("std.file.encoding", line() + " is not UTF-8: " + lines.excerpt()));
         case LineError::line_length:
             return fail(failure("std.file.line_length",
                                 line() + " is longer than " +
-                                    std::to_string(options.max_line_length) + " bytes"));
+                                    std::to_string(options.max_line_length) +
+                                    " bytes and starts with: " + lines.excerpt()));
         }
         return true;
     }
@@ -189,17 +190,20 @@ struct FileReader::Run {
     enum class Size { unchanged, rewound, failed };
 
     Size check_size(const struct stat& now, Opened* pending = nullptr) {
-        if (static_cast<std::uint64_t>(now.st_size) >= offset) return Size::unchanged;
+        const auto size = static_cast<std::uint64_t>(now.st_size);
+        const bool fell = size < most;
+        most = std::max(most, size);
+        if (size >= offset) return Size::unchanged;
         const auto failed = [&](int error) {
             if (pending) *pending = {};
             read_failed(error);
             return Size::failed;
         };
         if (options.on_short) options.on_short(file.descriptor());
-        if (sized) return rewind();  // the cut was seen, whatever was written since
+        if (fell) return rewind(size);  // the cut was seen, whatever was written since
         // Some filesystems report a size that is no count of bytes, such as zero in /proc and
-        // in some of FUSE. There the last byte read is still there, and the size is too small
-        // before and after that look. Where a file was cut and has grown again past it, the
+        // in some of FUSE. Such a size does not fall. There the last byte read is still there,
+        // and the size is too small before and after that look. Where a file was cut and has grown again past it, the
         // size has grown too, so a later append does not hide the cut.
         char byte;
         ssize_t count;
@@ -212,10 +216,11 @@ struct FileReader::Run {
             if (::fstat(file.descriptor(), &after) != 0) return failed(errno);
             if (static_cast<std::uint64_t>(after.st_size) < offset) return Size::unchanged;
         }
-        return rewind();
+        return rewind(size);
     }
 
-    Size rewind() {
+    Size rewind(std::uint64_t size) {
+        most = size;
         restart();
         event(FileEvent::rewound);
         return Size::rewound;
@@ -233,14 +238,16 @@ struct FileReader::Run {
             }
             if (count > 0) {
                 offset += static_cast<std::uint64_t>(count);
-                if (options.follow && !sized) {
-                    struct stat now{};
-                    if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
-                    sized = static_cast<std::uint64_t>(now.st_size) >= offset;
-                }
+                // Looked at here, and minded once the lines are given (STDFILE-8): a write
+                // that comes meanwhile may hide that the file was cut.
+                struct stat now{};
+                const int error = options.follow && ::fstat(file.descriptor(), &now) != 0 ? errno : 0;
                 const std::string_view bytes(buffer.data(), static_cast<std::size_t>(count));
                 if (!check(lines.feed(bytes, [this](std::string&& text) { give(std::move(text)); })))
                     return false;
+                if (stopped()) return false;
+                if (error != 0) return read_failed(error);
+                if (options.follow && check_size(now) == Size::failed) return false;
                 continue;
             }
             if (options.follow) {
@@ -299,7 +306,7 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
-                begin(std::move(first.file));
+                begin(std::move(first.file), first.found);
                 if (stopped()) return false;
                 output.status(FileStatus::connected);
                 return true;
@@ -339,7 +346,7 @@ struct FileReader::Run {
                 }
                 File ready = std::move(next_file);
                 close();
-                begin(std::move(ready));
+                begin(std::move(ready), next->found);
                 continue;
             }
             if (!wait()) return;
@@ -366,6 +373,11 @@ FileReader::FileReader(FileReaderOptions options, FileOutput& output)
 FileReader::~FileReader() {
     stop();
     if (run_->thread.joinable()) run_->thread.join();
+}
+
+void FileReader::read_here(FileReaderOptions options, FileOutput& output) {
+    options.follow = false;
+    Run(std::move(options), output).read();
 }
 
 void FileReader::start() {
