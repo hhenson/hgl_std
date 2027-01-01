@@ -102,9 +102,9 @@ pull-request tests/data/socket_peer_live.hgl.in compiler socket-live-change
 pull-request scripts/socket-live compiler socket-live-change
 pull-request scripts/test-live compiler socket-live-change
 pull-request scripts/socket-peer compiler socket-peer-change
-pull-request scripts/native-socket-live native-cpp-programs socket-sources native-socket-live socket-sanitizers
-pull-request scripts/pack-socket-checks socket-sources socket-sanitizers
-pull-request tests/native/hgraph/std/tcp_sockets_test.cpp native-cpp-programs socket-sources native-cpp native-socket-live socket-sanitizers
+pull-request scripts/native-socket-live compiler native-cpp-programs socket-sources native-socket-live socket-sanitizers
+pull-request scripts/pack-socket-checks compiler socket-sources socket-sanitizers
+pull-request tests/native/hgraph/std/tcp_sockets_test.cpp compiler native-cpp-programs socket-sources native-cpp native-socket-live socket-sanitizers
 
 # Shared sources
 pull-request native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
@@ -149,5 +149,5 @@ release native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-so
 release tests/data/lines.txt compiler tests-live
 release scripts/socket-peer compiler socket-peer
 workflow-dispatch hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
-workflow-dispatch scripts/native-socket-live native-cpp-programs socket-sources native-socket-live socket-sanitizers
+workflow-dispatch scripts/native-socket-live compiler native-cpp-programs socket-sources native-socket-live socket-sanitizers
 ROWS
