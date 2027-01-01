@@ -10,6 +10,9 @@ The row of `std.socket` says bytes by the owner's word of 2026-12-24
 ([hgl_std#87](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/87)),
 and connections of both sides by the design agreed the same day
 ([hgl_std#88](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/88)).
+The rows of `std.csv` and `std.json`, and `read_lines` in `std.file`, are the
+owner's of 2027-01-01
+([hgl_std#215](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/215)).
 The [library shape](library.md) says what a module is.
 
 ## Rules
@@ -39,7 +42,9 @@ on STD-34's `every` are **proposed**.
 | `std.source` | Streams made from constants and from the run's time (SOURCE-1) | `paced`, `every`, `timed`; one value at the start |
 | `std.math` | Mathematics beyond core's basic operations. A native among them is agreed with the owner case by case (STD-2, STD-8) | `clip`, `exp`, `ln`, `log`, `normal_cdf` |
 | `std.text` | Text. Natives where HGL cannot read a text's characters, by the same agreement. `find` searches `bytes` too (STD-14). | Splitting, searching, changing case, trimming, taking a part |
-| `std.file` | Lines of a file, read once or followed. A native adaptor, by the same agreement | The lines of one named file |
+| `std.file` | Lines of a file, read once or followed. Natives, an adaptor among them, by the same agreement | The lines of one named file |
+| [`std.csv`](csv.md) | One line of comma-separated values to its fields and back, for any struct. Natives, by the same agreement | `csv_fields`, `to_csv` |
+| [`std.json`](json.md) (not declared yet) | A JSON text to a value and back, for any struct. Natives, by the same agreement | `from_json`, `to_json` |
 | `std.socket` | TCP connections that read and write bytes, opened by the program or by others. A native adaptor, by the same agreement | `tcp_connect`, `tcp_listen`, `tcp_received`, `tcp_send` |
 | [`std.log`](log.md) (proposed) | Formatting diagnostic lines | `log_line` |
 | `std.testing` | A program's tests: value functions over a trace | `tick_values`, `tick_times`, `tick_offsets` |
@@ -86,7 +91,8 @@ fails at its trigger, and writes nothing.
 Rule families (STD-16): `STDSTREAM` for `std.stream`, `STDCOLLECTION` for
 `std.collection`, `STDSOURCE` for `std.source`, `STDTESTING` for
 `std.testing`, `STDMATH` for `std.math`, `STDTEXT` for `std.text`,
-`STDFILE` for `std.file`, `STDSOCKET` for `std.socket`, and proposed
+`STDFILE` for `std.file`, `STDCSV` for `std.csv`, `STDJSON` for `std.json`,
+`STDSOCKET` for `std.socket`, and proposed
 `STDLOG` for [`std.log`](log.md).
 
 Under agreed STD-34, `cumulative_sum`, `group_by`, `paced` and `every` are functions. One body serves

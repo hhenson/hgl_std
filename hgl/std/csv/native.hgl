@@ -1,0 +1,14 @@
+module std.csv part native
+
+# What `split_fields` found. A provider can give a struct and no `result` yet.
+struct SplitFields {
+    fields: list<str>
+    # Why the line cannot be divided, or null. `fields` is then empty.
+    problem: str?
+}
+
+/** The work of `csv_fields`, for settings it has checked (STDCSV-3, STDCSV-4). */
+native const fn split_fields(line: str, separator: str, quote: str) -> SplitFields
+
+/** The work of `csv_line`, for settings it has checked (STDCSV-5). */
+native const fn join_fields(fields: list<str>, separator: str, quote: str) -> str

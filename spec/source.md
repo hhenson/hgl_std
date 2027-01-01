@@ -278,8 +278,8 @@ run exposure()
 ```
 
 `january_5` is a value function that gives the history. It is HGL source, so
-this back-test plays no file: the library has no value function that reads a
-file, and `file_reader` runs in real time only (STDFILE-13). The reader is
+this back-test plays no file. Playing one, from the lines that `read_lines`
+gives before the run (STDFILE-16), is left to
 [hgl_std#220](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/220).
 
 Not replayed this way:
