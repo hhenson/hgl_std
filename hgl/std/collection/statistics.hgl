@@ -52,12 +52,11 @@ const fn quotient_of(parts: list<f64>, divided_by: f64, units: f64) -> f64 {
     return rounded
 }
 
-# A value in units. Beside a large one a tiny value decides only a tie, so where
-# the units or a later product would lose it, a small value of its sign stands in.
-const fn in_units(value: f64, units: f64) -> f64 {
-    let scaled = value * units
-    if value == 0.0 || magnitude(scaled) >= 1e-270 { return scaled }
-    return if value < 0.0 { -1e-270 } else { 1e-270 }
+# Terms too small to hold beside the others decide only a tie. A number below the
+# last digit of every term that is held, with their sign, stands in for them.
+const fn trace_of(value: f64) -> f64 {
+    if value == 0.0 { return 0.0 }
+    return if value < 0.0 { -1e-300 } else { 1e-300 }
 }
 
 # The exact sum over the count, rounded once, so the order does not matter.
@@ -86,7 +85,9 @@ const fn mean_of(values: list<f64>) -> f64 {
     if !is_finite(nonfinite) { return nonfinite }
     let count = convert<f64>(len(values))
     var parts = with_term(errors, total)
-    if magnitude(total_of(large)) >= 1e250 {
+    # The large members can cancel against each other or against the rest. Only a
+    # sum that stays large is divided in its units, where the smallest parts are lost.
+    if magnitude(total_of(large) + total_of(parts) * 5.421010862427522e-20) >= 1e250 {
         var tiny = 0.0
         for piece in parts {
             if magnitude(piece) < 1.0 {
@@ -95,10 +96,10 @@ const fn mean_of(values: list<f64>) -> f64 {
                 large = with_term(large, piece * 5.421010862427522e-20)
             }
         }
-        large = with_term(large, in_units(tiny, 5.421010862427522e-20))
+        large = with_term(large, trace_of(tiny))
         return quotient_of(large, count, 5.421010862427522e-20)
     }
-    # The large members cancel, so their sum fits beside the others.
+    # Here the large members fit beside the others.
     for piece in large { parts = with_term(parts, piece * 18446744073709551616.0) }
     if len(parts) == 0 { return if total == 0.0 { total } else { 0.0 } }
     # 2^900 keeps a small sum clear of the subnormal range.

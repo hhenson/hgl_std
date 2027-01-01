@@ -154,6 +154,9 @@ test numerical_range {
     let below = 1.7976931348623155e308
     assert mean([greatest, below, 0.0, smallest]) == greatest / 2.0
     assert mean([-smallest, below, 0.0, greatest]) == below / 2.0
+    # The large member cancels against two that are not large, leaving the last one.
+    assert mean([1e270, -5e269, -5e269, 1e-300]) == 1e-300 / 4.0
+    assert mean([1e-300, -5e269, 1e270, -5e269]) == 1e-300 / 4.0
     # Members that are all -0.0 give -0.0, and a cancelled sum gives 0.0.
     assert 1.0 / mean([-0.0, -0.0]) == -1.0 / 0.0
     assert 1.0 / mean([1e300, -1e300]) == 1.0 / 0.0

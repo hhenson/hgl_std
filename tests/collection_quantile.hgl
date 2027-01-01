@@ -187,6 +187,12 @@ test as_numpy_and_pandas {
     assert quantile{q: 0.25, median_unbiased: false}(four) == 1.75
     assert quantile{q: 0.0, median_unbiased: false}([0.0, infinity]) == 0.0
     assert quantile{q: 0.5, median_unbiased: false}([0.0, 5e-324]) == 0.0
+    # The low member, 2^-727, is half a last digit of q * high = (1 + 2^-52) 2^-674.
+    # Less q * low = 2^-1801 the sum is just below the tie, and rounds down.
+    let high = 2.582249878086909e120
+    assert quantile{q: 5e-324, median_unbiased: false}([1.4164235936814247e-219, high]) == 5e-324 * high
+    # 3q is 1 - 2^-54 and rounds to 1, which is the place of the second member.
+    assert quantile{q: 0.3333333333333333, median_unbiased: false}([-1.0, 0.0, 1.0, 2.0]) == 0.0
     # The place is 1/2 - 2^-54, which leaves -2^-53 of the members -1 and 1.
     assert quantile{q: 0.49999999999999994, median_unbiased: false}([-1.0, 1.0]) == -1.1102230246251565e-16
     assert quantile{q: 1e-17, median_unbiased: false}([0.0, infinity]) == infinity

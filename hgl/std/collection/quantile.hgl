@@ -1,6 +1,6 @@
 module std.collection part quantile
 
-use std.math::{is_finite, product_error}
+use std.math::{is_finite, product_error, with_term}
 
 # How far a place lies past a member, times divisor: exactly share + residual.
 struct QuantileOffset {
@@ -21,15 +21,37 @@ const fn between(low: f64, high: f64, offset: QuantileOffset) -> f64 {
                 else if size >= 1e120 { 1.0 }
                 else if size >= 1e-30 { 3.273390607896142e150 }
                 else { 1.0715086071862673e301 }
-    let left = in_units(low, units)
-    let right = in_units(high, units)
+    var left = low * units
+    var right = high * units
+    # What is too small to hold beside the rest is left out, and its sign is kept in
+    # missing: a member far below the other, whose factor is positive, or the product
+    # of a member and a tiny share. A share that small loses no member.
+    var missing = 0.0
+    if magnitude(left) < 1e-270 {
+        left = 0.0
+        missing = low
+    }
+    if magnitude(right) < 1e-270 {
+        right = 0.0
+        missing = high
+    }
     let nearer = if offset.share < 0.0 { right } else { left }
     var parts = with_product([], offset.divisor, nearer, 1.0)
-    for along in [offset.residual, offset.share] {
-        parts = with_product(parts, 1.0, along, right)
-        parts = with_product(parts, -1.0, along, left)
+    var left_out = 0.0
+    if magnitude(offset.share * right) >= 1e-270 {
+        parts = with_product(parts, 1.0, offset.residual, right)
+        parts = with_product(parts, 1.0, offset.share, right)
+    } else {
+        left_out = right
     }
-    return quotient_of(parts, offset.divisor, units)
+    if magnitude(offset.share * left) >= 1e-270 {
+        parts = with_product(parts, -1.0, offset.residual, left)
+        parts = with_product(parts, -1.0, offset.share, left)
+    } else {
+        left_out = left_out - left
+    }
+    if left_out != 0.0 { missing = if offset.share < 0.0 { -left_out } else { left_out } }
+    return quotient_of(with_term(parts, trace_of(missing)), offset.divisor, units)
 }
 
 # How far the place of q lies past a member, both counted from zero.

@@ -277,14 +277,17 @@ Both operations are specified below and remain undeclared.
   An infinity is a member as any other: between a finite member and an infinite one the result is
   that infinity, and between the two infinities NaN. A result never lies outside the two members
   it lies between, and equal neighbours give their value exactly. Between finite members the
-  interpolation of STDCOLLECTION-33 is exact and rounded once, a tie to even.
+  interpolation between them at the place is exact and rounded once, a tie to even. The place
+  of STDCOLLECTION-33 is exact too. That of STDCOLLECTION-36 is rounded first.
 - **STDCOLLECTION-35.** Proposed. `q` is a setting with no default: `quantile{q: 0.95}(values)`.
   A `q` outside 0 to 1, a NaN among them, fails the call with `std.collection.quantile_range`,
   before the members are read. On a connection `q` is fixed when the graph is built (EXPR-14),
   and the failure comes where the lift is first given its collection.
 - **STDCOLLECTION-36.** Proposed. `{median_unbiased: false}` is for compatibility, where a program
   has to give the figures of NumPy: its default, and that of pandas, is another definition
-  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. Many trading strategies are built on these
+  (Hyndman and Fan's 7), the place `1 + (n - 1) * q`. As NumPy does, it rounds the product
+  `(n - 1) * q` to an `f64` before interpolating: of -1, 0, 1 and 2 a `q` of 0.3333333333333333
+  gives 0.0. Many trading strategies are built on these
   libraries. That definition draws the tails toward the middle, most in small samples: of the
   numbers 1 to 20 a `q` of 0.05 gives 1.95 with it. New programs keep the default. The ends and
   the median are the same under both, and STDCOLLECTION-34 and 35 hold for both.

@@ -138,24 +138,61 @@ const fn pair_product(left: EwmPair, right: EwmPair) -> EwmPair {
     return pair_of(left.high * right.high, product_error(left.high, right.high) + cross)
 }
 
-const fn pair_quotient(left: EwmPair, right: f64) -> EwmPair {
-    let found = left.high / right
-    let rest = (left.high - found * right) - product_error(found, right)
-    return pair_of(found, (rest + left.low) / right)
+const fn pair_quotient(left: EwmPair, right: EwmPair) -> EwmPair {
+    let found = left.high / right.high
+    let rest = (left.high - found * right.high) - product_error(found, right.high)
+    return pair_of(found, (rest + left.low - found * right.low) / right.high)
+}
+
+# How many whole units a time holds, and the time left over, both exact.
+struct EwmTime {
+    count: i64
+    rest: duration
+}
+
+const fn ewm_split(time: duration, unit: duration) -> EwmTime {
+    # Binary long division: double the unit while it fits, then take each step once.
+    var steps: list<duration> = []
+    var widest = unit
+    if time >= unit { append(steps, unit) }
+    while time - widest >= widest {
+        widest = widest + widest
+        append(steps, widest)
+    }
+    var count = 0
+    var rest = time
+    for i in 0..<len(steps) {
+        let taken = steps[len(steps) - 1 - i]
+        count = count * 2
+        if rest >= taken {
+            rest = rest - taken
+            count += 1
+        }
+    }
+    return EwmTime(count: count, rest: rest)
+}
+
+# The microseconds of a time. One f64 would round them from 2^53 on.
+const fn microseconds_of(time: duration) -> EwmPair {
+    let split = ewm_split(time, 1073741824us)
+    let high = convert<f64>(split.count) * 1073741824.0
+    let low = split.rest / 1us
+    let total = high + low
+    return EwmPair(high: total, low: ewm_sum_error(high, low, total))
 }
 
 # 2^(phase / half_life) for a phase from zero to below half_life, within 1e-30.
-const fn ewm_rise(phase: f64, half_life: f64) -> EwmPair {
+const fn ewm_rise(phase: duration, half_life: duration) -> EwmPair {
     let one = EwmPair(high: 1.0, low: 0.0)
-    if phase == 0.0 { return one }
+    if phase == 0s { return one }
     let ln_two = EwmPair(high: 0.6931471805599453, low: 2.3190468138462996e-17)
-    let share = pair_quotient(EwmPair(high: phase, low: 0.0), half_life)
+    let share = pair_quotient(microseconds_of(phase), microseconds_of(half_life))
     # Twelve terms of the series of e^z - 1 suffice for a 256th of the exponent.
-    let z = pair_quotient(pair_product(share, ln_two), 256.0)
+    let z = pair_quotient(pair_product(share, ln_two), EwmPair(high: 256.0, low: 0.0))
     var series = one
     var divisor = 12.0
     while divisor > 1.0 {
-        series = pair_sum(one, pair_quotient(pair_product(z, series), divisor))
+        series = pair_sum(one, pair_quotient(pair_product(z, series), EwmPair(high: divisor, low: 0.0)))
         divisor -= 1.0
     }
     # Squaring 1 + r gives 1 + (2r + r * r). Eight squarings undo the 256.
@@ -165,22 +202,6 @@ const fn ewm_rise(phase: f64, half_life: f64) -> EwmPair {
         excess = pair_sum(doubled, pair_product(excess, excess))
     }
     return pair_sum(one, excess)
-}
-
-# Time since the first tick as whole half-lives and a phase, in microseconds.
-struct EwmTime {
-    halvings: i64
-    phase: f64
-}
-
-const fn ewm_elapsed(phase: f64, gap: f64, half_life: f64) -> EwmTime {
-    let reached = phase + gap
-    let halvings = convert<i64>(reached / half_life, rounding: .floor)
-    let whole = convert<f64>(halvings)
-    let rest = (reached - whole * half_life) - product_error(whole, half_life)
-    # The quotient may have rounded up to a whole number.
-    if rest < 0.0 { return EwmTime(halvings: halvings - 1, phase: rest + half_life) }
-    return EwmTime(halvings: halvings, phase: rest)
 }
 
 const fn power_of_half(count: i64) -> f64 {
@@ -328,7 +349,7 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
     state equal: bool = true
     # Mean by time: the time since the first tick, less whole half-lives. Weights
     # then grow from the first tick, and only whole half-lives shrink them.
-    state phase: f64 = 0.0
+    state phase: duration = 0s
     state residual: f64 = 0.0
     state correction: f64 = 0.0
     state population: f64 = 0.0
@@ -360,14 +381,13 @@ fn ewm_update{const alpha: f64?, const span: f64?, const half_life: duration?,
         var halved_first = 1.0
         var halved_second = 1.0
         if half_life != null && !variance {
-            let period = half_life / 1us
-            let gap = if before == null { 0.0 } else { (now - before) / 1us }
-            let elapsed = ewm_elapsed(phase, gap, period)
-            phase = elapsed.phase
-            rise = ewm_rise(phase, period)
+            let gap = if before == null { 0s } else { now - before }
+            let elapsed = ewm_split(phase + gap, half_life)
+            phase = elapsed.rest
+            rise = ewm_rise(phase, half_life)
             # After 2000 half-lives every part is below the smallest number. Two
             # factors reach that far, where one would underflow.
-            let halvings = if elapsed.halvings > 2000 { 2000 } else { elapsed.halvings }
+            let halvings = if elapsed.count > 2000 { 2000 } else { elapsed.count }
             let first = if halvings > 1000 { 1000 } else { halvings }
             halved_first = power_of_half(first)
             halved_second = power_of_half(halvings - first)
