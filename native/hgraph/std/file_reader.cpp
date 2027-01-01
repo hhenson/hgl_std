@@ -43,8 +43,9 @@ private:
     int descriptor_ = -1;
 };
 
-// Whether nobody has written to a file between two looks at it: a write changes the times,
-// also where the file is cut to its old size afterwards.
+// Whether a file's size, modification time and status-change time are the same in two looks.
+// A write changes the times, also where the file is cut to its old size afterwards, but not
+// within one tick of the file's clock. A change of the permissions alone shows too.
 bool untouched(const struct stat& left, const struct stat& right) {
     const auto same = [](const timespec& one, const timespec& other) {
         return one.tv_sec == other.tv_sec && one.tv_nsec == other.tv_nsec;
@@ -253,7 +254,8 @@ struct FileReader::Run {
     // One that is read once ends at the size it had when it was opened: one that grows
     // faster than it is read would have no end (STDFILE-3). Bytes past that size count only
     // where the size is no count of them, such as zero in /proc and in some of FUSE: after
-    // each such read the file still has to be as it was opened. So a writer ends the read.
+    // each such read the file still has to look untouched. So a writer whose change shows ends
+    // the read.
     bool read_to_end() {
         while (!stopped()) {
             const auto end = once ? static_cast<std::uint64_t>(once->st_size) : 0;
