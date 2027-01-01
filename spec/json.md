@@ -20,8 +20,10 @@ export native const fn from_json<R>{allow_unknown: bool = false}(text: str) -> r
 export native const fn to_json<R>(value: R) -> str
 ```
 
-An exception to STD-2: HGL cannot walk a text's characters, and cannot make a
-struct from fields found as the program runs.
+An exception to STD-2: JSON is a format of data, and no basic operation of core's
+(STD-8, STD-23). `from_json` is a native because HGL cannot make a struct from
+fields found as the program runs. `to_json` is one with it, so that both take the
+same types from one description of a type (STDJSON-1).
 
 ## Rules
 

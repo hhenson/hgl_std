@@ -3,6 +3,8 @@ module std_tests.csv
 use std.csv::{csv_fields, csv_header, csv_line, csv_text, to_csv}
 use std.csv as module_csv
 
+errors { "test.no_text" }
+
 enum Side { buy, sell }
 
 struct Fill {
@@ -34,6 +36,17 @@ struct Paid {
     fee: Money?
 }
 
+# A type whose text fails for some values.
+struct Broken { units: i64 }
+
+impl const fn csv_text(value: Broken) -> str
+    expect value.units >= 0 raises "test.no_text"
+{
+    return convert<str>(value.units)
+}
+
+struct Held { amount: Broken }
+
 struct Basket { members: list<i64> }
 
 const fn fill(venue: str, price: f64?) -> Fill =>
@@ -53,6 +66,11 @@ const fn fields_of(line: str) -> list<str> {
 # The settings come through parameters, so they are checked as the program runs
 # and not where the call is compiled (FN-20).
 const fn joined(separator: str, quote: str) -> str => csv_line{separator: separator, quote: quote}(["a", "b"])
+
+const fn held_line(separator: str, units: i64) -> str =>
+    to_csv{separator: separator}(Held(amount: Broken(units: units)))
+
+const fn held_header(separator: str) -> str => csv_header{separator: separator}(Held(amount: Broken(units: 1)))
 
 const fn divided(separator: str, quote: str) -> str {
     let fields = csv_fields{separator: separator, quote: quote}("a")
@@ -143,6 +161,7 @@ test a_line_gives_its_fields_back {
     assert csv_line(["7", "a b", ""]) == "7,a b,"
     assert csv_line(["a,b", "\"", "a\nb", "a\rb"]) == "\"a,b\",\"\"\"\",\"a\nb\",\"a\rb\""
     assert csv_line([]) == ""
+    assert csv_line([""]) == ""
     for fields in [["a,b", "\"", "", "é\n"], [""], ["", ""], ["a\"b", ",\","]] {
         assert fields_of(csv_line(fields)) == fields
     }
@@ -185,6 +204,23 @@ test settings_are_checked {
     assert divided(",", ",") == "std.csv.setting"
     assert divided("", "\"") == "std.csv.setting"
     assert divided(",", "'") == "ok"
+}
+
+/**
+A struct's line checks the settings before it writes a field, so a field whose
+text fails does not hide a wrong setting.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-2, STDCSV-9, STDCSV-10
+*/
+test a_wrong_setting_comes_before_a_failing_field {
+    assert held_line(",", 1) == "1"
+    assert raises("test.no_text") { held_line(",", -1) }
+    assert raises("std.csv.setting") { held_line("", -1) }
+    assert raises("std.csv.setting") { held_header("") }
 }
 
 /**

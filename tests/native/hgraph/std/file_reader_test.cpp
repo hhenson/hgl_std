@@ -371,6 +371,58 @@ void read_on_the_callers_thread() {
     CHECK((read(named(folder.file("none"))).given == Given{"err std.file.open"}));
 }
 
+// Each line that is read has another one written, so the file always has more. The
+// writer gives up after many, so that a reader without the bound fails and does not hang.
+void a_file_that_grows_is_read_to_the_size_it_had() {
+    for (const bool here : {true, false}) {
+        for (const std::size_t size : {1, 3, 64}) {
+            const Folder folder;
+            const auto name = folder.file("events");
+            write(name, "a\nb\nlast");
+            auto options = named(name);
+            options.read_size = size;
+            Signal over;
+            Trace trace(over);
+            int written = 0;
+            trace.on_line = [&](std::string_view) {
+                if (++written <= 100) append(name, "more\nmore\n");
+            };
+            if (here) {
+                FileReader::read_here(options, trace);
+            } else {
+                FileReader reader(options, trace);
+                reader.start();
+                over.wait();
+            }
+            CHECK((trace.given ==
+                   Given{"[connected]", "ok a", "ok b", "ok last", "end", "[not_connected]"}));
+        }
+    }
+
+    // Empty when it was opened, and written to before the first read.
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "");
+    auto options = named(name);
+    options.on_event = [&](FileEvent event, std::uint64_t) {
+        if (event == FileEvent::opened) append(name, "late\n");
+    };
+    CHECK((read_once(options).given == Given{"[connected]", "end", "[not_connected]"}));
+}
+
+// A file of /proc reports a size of zero, and is read all the same.
+void read_once_a_file_with_zero_reported_size() {
+#ifdef __linux__
+    const std::string name = "/proc/version";
+    struct stat info{};
+    if (::stat(name.c_str(), &info) != 0 || info.st_size != 0) return;
+    std::string line;
+    CHECK(std::getline(std::ifstream(name), line));
+    CHECK((read_once(named(name, 4096)).given ==
+           Given{"[connected]", "ok " + line, "end", "[not_connected]"}));
+#endif
+}
+
 void failure_to_open() {
     const Folder folder;
     const Read missing = read_once(named(folder.file("none")));
@@ -1060,6 +1112,8 @@ int main() {
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
     read_on_the_callers_thread();
+    a_file_that_grows_is_read_to_the_size_it_had();
+    read_once_a_file_with_zero_reported_size();
     failure_to_open();
     failure_to_read();
     checks_2_to_6_follow();

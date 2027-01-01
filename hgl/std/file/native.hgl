@@ -5,7 +5,8 @@ Reads a UTF-8 file from byte zero and delivers its lines to `file_input`.
 
 Options:
     - `file_name`: The file to open. Required.
-    - `follow`: Defaults to `false`, which reads once. With `true`, wait for
+    - `follow`: Defaults to `false`, which reads once, to the size
+      that the file had when it was opened. With `true`, wait for
       the name to exist and then for complete lines. Follow replacements by
       name and restart at byte zero after an observed truncation. Discard an
       unfinished line on replacement or truncation.

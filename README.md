@@ -107,7 +107,12 @@ its base as a setting.
 `slice` and `ClosedEnds`.
 
 [`std.file`](spec/file.md) gives the lines of a file, read once or followed,
-through a native adaptor.
+through a native adaptor. `read_lines` gives every line of a file that does not
+change, where it is called.
+
+[`std.csv`](spec/csv.md) divides a line of comma-separated values with
+`csv_fields` and writes one with `csv_line`. `to_csv` and `csv_header` write a
+struct and its fields' names.
 
 [`std.socket`](spec/socket.md) opens connections with `tcp_connect` and
 accepts them with `tcp_listen`. Pass a `TcpStream` to `tcp_received`,
@@ -115,7 +120,7 @@ accepts them with `tcp_listen`. Pass a `TcpStream` to `tcp_received`,
 stream in a `TcpOutput` or `TcpPause`, respectively. Bind `tcp_service` and
 `tcp_sockets` for live TCP.
 
-The C++ of `std.math`, `std.text`, `std.file` and `std.socket`, under
+The C++ of `std.math`, `std.text`, `std.file`, `std.csv` and `std.socket`, under
 `native/`, is built with every program that has the library in its build,
 whether or not the program calls it.
 

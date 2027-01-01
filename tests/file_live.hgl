@@ -19,9 +19,15 @@ fn word(line: result<str?, error>) -> str {
     }
 }
 
+/** The message of a failure. Silent on a line and at the end. */
+fn message_of(line: result<str?, error>) -> str {
+    when is_err(line) { return line.error.message }
+}
+
 const fn words(seen: list<tuple<datetime, str>>) -> list<str> => [for cell in seen: cell[1]]
 
 fn first() -> str => word(file_lines())
+fn first_message() -> str => message_of(file_lines())
 fn second() -> str => word(file_lines{path: "second"}())
 
 # Only the adaptor calling file_input can see its status and error.
@@ -188,7 +194,7 @@ integration_test a_missing_file_is_one_failure {
 
 /**
 A line that is not UTF-8 is a failure after the lines before it, and no line
-after it is given.
+after it is given. Its message names the file and the line, and has its text.
 
 Status:
     proposed
@@ -200,6 +206,8 @@ integration_test a_bad_line_ends_the_feed {
     bind file_service
     bind file_reader{file_name: "tests/data/not_utf8.txt"}
     assert words(run{length: 5s} first()) == ["[ok]", "std.file.encoding"]
+    assert words(run{length: 5s} first_message()) ==
+        ["line 2 of tests/data/not_utf8.txt is not UTF-8: \\xFF"]
 }
 
 /**
