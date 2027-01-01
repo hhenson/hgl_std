@@ -1,9 +1,11 @@
 #!/bin/sh
-# Standalone C++20 builds for Linux and macOS. The two sanitizers need separate binaries.
+# Standalone C++20 builds for Linux and macOS: DIRECTORY [address|thread]. The two
+# sanitizers need separate binaries. Without a name both are built.
 set -eu
 out=${1:?output directory}
+checks=${2:-address thread}
 mkdir -p "$out"
-for check in address thread; do
+for check in $checks; do
     "${CXX:-c++}" -std=c++20 -pthread -g -O1 -fno-omit-frame-pointer -fsanitize="$check" \
         -I native/hgraph native/hgraph/std/tcp_sockets.cpp tests/native/hgraph/std/tcp_sockets_test.cpp \
         -o "$out/$check"

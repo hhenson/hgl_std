@@ -74,7 +74,8 @@ parts that use a changed file, on Linux: `socket-live-change` (the integration
 tests of `std.socket` alone), `socket-peer-change` and `native-socket-live`. A
 change of the provider, `tcp_sockets.cpp` or `tcp_sockets.hpp`, starts all
 three. A change of the HGL of `std.socket` starts the first two. The paths of
-each are in [tests.toml](tests.toml).
+each are in [tests.toml](tests.toml). `scripts/check-paths.sh` holds a table of
+changed paths and the steps that each starts. Change both together.
 
 `scripts/socket-live` supplies peers for `tests/data/socket_peer_live.hgl.in`
 and runs the HGL integration suite, or with `--socket-only` the tests of
@@ -83,8 +84,8 @@ server and client against real peers. `scripts/native-socket-live` runs the
 loopback cases of the packed C++ test program.
 
 The standalone test binary runs scripted cases by default. Pass `--live` for
-loopback peers and real deadlines. The `socket-sanitizers` integration step
-runs both groups under AddressSanitizer and ThreadSanitizer separately.
+loopback peers and real deadlines. The steps `socket-address-sanitizer` and
+`socket-thread-sanitizer` each run both groups under one sanitizer.
 The [macOS job](.github/workflows/socket-macos.yml) runs both groups with
 Apple Clang from the checkout. On macOS or Linux with a C++20 compiler that
 supports both sanitizers, run the same checks from the repository root.
@@ -92,6 +93,8 @@ supports both sanitizers, run the same checks from the repository root.
 ```sh
 scripts/native-socket-live --sanitizers
 ```
+
+Add `address` or `thread` to run one of them.
 
 Use `std.testing` in a program's own tests. Its `tick_values`, `tick_times`
 and `tick_offsets` read a trace.

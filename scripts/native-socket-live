@@ -1,16 +1,25 @@
 #!/bin/sh
 # The packed runner from main runs every program without arguments.
 set -eu
+checks="address thread"
 if [ "${1:-}" = --sanitizers ]; then
+    case "${2:-}" in
+    "") ;;
+    address | thread) checks=$2 ;;
+    *)
+        echo "native-socket-live: unknown sanitizer $2" >&2
+        exit 2
+        ;;
+    esac
     out=$(mktemp -d "$PWD/socket-checks.XXXXXXXX")
     trap 'rm -rf "$out"' EXIT
-    scripts/pack-socket-checks "$out"
+    scripts/pack-socket-checks "$out" "$checks"
     set -- "$out"
 fi
 if [ "$#" -eq 1 ]; then
     # Instrumented binaries also run the scripted cases under each sanitizer.
     export TSAN_OPTIONS=halt_on_error=1
-    for check in address thread; do
+    for check in $checks; do
         echo "native-socket-live: $check sanitizer"
         "$1/$check" < /dev/null
         "$1/$check" --live < /dev/null

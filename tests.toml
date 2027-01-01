@@ -9,7 +9,8 @@ env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
 name = "tests-cpp"
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/test"
 platforms = ["linux"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "recipe.toml", "tests.toml"]
+# No ordinary test reads tests/data/, which scripts/check-paths.sh checks.
+paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "recipe.toml", "tests.toml"]
 # The tester gives CMAKE_BUILD_PARALLEL_LEVEL the jobs that it grants, here and below:
 # 8 unless the host sets another number. One compiler process of the generated code
 # takes up to 1290 MiB (measured), so each job has 1536 MiB and eight have 12 GiB.
@@ -27,7 +28,7 @@ name = "tests-live"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live"
 platforms = ["linux"]
 on = ["release", "nightly", "workflow-dispatch"]
-paths = ["hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "recipe.toml", "tests.toml"]
+paths = ["hgl.toml", "hgl/**", "native/**", "tests/**/*.hgl", "tests/data/**", "scripts/test-live", "scripts/socket-live", "recipe.toml", "tests.toml"]
 env = { CXX = "g++-15", HGL_HGRAPH_DEPS = "$HGL_SDK_HGRAPH_DEPS", LD_LIBRARY_PATH = "$HGL_SDK_HGRAPH_DEPS/lib" }
 memcap_gb = 12
 memory_per_job_mib = 1536
@@ -73,6 +74,7 @@ run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live --socket-o
 platforms = ["linux"]
 on = ["pull-request"]
 paths = [
+    "hgl.toml",
     "hgl/std/socket.hgl",
     "hgl/std/socket/**",
     "hgl/std/stream.hgl",
@@ -126,15 +128,28 @@ parser = "lines"
 patterns = { error = ['^native-socket-live: .+$', '^.+:\d+: \w+: failed: .+$'] }
 needs = ["tool:g++-15"]
 
-# std-pack supplies native/. The tester supplies tests/ and scripts/.
+# One step for each sanitizer, so that the two can run at the same time.
+# socket-sources.tar supplies the provider. The tester supplies tests/ and scripts/.
 [[step]]
-name = "socket-sanitizers"
-run = "tar -xf artifacts/compiler/std-pack.tar && scripts/native-socket-live --sanitizers"
+name = "socket-address-sanitizer"
+run = "tar -xf artifacts/socket-sources/socket-sources.tar && scripts/native-socket-live --sanitizers address"
 env = { CXX = "g++-15" }
 platforms = ["linux"]
 paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 8
 time = "30m"
 parser = "lines"
-patterns = { error = ['^.*(ERROR: AddressSanitizer|WARNING: ThreadSanitizer|failed: ).+$'] }
+patterns = { error = ['^.*(ERROR: AddressSanitizer|failed: ).+$'] }
+needs = ["tool:g++-15"]
+
+[[step]]
+name = "socket-thread-sanitizer"
+run = "tar -xf artifacts/socket-sources/socket-sources.tar && scripts/native-socket-live --sanitizers thread"
+env = { CXX = "g++-15" }
+platforms = ["linux"]
+paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/pack-socket-checks", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
+memcap_gb = 8
+time = "30m"
+parser = "lines"
+patterns = { error = ['^.*(WARNING: ThreadSanitizer|failed: ).+$'] }
 needs = ["tool:g++-15"]
