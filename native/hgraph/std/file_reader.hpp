@@ -27,7 +27,8 @@ struct FileFailure {
 enum class FileEvent {
     absent,    // following, and no file has the name yet: given at each look
     opened,    // a file is open, to be read from byte zero
-    end,       // every byte the file has now is read: given at each look
+    end,       // every byte the file has now is read, or had when it was opened where it
+               // is read once: given at each look
     replaced,  // another file has the name, and the last read of the old one is to come
     rewound,   // the file is shorter than what was read: byte zero is next
     closed,    // the file is released
