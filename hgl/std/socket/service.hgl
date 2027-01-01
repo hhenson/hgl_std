@@ -394,7 +394,7 @@ fn in_order(
         if modified(events) {
             for number, event in delta_value(events).updated {
                 let piece = event.received
-                let late = piece != null && has(closed, number) && is_ok(piece)
+                let late = has(closed, number)     # an error too: nothing follows a close
                 if piece != null && (late || has(waiting, number) || (has(paused, number) && has_bytes(piece))) {
                     if !late {
                         waiting[number] = get(waiting, number, 0) + 1

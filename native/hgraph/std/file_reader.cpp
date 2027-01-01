@@ -203,8 +203,8 @@ struct FileReader::Run {
         if (fell) return rewind(size);  // the cut was seen, whatever was written since
         // Some filesystems report a size that is no count of bytes, such as zero in /proc and
         // in some of FUSE. Such a size does not fall. There the last byte read is still there,
-        // and the size is too small before and after that look. Where a file was cut and has grown again past it, the
-        // size has grown too, so a later append does not hide the cut.
+        // and the size is too small before and after that look. Where a file was cut and has
+        // grown again past it, the size has grown too, so a later append does not hide the cut.
         char byte;
         ssize_t count;
         do {
@@ -214,7 +214,13 @@ struct FileReader::Run {
         if (count > 0) {
             struct stat after{};
             if (::fstat(file.descriptor(), &after) != 0) return failed(errno);
-            if (static_cast<std::uint64_t>(after.st_size) < offset) return Size::unchanged;
+            // This look counts as the first does: a size that fell since is a cut.
+            const auto later = static_cast<std::uint64_t>(after.st_size);
+            if (later < offset && later >= most) {
+                most = later;
+                return Size::unchanged;
+            }
+            return rewind(later);
         }
         return rewind(size);
     }

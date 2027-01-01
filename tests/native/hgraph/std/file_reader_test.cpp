@@ -348,6 +348,28 @@ void follow_a_cut_right_after_a_read() {
 #endif
 }
 
+// Cut in part and then whole, with the bytes back between the two looks of one check. The
+// first size is above that of the open, so only the second one shows the cut (STDFILE-6).
+void follow_a_cut_between_two_sizes() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "");
+    auto options = named(name);
+    options.on_short = [&](int) {
+        append(name, "rag");
+        before_size = [&] { fs::resize_file(name, 0); };
+        after_size = [&] { append(name, "fresh\n"); };
+    };
+    const Given given = follow(options, {{"opened 0", [&] {
+                                              append(name, "a\nfrag");
+                                              before_size = [&] { fs::resize_file(name, 3); };
+                                          }},
+                                         {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+#endif
+}
+
 // What was read comes before the failure to ask for the size, a line that fails too (STDFILE-8).
 void follow_a_size_that_fails_after_a_read() {
 #ifdef __linux__
@@ -1182,6 +1204,7 @@ int main() {
     follow_two_cuts_and_two_appends();
     follow_a_static_file_that_tells_too_little();
     follow_a_cut_right_after_a_read();
+    follow_a_cut_between_two_sizes();
     follow_a_size_that_fails_after_a_read();
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();

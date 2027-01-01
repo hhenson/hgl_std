@@ -96,9 +96,11 @@ test a_paused_stream_that_is_closed_goes {
     assert eval open_streams(on: [0us: HERE], tick: [50us: true]) == [1us: 1, 52us: 0]
 }
 
-# A piece is on its way at the pause, and the removal comes long after the close.
+# A piece is on its way at the pause. Long after the close the other side breaks the
+# connection, and the removal comes later still.
 fn slow_to_close(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
     inject out, scheduler
+    state step: i64 = 0
     when modified(commands) {
         for on in commands.listen {
             out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(
@@ -107,9 +109,18 @@ fn slow_to_close(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         if has(commands.pause, 1) {
             out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
         }
-        if has(commands.close, 1) { schedule(scheduler, 20us) }
+        if has(commands.close, 1) { schedule(scheduler, 10us) }
     }
-    when scheduled() { out = delta<dict<i64, TcpEvent>>(removed: {1,}) }
+    when scheduled() {
+        step += 1
+        if step == 1 {
+            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(
+                received: err(error(message: "reset", code: "std.socket.read")), pressure: false)})
+            schedule(scheduler, 10us)
+        } else {
+            out = delta<dict<i64, TcpEvent>>(removed: {1,})
+        }
+    }
 }
 
 adaptor closes_late serves tcp_channel {
@@ -126,7 +137,7 @@ fn heard_after_close(on: atomic<TcpAddress>, hold: bool, tick: signal) -> str =>
 
 /**
 A piece that waited for the resume is dropped by a close, though the resume comes before the
-stream is removed.
+stream is removed. So is an error that comes between the two.
 
 Status:
     proposed
