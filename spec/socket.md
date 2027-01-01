@@ -214,5 +214,5 @@ export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
   4. An address that fails has a number of its own, with `not_listening` and the error, and then loses its key.
   5. It ignores the number of a stream that is over, in every field of `TcpCommands`.
   6. Each batch of new listens has a fresh `attempt`. The channel returns it with each `accepted` or `not_listening`, even after a stop. The service drops failures and finishes unused connections from earlier attempts.
-  7. One piece of a stream may come after the `pause` that names it, where it was handed over before. The service keeps it until the `resume`.
-  8. A start after a stop in the same run answers each `connect` whose `opened` was not given: `opened` with its key, then the error.
+  7. One piece of a stream may come after the `pause` that names it, where it was handed over before. The service keeps it until the `resume`, with an end, an error or a removal that comes behind it.
+  8. A start after a stop in the same run gives `opened` for each `connect` that had none, with its key, and then the errors. A connection that had failed keeps its own error.

@@ -75,6 +75,7 @@ struct FileReader::Run {
     std::vector<char> buffer;
     File file;
     File next_file;                // replacement held open while draining `file`
+    bool sized = false;            // the system has told a size of `file` that holds what was read
     std::uint64_t offset = 0;      // how far `file` has been read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
@@ -148,6 +149,7 @@ struct FileReader::Run {
     // Takes a file to be read from byte zero. No text of another file is before it.
     void begin(File&& next) {
         file = std::move(next);
+        sized = false;
         restart();
         event(FileEvent::opened);
     }
@@ -194,6 +196,7 @@ struct FileReader::Run {
             return Size::failed;
         };
         if (options.on_short) options.on_short(file.descriptor());
+        if (sized) return rewind();  // the cut was seen, whatever was written since
         // Some filesystems report a size that is no count of bytes, such as zero in /proc and
         // in some of FUSE. There the last byte read is still there, and the size is too small
         // before and after that look. Where a file was cut and has grown again past it, the
@@ -209,6 +212,10 @@ struct FileReader::Run {
             if (::fstat(file.descriptor(), &after) != 0) return failed(errno);
             if (static_cast<std::uint64_t>(after.st_size) < offset) return Size::unchanged;
         }
+        return rewind();
+    }
+
+    Size rewind() {
         restart();
         event(FileEvent::rewound);
         return Size::rewound;
@@ -226,6 +233,11 @@ struct FileReader::Run {
             }
             if (count > 0) {
                 offset += static_cast<std::uint64_t>(count);
+                if (options.follow && !sized) {
+                    struct stat now{};
+                    if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
+                    sized = static_cast<std::uint64_t>(now.st_size) >= offset;
+                }
                 const std::string_view bytes(buffer.data(), static_cast<std::size_t>(count));
                 if (!check(lines.feed(bytes, [this](std::string&& text) { give(std::move(text)); })))
                     return false;

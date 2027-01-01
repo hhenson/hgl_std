@@ -535,15 +535,23 @@ test a_stream_knows_its_other_side {
     assert eval peers(to: [5us: HERE]) == [500us: "here:1 client:5"]
 }
 
-fn same_stream(left: TcpStream, right: TcpStream) -> bool {
-    when modified(left, right) { return left == right }
+/** Whether any stream of the one side so far is one of the other. */
+fn any_shared(left: TcpStream, right: TcpStream) -> bool {
+    state lefts: list<TcpStream> = []
+    state rights: list<TcpStream> = []
+    when modified(left, right) {
+        append(lefts, left)
+        append(rights, right)
+        for one in lefts { for other in rights { if one == other { return true } } }
+        return false
+    }
 }
 
 fn dialled_twice(to: atomic<TcpAddress>) -> bool =>
-    same_stream(ok_value(tcp_connect(to).outcome), ok_value(tcp_connect{path: "second"}(to).outcome))
+    any_shared(ok_value(tcp_connect(to).outcome), ok_value(tcp_connect{path: "second"}(to).outcome))
 
 /**
-Streams of two bindings are two, though each binding numbers its own.
+Streams of two bindings are never one, however many each has opened.
 
 Status:
     proposed
@@ -553,10 +561,11 @@ Rules:
 */
 test streams_of_two_bindings_differ {
     bind tcp_service
-    bind memory_network
+    bind memory_network{binding: 0, bindings: 2}
     bind tcp_service at "second"
-    bind memory_network{first: 1_000} at "second"
-    assert eval dialled_twice(to: [0us: HERE]) == [1us: false]
+    bind memory_network{binding: 1, bindings: 2} at "second"
+    assert eval dialled_twice(to: [0us: HERE, 5us: HERE, 10us: HERE, 15us: HERE]) ==
+        [1us: false, 6us: false, 11us: false, 16us: false]
 }
 
 # Its piece is on its way when the stream is paused, as one is that the socket has handed

@@ -52,9 +52,9 @@ fn telling(commands: atomic<TcpCommands>) -> str {
     }
 }
 
-fn network(commands: atomic<TcpCommands>, const first: i64) -> dict<i64, TcpEvent> {
+fn network(commands: atomic<TcpCommands>, const binding: i64, const bindings: i64) -> dict<i64, TcpEvent> {
     inject out, scheduler
-    state newest: i64 = first
+    state newest: i64 = binding
     state attempts: dict<i64, i64> = {:}
     state listening: dict<TcpAddress, i64> = {:}
     state other: dict<i64, i64> = {:}          # the other end of each stream that is not over
@@ -73,24 +73,24 @@ fn network(commands: atomic<TcpCommands>, const first: i64) -> dict<i64, TcpEven
         for on in commands.unlisten { remove(listening, on) }
         for on in commands.listen {
             if on == TAKEN {
-                newest += 1
+                newest += bindings
                 out = delta<dict<i64, TcpEvent>>(updated: {newest: delta<TcpEvent>(
                     attempt: commands.attempt, not_listening: on, received: refusal(commands.attempt))})
                 append(leaving, newest)
             } else if on == TAKEN_LATE {
-                newest += 1
+                newest += bindings
                 lag[newest] = LAG
                 late[newest] = on
                 attempts[newest] = commands.attempt
             } else { listening[on] = commands.attempt }
         }
         for asked in commands.connect {
-            newest += 1
+            newest += bindings
             let near = newest
             other[near] = 0
             out = delta<dict<i64, TcpEvent>>(updated: {near: delta<TcpEvent>(opened: asked, pressure: false)})
             if has(listening, asked.to) {
-                newest += 1
+                newest += bindings
                 other[near] = newest
                 other[newest] = near
                 if asked.to == FAR {
@@ -252,11 +252,13 @@ fn network(commands: atomic<TcpCommands>, const first: i64) -> dict<i64, TcpEven
 }
 
 /**
-Every stream of a test, in memory. Its numbers begin behind `first`: no two bindings of one run
-may give the same (STDSOCKET-29), and a test adaptor cannot see another's, so each has its own.
+Every stream of a test, in memory. No two bindings of one run may give the same number
+(STDSOCKET-29), and a test adaptor cannot see another. So a test with two or more binds each
+with their count as `bindings` and its own `binding`, from 0. Their numbers then take turns,
+and never meet however many there are.
 */
-export adaptor memory_network{first: i64 = 0} serves tcp_channel, told {
-    tcp_channel = network(tcp_channel.send, first)
+export adaptor memory_network{binding: i64 = 0, bindings: i64 = 1} serves tcp_channel, told {
+    tcp_channel = network(tcp_channel.send, binding, bindings)
     told = telling(tcp_channel.send)
 }
 

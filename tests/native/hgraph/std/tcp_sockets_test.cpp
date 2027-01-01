@@ -3390,6 +3390,7 @@ void a_long_cycle() {
         // the subscription must also release its unoffered events.
         for (int port = -1; port >= -8; --port) {
             TcpCommands listen;
+            listen.attempt = 60 - port;
             listen.listen.push_back({"127.0.0.1", port});
             sockets.send(std::move(listen));
             TcpCommands leave;
@@ -3748,10 +3749,10 @@ void a_restart_keeps_every_reply() {
     gate.release();
     output.hold(0);
     sockets.start();
-    const Said expected{"1 opened key 11", "1 std.socket.read", "1 over",
-                        "2 opened key 12", "2 std.socket.connect", "2 over",
-                        "3 opened key 13", "3 std.socket.connect", "3 over",
-                        "4 opened key 14", "4 std.socket.read", "4 over",
+    // All openings first, and 1, whose own was told, keeps why it was refused.
+    const Said expected{"1 opened key 11", "2 opened key 12", "3 opened key 13", "4 opened key 14",
+                        "1 std.socket.connect", "1 over", "2 std.socket.connect", "2 over",
+                        "3 std.socket.connect", "3 over", "4 std.socket.read", "4 over",
                         "5 std.socket.listen not listening attempt 5", "5 over"};
     CHECK(output.wait_for(expected.size()) == expected);
 }
@@ -3775,20 +3776,22 @@ void a_stop_while_something_is_given() {
     output.wait_for(1);
     sockets.stop();
     output.hold(3);
-    // That one is told as broken. The others wait, also through another stop (STDSOCKET-7).
+    // The openings of the others are told next, and no failure before the next stop (STDSOCKET-7).
     sockets.start();
     said = {};
+    said.attempt = 51;
     said.listen.push_back(taken.address());
     output.wait_for(3);
     sockets.stop();
-    // They are told then, with why they were refused, and a listener that fails behind them.
+    // Each is told why it was refused, and a listener that fails comes behind them.
     output.hold(11);
     sockets.start();
     sockets.send(std::move(said));
-    CHECK((output.wait_for(11) == Said{"1 opened", "1 std.socket.read", "1 over",
-                                       "2 opened", "2 std.socket.connect", "2 over",
-                                       "3 opened", "3 std.socket.connect", "3 over",
-                                       "4 std.socket.listen not listening", "4 over"}));
+    CHECK((output.wait_for(11) == Said{"1 opened", "2 opened", "3 opened",
+                                       "1 std.socket.connect", "1 over",
+                                       "2 std.socket.connect", "2 over",
+                                       "3 std.socket.connect", "3 over",
+                                       "4 std.socket.listen not listening attempt 51", "4 over"}));
     sockets.stop();
     output.hold(0);
 }
@@ -3808,6 +3811,7 @@ void a_stop_while_a_start_tells_of_the_one_before() {
     sockets.start();
     TcpCommands said;
     said.connect.push_back({{}, peer.address()});
+    said.attempt = 52;
     said.listen.push_back({"127.0.0.1", 0});
     sockets.send(std::move(said));
     const auto far = peer.accept();
@@ -3820,7 +3824,7 @@ void a_stop_while_a_start_tells_of_the_one_before() {
     output.hold(0);
     sockets.start();
     const Said all = output.wait_for(5);
-    CHECK((all == Said{"1 opened", "1 std.socket.read", "1 over", "3 std.socket.listen not listening",
+    CHECK((all == Said{"1 opened", "1 std.socket.read", "1 over", "3 std.socket.listen not listening attempt 52",
                        "3 over"}));
 }
 
@@ -3958,6 +3962,7 @@ void a_search_that_comes_after_a_stop() {
     ScriptedSockets sockets(options, output);
     sockets.start();
     TcpCommands said;
+    said.attempt = 53;
     said.listen.push_back({"127.0.0.1", 0});
     said.listen.push_back({"late", 80});
     sockets.send(std::move(said));
@@ -3966,11 +3971,12 @@ void a_search_that_comes_after_a_stop() {
     stopped.say();
     sockets.start();
     // Both listeners of before are told as failed, each with its end.
-    output.wait_for(4);
+    for (const auto& line : output.wait_for(4)) CHECK(has(line, " over") || has(line, " attempt 53"));
     said = {};
+    said.attempt = 54;
     said.listen.push_back({"next", 80});
     sockets.send(std::move(said));
-    output.wait_for(6);
+    CHECK(has(output.wait_for(6)[4], " attempt 54"));
     const std::lock_guard lock(mutex);
     CHECK((hosts == Said{"next"}));
 }
@@ -4120,12 +4126,17 @@ public:
     void give(TcpNews&& news) override {
         TcpCommands said;
         if (news.accepted) said.receive.push_back(news.stream);
-        if (news.not_listening) said.listen.push_back(*news.not_listening);
+        if (news.attempt) CHECK(*news.attempt == attempt);
+        if (news.not_listening) {
+            said.attempt = ++attempt;
+            said.listen.push_back(*news.not_listening);
+        }
         echo(news, said);
         sockets->send(std::move(said));
     }
     void log(const std::string&) override {}
     TcpSockets* sockets = nullptr;
+    std::atomic<std::int64_t> attempt = 1;  // of the last `listen`
 };
 void an_answer_from_inside_give() {
     Signal listening;
@@ -4141,6 +4152,7 @@ void an_answer_from_inside_give() {
     output.sockets = &sockets;
     sockets.start();
     TcpCommands said;
+    said.attempt = output.attempt;
     said.listen.push_back({"127.0.0.1", 0});
     sockets.send(std::move(said));
     listening.wait();
@@ -4169,6 +4181,7 @@ void answers_from_inside_give_while_it_starts_again() {
     output.sockets = &sockets;
     sockets.start();
     TcpCommands said;
+    said.attempt = output.attempt;
     said.listen.push_back({"127.0.0.1", 0});
     sockets.send(std::move(said));
     for (int turn = 0; turn < 20; ++turn) {

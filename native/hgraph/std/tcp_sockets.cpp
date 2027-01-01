@@ -803,6 +803,7 @@ struct TcpSockets::Carried {
         bool ended = false;   // the other side's end
         bool failed = false;
         bool closed = false;  // it was over, and only that was not told
+        std::optional<TcpFailure> failure;  // known, and not told
     };
 
     explicit Carried(const TcpSocketsOptions& options)
@@ -911,6 +912,9 @@ private:
                 carried_.asked[at->second].failure = std::move(news.failure);
                 continue;
             }
+            if (const auto told = carried_.told.find(news.stream); told != carried_.told.end() && news.failure) {
+                told->second.failure = news.failure;
+            }
             if (news.not_listening) carried_.listening.emplace_back(*news.not_listening, *news.attempt);
             if (news.piece || news.failure) more.insert(news.stream);
             const auto told = carried_.told.find(news.stream);
@@ -950,10 +954,20 @@ private:
     // After the other side's end it is a failure to write (STDSOCKET-12).
     void tell_of_the_start_before() {
         const std::string why = "the socket was started again";
+        // Each opening goes before every failure, as in the cycle that asked (STDSOCKET-29).
+        auto asked = std::exchange(carried_.asked, {});
+        for (auto& each : asked) {
+            if (each.number == 0) each.number = next_number();
+            TcpNews news = news_of(each.number);
+            news.opened = std::move(each.connect);
+            news.pressure = false;
+            news_.push_back(std::move(news));
+        }
         for (const auto& [number, told] : carried_.told) {
             TcpNews news = news_of(number);
             if (!told.failed && !told.closed) {
-                news.failure = TcpFailure{told.ended ? "std.socket.write" : "std.socket.read", why};
+                news.failure = told.failure.value_or(
+                    TcpFailure{told.ended ? "std.socket.write" : "std.socket.read", why});
                 news.pressure = false;
                 news_.push_back(std::move(news));
             } else if (told.pressed) {
@@ -962,16 +976,11 @@ private:
             }
             news_of_the_end(number);
         }
-        for (auto& each : std::exchange(carried_.asked, {})) {
-            const auto number = each.number != 0 ? each.number : next_number();
-            TcpNews opened = news_of(number);
-            opened.opened = std::move(each.connect);
-            opened.pressure = false;
-            news_.push_back(std::move(opened));
-            TcpNews failed = news_of(number);
-            failed.failure = each.failure ? std::move(*each.failure) : TcpFailure{"std.socket.read", why};
-            news_.push_back(std::move(failed));
-            news_of_the_end(number);
+        for (auto& each : asked) {
+            TcpNews news = news_of(each.number);
+            news.failure = each.failure.value_or(TcpFailure{"std.socket.read", why});
+            news_.push_back(std::move(news));
+            news_of_the_end(each.number);
         }
         for (auto& [on, attempt] : std::exchange(carried_.listening, {})) not_listening(on, attempt, why);
     }

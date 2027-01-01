@@ -43,12 +43,17 @@ namespace fs = std::filesystem;
 // The inode whose size the system is made to report as zero, or none. These two take the
 // place of the C library's in this program.
 static std::atomic<ino_t> sizeless{0};
+// Done once, before and after the next size that is asked of an open file.
+static std::function<void()> before_size, after_size;
 static int report(int result, struct stat* found) noexcept {
     if (result == 0 && sizeless != 0 && found->st_ino == sizeless) found->st_size = 0;
     return result;
 }
 extern "C" int fstat(int descriptor, struct stat* found) noexcept {
-    return report(::fstatat(descriptor, "", found, AT_EMPTY_PATH), found);
+    if (const auto before = std::exchange(before_size, {})) before();
+    const int result = report(::fstatat(descriptor, "", found, AT_EMPTY_PATH), found);
+    if (const auto after = std::exchange(after_size, {})) after();
+    return result;
 }
 extern "C" int stat(const char* name, struct stat* found) noexcept {
     return report(::fstatat(AT_FDCWD, name, found, 0), found);
@@ -308,6 +313,27 @@ void follow_a_cut_before_a_fast_append() {
                                          {"end 6", [&] { fs::resize_file(name, 0); }},
                                          {"rewound 0"}, {"end 6"}});
     CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+}
+
+// Cut, filled again past what was read, cut once more, and filled again: each size that is
+// asked for is too small, and the bytes between are there. Both cuts count (STDFILE-6).
+void follow_two_cuts_and_two_appends() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "a\nfrag");
+    auto options = named(name);
+    options.on_short = [&, first = true](int) mutable {
+        if (!std::exchange(first, false)) return;
+        append(name, "other\n");
+        before_size = [&] { fs::resize_file(name, 0); };
+        after_size = [&] { append(name, "fresh\n"); };
+    };
+    const Given given = follow(options, {{"opened 0"},
+                                         {"end 6", [&] { fs::resize_file(name, 0); }},
+                                         {"rewound 0"}, {"rewound 0"}, {"end 6"}});
+    CHECK((given == Given{"[connected]", "ok a", "ok other", "ok fresh"}));
+#endif
 }
 
 void follow_a_cut_during_the_first_read() {
@@ -1068,6 +1094,7 @@ int main() {
     check_1_read_once();
     follow_a_static_file_with_zero_reported_size();
     follow_a_static_file_of_any_filesystem();
+    follow_two_cuts_and_two_appends();
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
