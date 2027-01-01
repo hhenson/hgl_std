@@ -1,0 +1,262 @@
+module std_tests.csv
+
+use std.csv::{csv_fields, csv_header, csv_line, csv_text, to_csv}
+use std.csv as module_csv
+
+enum Side { buy, sell }
+
+struct Fill {
+    id: i64
+    venue: str
+    side: Side
+    price: f64?
+    at: datetime
+}
+
+abstract struct Traded {
+    venue: str
+}
+
+struct Named : Traded {
+    note: str
+}
+
+struct Empty {}
+
+# A type of this module's own, which `csv_text` takes once it has a candidate.
+struct Money { minor: i64 }
+
+impl const fn csv_text(value: Money) -> str => convert<str>(value.minor) + "p"
+
+struct Paid {
+    to: str
+    amount: Money
+    fee: Money?
+}
+
+struct Basket { members: list<i64> }
+
+const fn fill(venue: str, price: f64?) -> Fill =>
+    Fill(id: 7, venue: venue, side: .sell, price: price, at: @2026-03-01T09:30:00Z)
+
+const fn text_of(code: str?) -> str {
+    if code != null { return code }
+    return ""
+}
+
+const fn fields_of(line: str) -> list<str> {
+    let fields = csv_fields(line)
+    if is_ok(fields) { return fields.value }
+    return [text_of(fields.error.code), fields.error.message]
+}
+
+# The settings come through parameters, so they are checked as the program runs
+# and not where the call is compiled (FN-20).
+const fn joined(separator: str, quote: str) -> str => csv_line{separator: separator, quote: quote}(["a", "b"])
+
+const fn divided(separator: str, quote: str) -> str {
+    let fields = csv_fields{separator: separator, quote: quote}("a")
+    return if is_ok(fields) { "ok" } else { text_of(fields.error.code) }
+}
+
+fn lifted_fields(line: str) -> bool => is_ok(csv_fields(line))
+
+fn lifted_line(fields: atomic<list<str>>) -> str => csv_line(fields)
+
+fn recorded(row: atomic<Fill>) -> str => to_csv{separator: "|"}(row)
+
+# Rejection cases: no candidate takes a list, and the natives are private.
+const fn basket_line(row: Basket) -> str {
+    # expect-error(constraint, "requires.unmet")
+    return to_csv(row)
+}
+
+const fn split_unchecked(line: str) -> bool {
+    # expect-error(module, "import.private")
+    return module_csv::split_fields(line, "", "").problem == null
+}
+
+const fn join_unchecked(fields: list<str>) -> str {
+    # expect-error(module, "import.private")
+    return module_csv::join_fields(fields, "", "")
+}
+
+/**
+An unquoted field is taken as written, an empty one among them.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-3
+*/
+test fields_are_taken_as_written {
+    assert fields_of("7,X,101.5") == ["7", "X", "101.5"]
+    assert fields_of("") == [""]
+    assert fields_of(",") == ["", ""]
+    assert fields_of(" a , b") == [" a ", " b"]
+    assert fields_of("5\" pipe,b") == ["5\" pipe", "b"]
+}
+
+/**
+A quoted field keeps its separators, and two quotes inside it are one.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-3
+*/
+test a_quoted_field_keeps_its_separators {
+    assert fields_of("\"a,b\",c") == ["a,b", "c"]
+    assert fields_of("\"say \"\"hi\"\"\"") == ["say \"hi\""]
+    assert fields_of("\"\",\"\"\"\"") == ["", "\""]
+    assert fields_of("\"a\nb\"") == ["a\nb"]
+}
+
+/**
+A line that cannot be divided is an error value, which gives the field and its text.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-4
+*/
+test a_wrong_quote_is_an_error {
+    assert fields_of("7,\"ABC,1") ==
+        ["std.csv.quote", "field 2 has a quote that does not close: \"ABC,1 (line: 7,\"ABC,1)"]
+    assert fields_of("\"a\"b,c") ==
+        ["std.csv.quote", "field 1 has text after its closing quote: \"a\"b (line: \"a\"b,c)"]
+}
+
+/**
+A field is quoted only where it has to be, and the fields come back.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-5
+*/
+test a_line_gives_its_fields_back {
+    assert csv_line(["7", "a b", ""]) == "7,a b,"
+    assert csv_line(["a,b", "\"", "a\nb", "a\rb"]) == "\"a,b\",\"\"\"\",\"a\nb\",\"a\rb\""
+    assert csv_line([]) == ""
+    for fields in [["a,b", "\"", "", "é\n"], [""], ["", ""], ["a\"b", ",\","]] {
+        assert fields_of(csv_line(fields)) == fields
+    }
+}
+
+/**
+The settings hold for reading and writing, and may be characters outside ASCII.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-2, STDCSV-3, STDCSV-5
+*/
+test settings_choose_the_characters {
+    let fields = ["a,b", "c→d", "it's"]
+    let line = csv_line{separator: "→", quote: "'"}(fields)
+    assert line == "a,b→'c→d'→'it''s'"
+    let back = csv_fields{separator: "→", quote: "'"}(line)
+    assert is_ok(back) && back.value == fields
+}
+
+/**
+Settings that cannot divide a line fail the call: an `err` where it gives a
+`result`, and a raised error where it gives a text.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-2
+*/
+test settings_are_checked {
+    assert raises("std.csv.setting") { joined("", "\"") }
+    assert raises("std.csv.setting") { joined("::", "\"") }
+    assert raises("std.csv.setting") { joined(",", "") }
+    assert raises("std.csv.setting") { joined(",", ",") }
+    assert raises("std.csv.setting") { joined("\n", "\"") }
+    assert raises("std.csv.setting") { joined(",", "\r") }
+    assert divided(",", ",") == "std.csv.setting"
+    assert divided("", "\"") == "std.csv.setting"
+    assert divided(",", "'") == "ok"
+}
+
+/**
+The text of one field: FMT-5's for a scalar, the name of an enum's member, and
+nothing for a null.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-7, STDCSV-8
+*/
+test a_cell_has_the_text_of_its_value {
+    assert csv_text("a,b") == "a,b"
+    assert csv_text(-3) == "-3"
+    assert csv_text(0.1) == "0.1"
+    assert csv_text(true) == "true"
+    assert csv_text(@2026-03-01) == "2026-03-01"
+    assert csv_text(@2026-03-01T09:30:00Z) == "2026-03-01T09:30:00Z"
+    assert csv_text(90m) == "1h30m"
+    assert csv_text(Side.sell) == "sell"
+    let none: f64? = null
+    let some: f64? = 1.5
+    assert csv_text(none) == ""
+    assert csv_text(some) == "1.5"
+}
+
+/**
+A row's fields stand in the struct's order, inherited ones first.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-9, STDCSV-10
+*/
+test a_row_is_written_in_the_structs_order {
+    assert to_csv(fill("A,B", 101.5)) == "7,\"A,B\",sell,101.5,2026-03-01T09:30:00Z"
+    assert to_csv{separator: "|"}(fill("A,B", null)) == "7|A,B|sell||2026-03-01T09:30:00Z"
+    assert csv_header(fill("X", null)) == "id,venue,side,price,at"
+    assert csv_header{separator: "|"}(Named(venue: "X", note: "")) == "venue|note"
+    assert to_csv(Named(venue: "X", note: "n")) == "X,n"
+    assert to_csv(Empty()) == "" && csv_header(Empty()) == ""
+}
+
+/**
+A type of a program's own takes part once it has a candidate, its nullable too.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-7, STDCSV-8, STDCSV-9
+*/
+test a_program_writes_a_type_of_its_own {
+    assert to_csv(Paid(to: "A", amount: Money(minor: 250), fee: null)) == "A,250p,"
+    assert to_csv(Paid(to: "A", amount: Money(minor: 250), fee: Money(minor: 1))) == "A,250p,1p"
+}
+
+/**
+On connections the functions write at each tick, an equal result included, and
+an error does not end the run.
+
+Status:
+    proposed
+
+Rules:
+    STDCSV-4, STDCSV-6, STDCSV-9
+*/
+test csv_lifts_onto_connections {
+    assert eval lifted_line(fields: [["a", "b"], _, ["a", "b"]]) == ["a,b", _, "a,b"]
+    assert eval recorded(row: [fill("X", 1.5), _, fill("X", 1.5)]) ==
+        ["7|X|sell|1.5|2026-03-01T09:30:00Z", _, "7|X|sell|1.5|2026-03-01T09:30:00Z"]
+    assert eval lifted_fields(line: ["a,b", "\"a", _, "c", "c"]) == [true, false, _, true, true]
+}

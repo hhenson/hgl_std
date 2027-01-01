@@ -48,3 +48,14 @@ Rules:
 export native adaptor file_reader{
     file_name: str, follow: bool = false, max_line_length: i64 = 1_048_576,
 } serves file_input
+
+# What `read_file_lines` found. A provider can give a struct and no `result` yet.
+struct FileLines {
+    lines: list<str>
+    # The code of STDFILE-8 that the file failed with, or null. `lines` is then empty.
+    code: str?
+    message: str
+}
+
+/** The work of `read_lines` (STDFILE-14 to STDFILE-16). */
+native const fn read_file_lines(file_name: str, max_line_length: i64) -> FileLines

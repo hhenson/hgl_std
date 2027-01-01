@@ -150,17 +150,17 @@ struct EwmTime {
     rest: duration
 }
 
-const fn ewm_split(time: duration, unit: duration) -> EwmTime {
+const fn ewm_split(length: duration, unit: duration) -> EwmTime {
     # Binary long division: double the unit while it fits, then take each step once.
     var steps: list<duration> = []
     var widest = unit
-    if time >= unit { append(steps, unit) }
-    while time - widest >= widest {
+    if length >= unit { append(steps, unit) }
+    while length - widest >= widest {
         widest = widest + widest
         append(steps, widest)
     }
     var count = 0
-    var rest = time
+    var rest = length
     for i in 0..<len(steps) {
         let taken = steps[len(steps) - 1 - i]
         count = count * 2
@@ -173,8 +173,8 @@ const fn ewm_split(time: duration, unit: duration) -> EwmTime {
 }
 
 # The microseconds of a time. One f64 would round them from 2^53 on.
-const fn microseconds_of(time: duration) -> EwmPair {
-    let split = ewm_split(time, 1073741824us)
+const fn microseconds_of(length: duration) -> EwmPair {
+    let split = ewm_split(length, 1073741824us)
     let high = convert<f64>(split.count) * 1073741824.0
     let low = split.rest / 1us
     let total = high + low
