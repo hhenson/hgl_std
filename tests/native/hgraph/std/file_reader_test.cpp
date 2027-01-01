@@ -554,6 +554,46 @@ void a_file_that_grows_is_read_to_the_size_it_had() {
     CHECK((read_once(options).given == Given{"[connected]", "end", "[not_connected]"}));
 }
 
+// The size alone cannot tell such a writer: each time the reader has read past the size
+// the file had, the file is cut back to it before the reader asks for the size, and grows
+// again after. The writer gives up after many, so that a wrong reader does not hang.
+void a_file_that_grows_and_is_cut_back_ends() {
+#ifdef __linux__
+    for (const std::string text : {"", "a\nb\n"}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, text);
+        // Long ago, so that a write shows in the time however coarse the clock is.
+        fs::last_write_time(name, fs::last_write_time(name) - std::chrono::hours(1));
+        int cuts = 0;
+        std::function<void()> cut = [&] {
+            fs::resize_file(name, text.size());
+            after_size = [&] {
+                if (++cuts > 100) return;
+                append(name, std::string(text.size() + 64 * cuts, 'x') + "\nlate\n");
+                before_size = cut;
+            };
+        };
+        auto options = named(name, 1 << 20);
+        options.on_event = [&](FileEvent event, std::uint64_t) {
+            if (event != FileEvent::opened) return;
+            append(name, "late\n");
+            before_size = cut;
+        };
+        Signal over;
+        Trace trace(over);
+        FileReader::read_here(options, trace);
+        before_size = {};
+        after_size = {};
+        Given wanted{"[connected]"};
+        if (!text.empty()) wanted.insert(wanted.end(), {"ok a", "ok b"});
+        wanted.insert(wanted.end(), {"end", "[not_connected]"});
+        CHECK(trace.given == wanted);
+        CHECK(cuts == 1);
+    }
+#endif
+}
+
 // A size that is no count of the bytes does not cut the text off, on any filesystem: the
 // answers of the system are changed here. It may be zero, or hold a part of the text.
 void read_once_a_file_that_tells_too_little() {
@@ -1284,6 +1324,7 @@ int main() {
     follow_probe_failure();
     read_on_the_callers_thread();
     a_file_that_grows_is_read_to_the_size_it_had();
+    a_file_that_grows_and_is_cut_back_ends();
     read_once_a_file_that_tells_too_little();
     read_once_a_file_with_zero_reported_size();
     failure_to_open();

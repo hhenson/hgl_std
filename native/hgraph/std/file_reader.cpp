@@ -43,6 +43,21 @@ private:
     int descriptor_ = -1;
 };
 
+// Whether nobody has written to a file between two looks at it: a write changes the times,
+// also where the file is cut to its old size afterwards.
+bool untouched(const struct stat& left, const struct stat& right) {
+    const auto same = [](const timespec& one, const timespec& other) {
+        return one.tv_sec == other.tv_sec && one.tv_nsec == other.tv_nsec;
+    };
+#ifdef __APPLE__
+    return left.st_size == right.st_size && same(left.st_mtimespec, right.st_mtimespec) &&
+           same(left.st_ctimespec, right.st_ctimespec);
+#else
+    return left.st_size == right.st_size && same(left.st_mtim, right.st_mtim) &&
+           same(left.st_ctim, right.st_ctim);
+#endif
+}
+
 // A file that is open keeps its number, so no other file has it meanwhile.
 bool same_file(const struct stat& left, const struct stat& right) {
     return left.st_dev == right.st_dev && left.st_ino == right.st_ino;
@@ -77,7 +92,7 @@ struct FileReader::Run {
     File next_file;                // replacement held open while draining `file`
     std::uint64_t most = 0;        // the largest size that the system has told of `file`
     std::uint64_t offset = 0;      // how far `file` has been read
-    std::optional<std::uint64_t> bound;  // where a file that is read once ends
+    std::optional<struct stat> once;  // of a file that is read once, as it was opened
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
     // Each step below gives false where the reader is done: it has failed, and has said
@@ -233,45 +248,33 @@ struct FileReader::Run {
         return Size::rewound;
     }
 
-    // At `bound`: whether the file ends here. It does not where the size that the system
-    // tells is no count of the bytes, such as zero in /proc and in some of FUSE: there is a
-    // byte here, and the size still has no room for it. A file that has grown tells a larger
-    // size, as the size is looked at after the byte. Nothing where the system fails: see errno.
-    std::optional<bool> ends_here() const {
-        char byte;
-        ssize_t count;
-        do {
-            count = ::pread(file.descriptor(), &byte, 1, static_cast<off_t>(offset));
-        } while (count < 0 && errno == EINTR);
-        if (count < 0) return std::nullopt;
-        if (count == 0) return true;
-        struct stat now{};
-        if (::fstat(file.descriptor(), &now) != 0) return std::nullopt;
-        return static_cast<std::uint64_t>(now.st_size) > offset;
-    }
-
-    // Reads until the file has no more, or to `bound`. A file that is followed and is
-    // shorter than what was read is read again from byte zero (STDFILE-6).
+    // Reads until the file has no more. A file that is followed and is shorter than what
+    // was read is read again from byte zero (STDFILE-6).
+    // One that is read once ends at the size it had when it was opened: one that grows
+    // faster than it is read would have no end (STDFILE-3). Bytes past that size count only
+    // where the size is no count of them, such as zero in /proc and in some of FUSE: after
+    // each such read the file still has to be as it was opened. So a writer ends the read.
     bool read_to_end() {
         while (!stopped()) {
-            if (bound && offset == *bound) {
-                const auto ends = ends_here();
-                if (!ends) return read_failed(errno);
-                if (*ends) {
-                    event(FileEvent::end);
-                    return !stopped();
-                }
-                bound.reset();
-            }
+            const auto end = once ? static_cast<std::uint64_t>(once->st_size) : 0;
+            const bool past = once && offset >= end;
             std::size_t wanted = buffer.size();
-            if (bound) {
-                wanted = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, *bound - offset));
+            if (once && !past) {
+                wanted = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, end - offset));
             }
             const auto count = ::pread(file.descriptor(), buffer.data(), wanted,
                                        static_cast<off_t>(offset));
             if (count < 0) {
                 if (errno == EINTR) continue;
                 return read_failed(errno);
+            }
+            if (count > 0 && past) {
+                struct stat now{};
+                if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
+                if (!untouched(*once, now)) {
+                    event(FileEvent::end);
+                    return !stopped();
+                }
             }
             if (count > 0) {
                 offset += static_cast<std::uint64_t>(count);
@@ -343,9 +346,8 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
-                // One that grows faster than it is read would have no end (STDFILE-3).
-                bound.reset();
-                if (!options.follow) bound = static_cast<std::uint64_t>(first.found.st_size);
+                once.reset();
+                if (!options.follow) once = first.found;
                 begin(std::move(first.file), first.found);
                 if (stopped()) return false;
                 output.status(FileStatus::connected);
