@@ -1,6 +1,6 @@
 # std.math
 
-Status: STDMATH-1 to STDMATH-31, proposed. The
+Status: STDMATH-1 to STDMATH-32, proposed. The
 name `clip` is agreed, and so is that its limits are arguments (owner, 2026-12-22,
 [hgl_std#1, comment 110947](https://hg-linux192.tail30a992.ts.net/forge/hhenson/hgl_std/issues/1#issuecomment-110947)):
 NumPy, pandas and Polars say `clip`; Rust, C++ and Java say `clamp`. Agreed
@@ -29,6 +29,7 @@ Mathematics beyond core's basic operations (STD-33).
 | `operator log<T>{base: f64}(value: T) -> f64` | The logarithm of `value` to the base `base` |
 | `const fn normal_cdf{mean: f64 = 0.0, standard_deviation: f64 = 1.0}(value: f64) -> f64` | The fraction of a normal distribution at or below `value` |
 | `const fn product_error(left: f64, right: f64) -> f64` | What rounding took from `left * right` |
+| `const fn with_term(parts: list<f64>, term: f64) -> list<f64>` | A sum held exactly in parts, with one more term |
 
 ## Rules
 
@@ -222,6 +223,22 @@ impl const fn log{base: f64}(value: Ratio) -> f64
 ```hgl
 assert 0.1 * 10.0 == 1.0
 assert product_error(0.1, 10.0) == 5.551115123125783e-17
+```
+
+### with_term
+
+`const fn with_term(parts: list<f64>, term: f64) -> list<f64>`
+
+- **STDMATH-32.** Proposed. `with_term` adds `term` to a sum held exactly as a list of parts, the
+  smallest first, whose bits do not overlap (Shewchuk, 1997). The empty list is zero, and no part
+  is zero. It is exact where the term and every sum along the way are below 1e300 in size. A NaN
+  or an infinity gives no usable parts. It is HGL over core's arithmetic and needs no native. The
+  library's own statistics hold their sums with it (STD-40): `ewm_mean`, `mean`, `variance`,
+  `covariance` and `quantile`. Python's `math.fsum` holds such parts and gives only their total.
+
+```hgl
+assert with_term([1e20], 1.0) == [1.0, 1e20]
+assert with_term([1.0, 1e20], -1e20) == [1.0]
 ```
 
 ### Special values, rounding and powers
