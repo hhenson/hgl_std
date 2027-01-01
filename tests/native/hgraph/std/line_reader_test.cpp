@@ -204,6 +204,38 @@ void rule_7_reset_starts_a_line() {
     CHECK((failed.lines == Lines{"7"}));
 }
 
+// The excerpt of the error that `bytes` give, the same however they are divided.
+std::string excerpt(std::string_view bytes, std::size_t max_line = 1000) {
+    Fed whole(max_line);
+    CHECK(whole.feed(bytes) != LineError::none);
+    Fed divided(max_line);
+    for (std::size_t at = 0; at < bytes.size(); ++at) divided.feed(bytes.substr(at, 1));
+    CHECK(whole.reader.excerpt() == divided.reader.excerpt());
+    return whole.reader.excerpt();
+}
+
+void rule_8_an_error_has_an_excerpt() {
+    CHECK(excerpt("a\nb\xC3\xA9\xFF" "c\xE2\x82\n") == "b\xC3\xA9\\xFFc\\xE2\\x82");
+    // Around the wrong byte, and no character is divided: 99 bytes stand before it here.
+    const std::string many(300, 'a');
+    std::string line = many + "\xC3\xA9" + std::string(99, 'b') + "\xFF" + many;
+    CHECK(excerpt(line + "\n") == "..." + std::string(99, 'b') + "\\xFF" + std::string(100, 'a') + "...");
+    line = "\xFF" + std::string(198, 'a') + "\xC3\xA9";
+    CHECK(excerpt(line + "\n") == "\\xFF" + std::string(198, 'a') + "...");
+
+    // The start of a line that is too long: at most one byte more than the limit.
+    CHECK(excerpt("abcdef\n", 3) == "abcd");
+    CHECK(excerpt("\xE2\x82\xAC\n", 1).empty());
+    CHECK(excerpt("a\xFF" "bc", 2) == "a\\xFFb");
+    CHECK(excerpt(many, 250) == std::string(200, 'a'));
+    CHECK(excerpt(std::string(199, 'a') + "\xC3\xA9" + many, 250) == std::string(199, 'a'));
+
+    Fed fed;
+    fed.feed("\xFF\n");
+    fed.reader.reset();
+    CHECK(fed.reader.excerpt().empty());
+}
+
 void many_lines_come_in_order() {
     std::string bytes;
     Lines expected;
@@ -227,6 +259,7 @@ int main() {
     rule_5_an_error_ends_the_lines();
     rule_6_finish_gives_the_unfinished_text();
     rule_7_reset_starts_a_line();
+    rule_8_an_error_has_an_excerpt();
     many_lines_come_in_order();
     if (failures != 0) {
         std::fprintf(stderr, "line_reader: %d checks failed\n", failures);

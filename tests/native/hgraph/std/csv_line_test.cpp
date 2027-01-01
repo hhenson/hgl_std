@@ -59,7 +59,11 @@ void a_wrong_quote() {
 // A long text is cut in a message, and never inside a character.
 void a_long_text_is_cut() {
     for (std::size_t before = 196; before < 202; ++before) {
-        const auto problem = split("\"" + std::string(before, 'a') + "\xE2\x82\xAC\xE2\x82\xAC\xE2\x82\xAC")[1];
+        const auto found = hgl_std::split_csv(
+            "\"" + std::string(before, 'a') + "\xE2\x82\xAC\xE2\x82\xAC\xE2\x82\xAC", ",", "\"");
+        CHECK(found.problem.has_value());
+        if (!found.problem) continue;
+        const std::string& problem = *found.problem;
         CHECK(problem.size() < 500);
         const auto cut = problem.find("...");
         CHECK(cut != std::string::npos);

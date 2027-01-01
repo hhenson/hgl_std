@@ -42,19 +42,19 @@ An exception to STD-2: HGL cannot walk a text's characters. They are private.
 - **STDCSV-2.** Proposed. `separator` and `quote` are each one character, differ, and are neither CR nor LF. Anything else fails with `std.csv.setting`, as FN-20 says: `csv_fields` gives it as an `err`, and the functions that give a text raise it.
 - **STDCSV-3.** Proposed. A field that starts with the quote is quoted: it ends at the next single quote, keeps separators and line ends, and holds one quote for each two. Any other field is taken as written, with its white space and any quote inside it. An empty line is one empty field.
 - **STDCSV-4.** Proposed. A quote that does not close, or text between the closing quote and the next separator, is an `err` with the code `std.csv.quote`. The message gives the field's position from 1, its text and the line; each text is cut after 200 bytes. Python's reader takes such text into the field, which hides a damaged line.
-- **STDCSV-5.** Proposed. `csv_line` quotes a field that holds the separator, the quote, a CR or an LF, and no other. `csv_fields` with the same settings gives the same fields back, but for an empty list, whose line reads as one empty field. A field with a line end makes a line that `std.file` reads as two.
+- **STDCSV-5.** Proposed. `csv_line` quotes a field that holds the separator, the quote, a CR or an LF, and no other. `csv_fields` with the same settings gives the same fields back, but for an empty list, whose line reads as one empty field. `std.file` ends a line at each LF alone, so a quoted field with *n* of them is read as *n* + 1 lines, and a CR directly before one is lost. A CR elsewhere divides nothing.
 - **STDCSV-6.** Proposed. On connections the functions are their lifts (STD-19, FN-6). An `err` is a value and does not end the run.
 - **STDCSV-7.** Proposed. `csv_text` has candidates for `str`, `bool`, `i64`, `f64`, `date`, `time`, `datetime` and `duration`, with the text of FMT-5, and for an enum, with its member's name. A program adds a candidate for a type of its own. A list, a dictionary and a nested struct have none, so a row that holds one rejects.
 - **STDCSV-8.** Proposed. A null is an empty field. So is an empty `str`: a `str?` that holds one reads back as null.
 - **STDCSV-9.** Proposed. `to_csv` writes the fields in the struct's order, inherited ones first, each as `csv_text` gives it.
 - **STDCSV-10.** Proposed. `csv_header` writes the fields' names in the order of `to_csv`. Only the type of its argument is used.
-- **STDCSV-11.** Proposed. `from_csv` reads the fields in the struct's order, each from the text that `csv_text` writes for its type. An empty field is null for a nullable and the empty text for a `str`; for any other type it is no value. A default is not used: a line has every field.
+- **STDCSV-11.** Proposed. `from_csv` takes a struct whose fields have the types that STDCSV-7 names for the library, or are nullable ones of these. Another field type rejects where the call is compiled, also where a program has a `csv_text` for it: such a text need not hold the whole value, and nothing says how to read it. A program reads such a field as a `str` and converts it. The fields are read in the struct's order. The text that the library's `csv_text` writes for a value gives that value back, but for STDCSV-8. An empty field is null for a nullable and the empty text for a `str`; for any other type it is no value. A default is not used: a line has every field. A struct with no field is read from the empty line, which `to_csv` writes for it, and any other line is `std.csv.field_count`.
 - **STDCSV-12.** Proposed. `from_csv` gives a failure as an `err`, and never ends the run. The message gives the line, and for one field its name and its text.
 
   | Code | When |
   | --- | --- |
   | `std.csv.quote` | STDCSV-4 |
-  | `std.csv.field_count` | The line has more or fewer fields than the struct |
+  | `std.csv.field_count` | The line has more or fewer fields than the struct. For a struct with no field, a line that is not empty |
   | `std.csv.field` | A field is no value of its type |
 
 ## Example

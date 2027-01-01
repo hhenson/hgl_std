@@ -185,7 +185,8 @@ Args:
 Returns:
     `ok(lines)`, which is empty for an empty file, or `err(e)` with the code
     that `file_lines` gives. The message names the file, and the line where
-    one is at fault. No line is given with a failure.
+    one is at fault with at most 200 bytes of its text. No line is given with a
+    failure.
 
 Ticks:
     At each tick of an input once all are valid. An equal result ticks again.

@@ -367,7 +367,7 @@ void read_on_the_callers_thread() {
     write(name, "a\n\xFF\nb\n");
     const Read bad = read(named(name));
     CHECK((bad.given == Given{"[connected]", "ok a", "err std.file.encoding"}));
-    CHECK(bad.message == "line 2 of " + name + " is not UTF-8");
+    CHECK(bad.message == "line 2 of " + name + " is not UTF-8: \\xFF");
     CHECK((read(named(folder.file("none"))).given == Given{"err std.file.open"}));
 }
 
@@ -491,7 +491,7 @@ void check_9_a_line_has_a_limit() {
     const Read read = read_bytes("abcd\nabcde\nb\n", 4);
     CHECK((read.given == Given{"[connected]", "ok abcd", "err std.file.line_length"}));
     CHECK(read.message.starts_with("line 2 of "));
-    CHECK(read.message.ends_with(" is longer than 4 bytes"));
+    CHECK(read.message.find(" is longer than 4 bytes and starts with: ") != std::string::npos);
     // The last line, which only the end of the file ends.
     CHECK((read_bytes("abcd\r", 4).given == Given{"[connected]", "err std.file.line_length"}));
 

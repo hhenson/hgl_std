@@ -121,9 +121,9 @@ test read_lines_gives_a_failure_as_a_value {
     assert code_in(read_lines("tests/data/absent.txt")) == "std.file.open"
     assert code_in(read_lines("tests/data")) == "std.file.open"
     assert lines_of(read_lines("tests/data/not_utf8.txt")) ==
-        ["std.file.encoding", "line 2 of tests/data/not_utf8.txt is not UTF-8"]
+        ["std.file.encoding", "line 2 of tests/data/not_utf8.txt is not UTF-8: \\xFF"]
     assert lines_of(read_lines{max_line_length: 0}("tests/data/lines.txt")) ==
-        ["std.file.line_length", "line 1 of tests/data/lines.txt is longer than 0 bytes"]
+        ["std.file.line_length", "line 1 of tests/data/lines.txt is longer than 0 bytes and starts with: a"]
     assert code_in(read_lines{max_line_length: -1}("tests/data/lines.txt")) == "std.file.line_length"
 }
 

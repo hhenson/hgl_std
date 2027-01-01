@@ -61,13 +61,15 @@ does the work of `read_lines` on the thread that calls it.
   | `std.file.encoding` | A line is not UTF-8 |
   | `std.file.line_length` | A line is longer than `max_line_length` bytes, its line end not counted. A negative limit counts as 0 |
 
+  Proposed: the message names the file. For the last two it gives the line's number, from 1, and at most 200 bytes of its text: around the first wrong byte for `std.file.encoding`, with dots for what is left out, and the start of the line for `std.file.line_length`. A byte that is not UTF-8 is written `\xFF`. No character is divided.
+
 - **STDFILE-9.** The end of the file does not end the run. A real-time run ends at its `end` or `length`, or when its host stops it (CRUN-2). Nothing is published once it stops.
 - **STDFILE-10.** No line is dropped to keep up: with `max_pending` lines waiting, the reader waits for room (CSVC-2). How soon an appended line is seen is not promised.
 - **STDFILE-11.** A second file has a path of its own: `bind file_service at "fills"`, `bind file_reader{file_name: "fills.txt"} at "fills"`, read as `file_lines{path: "fills"}()`. A file name is fixed in the application's source: what starts an application cannot replace an option of a `bind` (SVC-11).
 - **STDFILE-12.** The channel's status is `connecting` while the reader waits for a file, `connected` while one is open, and `not_connected` after `ok(null)`. After `err(e)` the reader ends itself with a terminal `failed` and the same error (CSVC-40). A status can arrive before lines that still wait, so `file_service` does not use it.
 - **STDFILE-13.** It runs in real time only. Under `eval` the native reader fails admission (SVC-28), so a test binds an HGL stand-in for `file_input`.
 - **STDFILE-14.** Proposed. `read_lines` reads a file once, from byte zero to its end, and gives its lines by STDFILE-2. Text after the last LF is a last line, and an empty file gives no line. It does not wait for a file or follow one.
-- **STDFILE-15.** Proposed. A failure of `read_lines` is an `err` with a code of STDFILE-8, and never ends the run. Its message names the file, and the line where one is at fault. None of the lines before it is given.
+- **STDFILE-15.** Proposed. A failure of `read_lines` is an `err` with a code of STDFILE-8, and never ends the run. Its message is that of STDFILE-8. None of the lines before it is given.
 - **STDFILE-16.** Proposed. Called before the run, its lines are a constant of the run (STD-56). On a connection it is its lift (FN-6): the file is read at each tick of an input, and the run waits for it. It runs in simulation too.
 
 ## Example

@@ -107,7 +107,8 @@ Validity:
     `fields` and the settings must be valid.
 
 Raises:
-    - `std.csv.setting`: A setting is not one character, or the two are equal.
+    - `std.csv.setting`: A setting is not one character, or is a CR or LF, or
+      the two are equal.
 
 Examples:
     ~~~hgl
@@ -230,7 +231,8 @@ Validity:
     publication whole, take `row` as an `atomic`.
 
 Raises:
-    - `std.csv.setting`: A setting is not one character, or the two are equal.
+    - `std.csv.setting`: A setting is not one character, or is a CR or LF, or
+      the two are equal.
 
 Examples:
     ~~~hgl
@@ -280,7 +282,8 @@ Validity:
     Every field of `row`, and the settings, must be valid.
 
 Raises:
-    - `std.csv.setting`: A setting is not one character, or the two are equal.
+    - `std.csv.setting`: A setting is not one character, or is a CR or LF, or
+      the two are equal.
 
 Examples:
     ~~~hgl
