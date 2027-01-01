@@ -4,7 +4,6 @@ module std_tests.ewm_before
 use std.math::{exp, is_finite, is_nan, ln, product_error, with_term}
 use std.stream::{ewm_mean}
 use std.source::{every}
-use std.testing::{tick_values}
 
 errors { "std_tests.ewm_before.decay" }
 
@@ -414,7 +413,7 @@ fn spent(begun: datetime, ended: datetime) -> duration {
     when {
         total = total + (ended - begun)
         count += 1
-        if count == 20000 { return total }
+        if count == 5000 { return total }
     }
 }
 
@@ -436,16 +435,14 @@ fn new_time() -> duration {
     return spent(stamp(value), stamp(new_64(value)))
 }
 
-/** Fails on purpose: the message gives the times of 1,280,000 updates, before and after in turn. */
-test times_in_turn {
-    let none: list<duration> = []
-    let old0 = tick_values(eval{length: 6001s} old_time())
-    let new0 = tick_values(eval{length: 6001s} new_time())
-    let old1 = tick_values(eval{length: 6001s} old_time())
-    let new1 = tick_values(eval{length: 6001s} new_time())
-    let old2 = tick_values(eval{length: 6001s} old_time())
-    let new2 = tick_values(eval{length: 6001s} new_time())
-    let old3 = tick_values(eval{length: 6001s} old_time())
-    let new3 = tick_values(eval{length: 6001s} new_time())
-    assert [old0[0], new0[0], old1[0], new1[0], old2[0], new2[0], old3[0], new3[0]] == none
-}
+# Each test fails on purpose: the message gives the time of 320,000 updates.
+test old_1_time { assert eval{length: 1501s} old_time() == [1500s: 0s] }
+test new_1_time { assert eval{length: 1501s} new_time() == [1500s: 0s] }
+test old_2_time { assert eval{length: 1501s} old_time() == [1500s: 0s] }
+test new_2_time { assert eval{length: 1501s} new_time() == [1500s: 0s] }
+test old_3_time { assert eval{length: 1501s} old_time() == [1500s: 0s] }
+test new_3_time { assert eval{length: 1501s} new_time() == [1500s: 0s] }
+test old_4_time { assert eval{length: 1501s} old_time() == [1500s: 0s] }
+test new_4_time { assert eval{length: 1501s} new_time() == [1500s: 0s] }
+test old_5_time { assert eval{length: 1501s} old_time() == [1500s: 0s] }
+test new_5_time { assert eval{length: 1501s} new_time() == [1500s: 0s] }
