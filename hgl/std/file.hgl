@@ -174,12 +174,14 @@ Called before the run, as for a constant or a setting, its lines are a
 constant of the run. On a connection the file is read again, and the run
 waits for it, at each tick of an input. Lines that are added after the file
 was opened are not in the result, unless they are cut off again so soon that
-the file's size, modification time and status-change time are as they were.
+the file's size, modification time and status-change time are as they were, or
+the file was cut and grew back to its old size between two looks.
 
 A file whose size is no count of its bytes, as under `/proc`, is read until it
 has no more, or until one of those three changes. A change of its permissions
-alone is such a change; a change of its access time is not. The result is then
-`ok` with the lines up to there.
+alone is such a change; a change of its access time is not. Any file that is
+seen to be smaller than at its opening ends there too. The result is then `ok`
+with the lines up to there, and a line that is left unfinished is dropped.
 
 It is for files that do not change. A file whose content changes while the
 graph runs, or between a run and its replay, is live data and comes in through

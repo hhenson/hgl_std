@@ -161,7 +161,7 @@ test read_lines_reads_at_each_tick {
 /**
 Two equal names read the file twice: the second result is not the first one
 again. HGL cannot write a file, so this reads one whose text Linux makes anew
-for each read.
+for each read. Where the system has no such file, there is nothing to compare.
 
 Status:
     proposed
@@ -173,6 +173,7 @@ test read_lines_reads_a_changed_file_again {
     let name = "/proc/sys/kernel/random/uuid"
     let reads = tick_values(eval named_line(file_name: [name, name]))
     assert len(reads) == 2
-    assert reads[0] != "" && reads[1] != ""
-    assert reads[0] != reads[1]
+    let absent = code_in(read_lines(name)) == "std.file.open"
+    assert absent || (reads[0] != "" && reads[1] != "")
+    assert absent || reads[0] != reads[1]
 }

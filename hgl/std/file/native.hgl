@@ -9,9 +9,12 @@ Options:
       that the file had when it was opened. A file whose size is no count
       of its bytes, as under `/proc`, is read until it has no more, or until
       its size, modification time or status-change time changes, as the
-      last does with its permissions. The access time does not count. Lines
-      added after the opening are given only if they are cut off again so
-      soon that all three are as they were. With `true`, wait for
+      last does with its permissions. The access time does not count. A file
+      that is seen to be smaller than at its opening ends there too. A line
+      that such an end leaves unfinished is dropped. Lines added after the
+      opening are given only if they are cut off again so soon that all three
+      are as they were, or if the file was cut and grew back to its old size
+      between two looks. With `true`, wait for
       the name to exist and then for complete lines. Follow replacements by
       name and restart at byte zero after an observed truncation. Discard an
       unfinished line on replacement or truncation.

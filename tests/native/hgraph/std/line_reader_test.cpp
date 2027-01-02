@@ -183,6 +183,20 @@ void rule_6_finish_gives_the_unfinished_text() {
     CHECK((twice.lines == Lines{"b"}));
 }
 
+// Whether only more bytes can tell if the unfinished text is right.
+void the_unfinished_text_may_end_inside_a_character() {
+    const std::pair<const char*, bool> cases[] = {
+        {"", false},          {"a", false},          {"\xC3\xA9", false}, {"\xC3", true},
+        {"a\xE2\x82", true},  {"\xF0\x9F\x98", true}, {"\xFF", false},
+        {"\xFF\xC3", false},  {"\xC3\n", false},     {"a\n\xC3", true},
+    };
+    for (const auto& [bytes, divided] : cases) {
+        Fed fed;
+        fed.feed(bytes);
+        CHECK(fed.reader.divided() == divided);
+    }
+}
+
 void rule_7_reset_starts_a_line() {
     Fed fed;
     fed.feed("10");
@@ -267,6 +281,7 @@ int main() {
     rule_4_a_line_has_a_limit();
     rule_5_an_error_ends_the_lines();
     rule_6_finish_gives_the_unfinished_text();
+    the_unfinished_text_may_end_inside_a_character();
     rule_7_reset_starts_a_line();
     rule_8_an_error_has_an_excerpt();
     many_lines_come_in_order();
