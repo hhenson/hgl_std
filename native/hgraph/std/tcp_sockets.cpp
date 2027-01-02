@@ -1146,7 +1146,8 @@ private:
             const bool known = told != carried_.told.end() || asked.contains(number);
             if (stream.over || stream.finishing || nobody_receives(stream) || !known) continue;
             const bool already_ended = told != carried_.told.end() && told->second.ended;
-            bool read_over = stream.read_over && !stream.end_given && !already_ended;
+            bool read_over =
+                ((stream.read_over && !stream.end_given) || unclaimed_ends.contains(number)) && !already_ended;
             if (stream.deferred) {
                 if (stream.deferred->piece->last && !already_ended) read_over = true;
                 auto& blocks = stream.deferred->piece->blocks;
@@ -1161,9 +1162,13 @@ private:
             const auto told = carried_.told.find(number);
             const bool known = told != carried_.told.end() || asked.contains(number);
             const bool already_ended = told != carried_.told.end() && told->second.ended;
-            if (!known || already_ended) continue;
-            if (const auto it = streams_.find(number); it != streams_.end() && it->second.finishing) continue;
-            carried_.left[number].read_over = true;
+            if (!known || already_ended || carried_.left.contains(number)) continue;
+            if (const auto it = streams_.find(number); it != streams_.end()) {
+                if (it->second.finishing || nobody_receives(it->second)) continue;
+                carried_.left[number] = {{}, it->second.receiving, it->second.used, it->second.paused, true};
+            } else {
+                carried_.left[number] = {{}, true, true, false, true};
+            }
         }
         for (const auto& [number, listener] : listeners_)
             carried_.listening.emplace_back(listener.on, listener.attempt);

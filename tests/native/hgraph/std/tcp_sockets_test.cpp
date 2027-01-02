@@ -4101,34 +4101,75 @@ void a_stop_after_claiming_last_piece_does_not_repeat_end() {
 }
 
 // An unclaimed bare end replayed after a restart survives a second restart even though the
-// stream already ended and was erased from `streams_` (STDSOCKET-9).
+// stream already ended and was erased from `streams_`, including with a post-stop send (STDSOCKET-9).
 void a_second_restart_keeps_an_unclaimed_empty_end() {
-    WaitAtPoll gate;
-    std::atomic<bool> trap = false;
+    for (const bool sends : {false, true}) {
+        WaitAtPoll gate;
+        std::atomic<bool> trap = false;
+        Signal offered, proceed;
+        QueuedBehindToken q(
+            "", 262'144, {},
+            [&](TcpSocketsOptions& options) {
+                gate.install(options);
+                options.before_claim = [&] {
+                    if (trap.exchange(false)) {
+                        offered.say();
+                        proceed.wait();
+                    }
+                };
+            });
+        need(::shutdown(q.pair[1], SHUT_WR) == 0, "shutdown");
+        gate.hold(*q.sockets);
+        q.sockets->stop();
+        gate.release();
+        // Hold the sender before claiming the replayed empty `last` and stop a second time.
+        trap = true;
+        q.sockets->start();
+        CHECK(offered.within(5s));
+        q.sockets->stop();
+        if (sends) {
+            TcpCommands post;
+            post.send.push_back({1, data_of("x"), false});
+            q.sockets->send(std::move(post));
+        }
+        proceed.say();
+        q.sockets->start();
+        CHECK((q.output.wait_for(5) == Said{"1 opened", "1 a", "1 |", "1 std.socket.write", "1 over"}));
+    }
+}
+
+// An active subscriber keeps an unclaimed bare end across stop even if it sends while stopped
+// without leaving the subscription (STDSOCKET-9).
+void an_unclaimed_empty_end_survives_stop_and_send() {
+    Script script;
+    int pair[2];
+    local_pair(pair);
+    script.options.pending_socket = [&] { return pair[0]; };
+    std::atomic<int> claims = 0;
     Signal offered, proceed;
-    QueuedBehindToken q(
-        "", 262'144, {},
-        [&](TcpSocketsOptions& options) {
-            gate.install(options);
-            options.before_claim = [&] {
-                if (trap.exchange(false)) {
-                    offered.say();
-                    proceed.wait();
-                }
-            };
-        });
-    need(::shutdown(q.pair[1], SHUT_WR) == 0, "shutdown");
-    gate.hold(*q.sockets);
-    q.sockets->stop();
-    gate.release();
-    // Hold the sender before claiming the replayed empty `last` and stop a second time.
-    trap = true;
-    q.sockets->start();
+    script.options.before_claim = [&] {
+        if (++claims == 2) {
+            offered.say();
+            proceed.wait();
+        }
+    };
+    Holds output;
+    ScriptedSockets sockets(script.options, output);
+    sockets.start();
+    need(::shutdown(pair[1], SHUT_WR) == 0, "empty end");
+    TcpCommands start;
+    start.connect.push_back({{}, {"127.0.0.1", 80}});
+    start.receive.push_back(1);
+    sockets.send(std::move(start));
     CHECK(offered.within(5s));
-    q.sockets->stop();
+    sockets.stop();
+    TcpCommands post;
+    post.send.push_back({1, data_of("x"), false});
+    sockets.send(std::move(post));
     proceed.say();
-    q.sockets->start();
-    CHECK((q.output.wait_for(5) == Said{"1 opened", "1 a", "1 |", "1 std.socket.write", "1 over"}));
+    sockets.start();
+    CHECK((output.wait_for(4) == Said{"1 opened", "1 |", "1 std.socket.write", "1 over"}));
+    ::close(pair[1]);
 }
 
 // Repeated commands after `stop` fold per stream rather than queuing unbounded records.
@@ -4882,6 +4923,7 @@ const Test units[] = {
     TEST(a_restart_keeps_an_observed_end_before_failure),
     TEST(a_stop_after_claiming_last_piece_does_not_repeat_end),
     TEST(a_second_restart_keeps_an_unclaimed_empty_end),
+    TEST(an_unclaimed_empty_end_survives_stop_and_send),
     TEST(commands_after_stop_fold_per_stream),
     TEST(an_orderly_end_counts_while_paused_piece_waits),
     TEST(unlisten_before_offer),
