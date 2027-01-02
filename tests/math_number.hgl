@@ -93,5 +93,10 @@ test sums_in_parts {
     # The larger number may be the term or the part. 2^53 + 1 is a tie and rounds to even.
     assert with_term([1.0], 9007199254740992.0) == [1.0, 9007199254740992.0]
     assert with_term([9007199254740992.0], 1.0) == [1.0, 9007199254740992.0]
+    # Read in order, 2^53, 1 and 2^-60 meet a tie. What the reading left out is above half a step.
+    let tie = with_term([1.0, 9007199254740992.0], 8.673617379884035e-19)
+    assert tie == [8.673617379884035e-19, 1.0, 9007199254740992.0]
+    assert tie[0] + tie[1] + tie[2] == 9007199254740992.0
+    assert with_term(tie, -9007199254740992.0) == [8.673617379884035e-19, 1.0]
     assert eval grown(parts: [[1e20]], term: [1.0]) == [[1.0, 1e20]]
 }
