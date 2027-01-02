@@ -533,6 +533,7 @@ public:
 
     // Set before the start.
     bool receives = true;           // it receives each stream from the first
+    bool says_taken = true;         // of each stream that is over, as `tcp_service` may
     int lag = 0;                    // cycles by which what it sends comes later
     std::size_t max_pending = 0;  // zero: take every offer
 
@@ -884,6 +885,7 @@ private:
             TcpNews& news = arrival.news;
             told_true = told_true || news.pressure == true;
             if (receives && (news.opened || news.accepted)) said.receive.push_back(stream);
+            if (says_taken && news.over) said.taken.push_back(stream);
             if (does_) does_(news, said);
         }
         if (lag > 0) {
@@ -2850,6 +2852,80 @@ void a_stream_that_breaks_counts_while_a_piece_is_out() {
     }
 }
 
+// A piece that was on its way at the pause waits in `tcp_service`. Its stream counts until the
+// service says that the program has taken it, also over a restart (STDSOCKET-28).
+void a_stream_counts_while_the_service_keeps_a_piece() {
+    for (const bool restarts : {false, true}) {
+        TcpSocketsOptions options;
+        options.max_connections = 1;
+        Program program(options);
+        program.says_taken = false;
+        program.start();
+        program.listen();
+        auto fars = come_in(program, 1);
+        program.settle();
+        program.hold(true);
+        CHECK(fars[0]->send("a"));
+        program.wait_place(TcpPlace::read, 1);
+        program.settle();
+        program.say(&TcpCommands::pause, 1);
+        program.settle();
+        program.hold(false);
+        program.wait_bytes(1, 1);
+        if (restarts) {
+            program.settle();
+            program.stop();
+            program.start();
+            program.listen();
+        } else {
+            fars[0]->reset();
+        }
+        program.wait_over(1);
+        CHECK((program.said(1) == Said{"accepted", "ok a", "err std.socket.read", "over"}));
+        const auto next = far_to(program.port(restarts ? 1 : 0));
+        program.settle();
+        const std::int64_t second = restarts ? 3 : 2;  // the listener that failed has a number
+        CHECK(program.said(second).empty());
+        program.say(&TcpCommands::taken, 1);
+        program.wait_there(second);
+        CHECK((program.said(second) == Said{"accepted"}));
+    }
+}
+
+// The word comes before the connects of its cycle: a program that connects again as it hears
+// of the failure has room.
+void a_place_that_is_free_with_the_connect() {
+    Peer peer;
+    peer.listen();
+    TcpSocketsOptions options;
+    options.max_connections = 1;
+    Program program(options);
+    program.says_taken = false;
+    program.start();
+    program.connect(peer.address());
+    const auto far = peer.accept();
+    program.wait_there(1);
+    program.settle();
+    program.hold(true);
+    CHECK(far->send("a"));
+    program.wait_place(TcpPlace::read, 1);
+    program.settle();
+    program.say(&TcpCommands::pause, 1);
+    program.settle();
+    program.hold(false);
+    program.wait_bytes(1, 1);
+    far->reset();
+    program.wait_over(1);
+    TcpCommands again;
+    again.taken.push_back(1);
+    again.connect.push_back({{}, peer.address()});
+    program.ask(std::move(again));
+    const auto next = peer.accept();
+    CHECK(next->send("b"));
+    program.wait_bytes(2, 1);
+    CHECK((program.said(2) == Said{"opened", "ok b"}));
+}
+
 // After the other side's end it is a failure to write (STDSOCKET-12).
 void a_write_after_the_other_side_has_gone() {
     Program program;
@@ -3739,6 +3815,7 @@ void a_restart_keeps_every_reply() {
     gate.hold(sockets);
     TcpCommands unseen;
     ask(unseen, 14);
+    unseen.connect.push_back({std::make_shared<const int>(15), {"127.0.0.1", 80}});
     unseen.attempt = 5;
     unseen.listen = {{"127.0.0.1", 0}, {"127.0.0.1", -1}};
     sockets.send(std::move(unseen));
@@ -3749,11 +3826,14 @@ void a_restart_keeps_every_reply() {
     gate.release();
     output.hold(0);
     sockets.start();
-    // All openings first, and 1, whose own was told, keeps why it was refused.
+    // All openings first, and 1, whose own was told, keeps why it was refused. No connection was
+    // tried for 4 and 5, so none broke.
     const Said expected{"1 opened key 11", "2 opened key 12", "3 opened key 13", "4 opened key 14",
+                        "5 opened key 15",
                         "1 std.socket.connect", "1 over", "2 std.socket.connect", "2 over",
-                        "3 std.socket.connect", "3 over", "4 std.socket.read", "4 over",
-                        "5 std.socket.listen not listening attempt 5", "5 over"};
+                        "3 std.socket.connect", "3 over", "4 std.socket.connect", "4 over",
+                        "5 std.socket.connect", "5 over",
+                        "6 std.socket.listen not listening attempt 5", "6 over"};
     CHECK(output.wait_for(expected.size()) == expected);
 }
 
@@ -3786,6 +3866,113 @@ void a_restart_keeps_a_failure_behind_a_piece() {
     const Said all = output.wait_for(7);
     CHECK(all.size() == 7 && all[5] == "1 std.socket.write" && all[6] == "1 over");
     ::close(pair[1]);
+}
+
+// Bytes that the socket has read come before the failure, also over a restart (STDSOCKET-12).
+// A stream that is paused keeps them until its resume, whenever that is said.
+void a_restart_keeps_the_bytes_before_a_failure() {
+    enum { before_the_stop, with_the_stop, after_the_stop, after_the_start, never_paused };
+    for (const auto resumed : {before_the_stop, with_the_stop, after_the_stop, after_the_start, never_paused}) {
+        for (const bool fails : {true, false}) {
+            Script script;
+            int pair[2];
+            local_pair(pair);
+            script.options.pending_socket = [&] { return pair[0]; };
+            script.options.max_piece = 2;
+            Signal first, second, failed;
+            script.options.on_place = [&](TcpPlace place) {
+                if (place.kind == TcpPlace::read) (first.within(0s) ? second : first).say();
+                if (place.kind == TcpPlace::released) failed.say();
+            };
+            WaitAtPoll gate, next_gate;
+            gate.install(script.options);
+            next_gate.install(script.options);
+            Holds output;
+            ScriptedSockets sockets(script.options, output);
+            sockets.start();
+            TcpCommands said;
+            said.connect.push_back({{}, {"127.0.0.1", 80}});
+            said.receive.push_back(1);
+            sockets.send(std::move(said));
+            // Its token stays out, so what is read behind it is not given.
+            need(::write(pair[1], "a", 1) == 1, "a piece before the failure");
+            output.wait_for(2);
+            first.wait();
+            need(::write(pair[1], "bcd", 3) == 3, "bytes that wait");
+            second.wait();
+            TcpCommands pause;
+            if (resumed != never_paused) pause.pause.push_back(1);
+            if (fails) {
+                pause.send.push_back({1, data_of(""), true});
+                pause.send.push_back({1, data_of("x"), false});
+            }
+            sockets.send(std::move(pause));
+            if (fails) failed.wait();  // else the stop could come before the sends are done
+            TcpCommands resume;
+            resume.resume.push_back(1);
+            if (resumed == before_the_stop) sockets.send(resume);
+            gate.hold(sockets);
+            if (resumed == with_the_stop) sockets.send(resume);
+            sockets.stop();
+            gate.release();
+            if (resumed == after_the_stop) sockets.send(resume);
+            sockets.start();
+            if (resumed == after_the_start) {
+                next_gate.hold(sockets);
+                CHECK((output.wait_for(2) == Said{"1 opened", "1 a"}));
+                next_gate.release();
+                sockets.send(resume);
+            }
+            // What comes behind a piece waits for its token.
+            for (const std::size_t given : {3, 4}) {
+                output.wait_for(given);
+                output.release_tokens();
+            }
+            const Said all = output.wait_for(6);
+            CHECK((all == Said{"1 opened", "1 a", "1 bc", "1 d",
+                               fails ? "1 std.socket.write" : "1 std.socket.read", "1 over"}));
+            ::close(pair[1]);
+        }
+    }
+}
+
+// The same where the socket is stopped twice, and where the program has left or closed the
+// stream: what waited goes then, and the next start does not wait for anybody.
+void a_restart_drops_what_nobody_takes() {
+    for (const auto what : {&TcpCommands::leave, &TcpCommands::finish, &TcpCommands::close}) {
+        Script script;
+        int pair[2];
+        local_pair(pair);
+        script.options.pending_socket = [&] { return pair[0]; };
+        Signal first, second;
+        script.options.on_place = [&](TcpPlace place) {
+            if (place.kind == TcpPlace::read) (first.within(0s) ? second : first).say();
+        };
+        Holds output;
+        ScriptedSockets sockets(script.options, output);
+        sockets.start();
+        TcpCommands said;
+        said.connect.push_back({{}, {"127.0.0.1", 80}});
+        said.receive.push_back(1);
+        sockets.send(std::move(said));
+        need(::write(pair[1], "a", 1) == 1, "a piece");
+        output.wait_for(2);
+        first.wait();
+        need(::write(pair[1], "b", 1) == 1, "bytes that wait");
+        second.wait();
+        TcpCommands pause;
+        pause.pause.push_back(1);
+        sockets.send(std::move(pause));
+        sockets.stop();
+        sockets.start();
+        sockets.stop();
+        TcpCommands left;
+        (left.*what).push_back(1);
+        sockets.send(std::move(left));
+        sockets.start();
+        CHECK((output.wait_for(4) == Said{"1 opened", "1 a", "1 std.socket.read", "1 over"}));
+        ::close(pair[1]);
+    }
 }
 
 // After a stop no more is given than the call that is under way, and the next start tells the
@@ -4424,6 +4611,8 @@ const Test units[] = {
     TEST(a_stop_before_claim),
     TEST(a_restart_keeps_every_reply),
     TEST(a_restart_keeps_a_failure_behind_a_piece),
+    TEST(a_restart_keeps_the_bytes_before_a_failure),
+    TEST(a_restart_drops_what_nobody_takes),
     TEST(unlisten_before_offer),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
@@ -4512,6 +4701,8 @@ const Test live[] = {
     TEST(a_stream_that_breaks_before_it_is_used),
     TEST(a_stream_that_breaks_counts_while_its_bytes_wait),
     TEST(a_stream_that_breaks_counts_while_a_piece_is_out),
+    TEST(a_stream_counts_while_the_service_keeps_a_piece),
+    TEST(a_place_that_is_free_with_the_connect),
     TEST(a_write_after_the_other_side_has_gone),
     TEST(bytes_before_a_failure),
     TEST(more_bytes_before_a_failure_than_may_be_read),

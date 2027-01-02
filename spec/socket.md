@@ -144,14 +144,14 @@ in which nothing moves, a line in the log names the stream.
 - **STDSOCKET-25.** A stream also closes by itself, once what was sent is written: when the program has used it and nothing receives it or sends on it any longer, or when the program has sent its end and nothing receives it. `tcp_pressure` and `tcp_pause` do not keep it open. A stream that the program never uses stays open, but for two cases that close at once: the answer of a `tcp_connect` that is gone, and a connection that nothing has used when its `tcp_listen` goes.
 - **STDSOCKET-26.** `tcp_close(stream)` closes both ways at once. Bytes not yet written are lost.
 - **STDSOCKET-27.** A stream that closes by itself or by both ends loses nothing of what was sent: the socket ends its side, then reads and drops what still comes until the other side ends, for 5 seconds at most. Where the other side takes nothing for 30 seconds, the rest is dropped, with a line in the log. A side slower than about 4 KiB a second can count as taking nothing.
-- **STDSOCKET-28.** At most `max_connections` streams are open, 1,000 by default. Above it a connection that comes in waits in the operating system, and one that `tcp_connect` opens fails with `std.socket.connect`. A stream counts until the socket has closed it, and one that failed until the bytes before its failure are taken. Each can hold `max_queued_bytes` that it read and `max_unsent` that wait to be written, or more where one value is longer.
+- **STDSOCKET-28.** At most `max_connections` streams are open, 1,000 by default. Above it a connection that comes in waits in the operating system, and one that `tcp_connect` opens fails with `std.socket.connect`. A stream counts until the socket has closed it, and one that failed until the bytes before its failure are taken. One that was paused while a piece was on its way counts until the program has that piece, also where the stream is over. Each can hold `max_queued_bytes` that it read and `max_unsent` that wait to be written, or more where one value is longer.
 
 **Failure**
 - **STDSOCKET-12.** A failure gives one `err(e)`, after the bytes received before it. Nothing follows, and later sends are dropped. After the other side's end an `err(e)` can still come: `std.socket.write` where a later write fails, the connection breaks, or the other host no longer answers (STDSOCKET-16).
 
   | Code | When |
   | --- | --- |
-  | `std.socket.connect` | The host is not found, nothing accepts in time, `port` is not from 1 to 65535, or `max_connections` are open |
+  | `std.socket.connect` | The host is not found, nothing accepts in time, `port` is not from 1 to 65535, `max_connections` are open, or the socket stopped before it tried |
   | `std.socket.listen` | The address cannot be listened at. In `failure` of `tcp_listen` |
   | `std.socket.read`, `std.socket.write` | The connection breaks, the other host no longer answers (STDSOCKET-16), or bytes are sent after `last: true` |
   | `std.socket.unsent_limit` | `max_unsent` bytes wait to be written, and the program was told and sends on (STDSOCKET-5) |
@@ -182,6 +182,7 @@ export struct TcpSend { stream: i64
 /** What the program sends in one cycle. The socket does it in the order of the fields. An `i64` is a stream's number. */
 export struct TcpCommands {
     attempt: i64                         # identifies this batch of new listens
+    taken: set<i64>                  # the program has the piece that came after their `pause`, or will have none
     listen: list<TcpAddress>
     unlisten: list<TcpAddress>
     connect: list<TcpConnect>        # an address, with the key of its request
@@ -212,7 +213,7 @@ export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
   2. Its pieces follow in order, then the end or the error. When it is over, its key is removed, by an arrival of its own behind its last event.
   3. Where a stream fails or is over while its `pressure` is `true`, a `false` comes with that.
   4. An address that fails has a number of its own, with `not_listening` and the error, and then loses its key.
-  5. It ignores the number of a stream that is over, in every field of `TcpCommands`.
+  5. It ignores the number of a stream that is over, in every field of `TcpCommands` but `taken`.
   6. Each batch of new listens has a fresh `attempt`. The channel returns it with each `accepted` or `not_listening`, even after a stop. The service drops failures and finishes unused connections from earlier attempts.
-  7. One piece of a stream may come after the `pause` that names it, where it was handed over before. The service keeps it until the `resume`, with an end, an error or a removal that comes behind it.
-  8. A start after a stop in the same run gives `opened` for each `connect` that had none, with its key, and then the errors. A connection that had failed keeps its own error.
+  7. One piece of a stream may come after the `pause` that names it, where it was handed over before. The service keeps it until the program resumes, with an end, an error or a removal that comes behind it. It says `resume` only once the program has that piece. Where a piece came in the cycle of the `pause` or after it, the stream counts against `max_connections` until `taken` or `resume` names it (STDSOCKET-28).
+  8. A start after a stop in the same run gives `opened` for each `connect` that had none, with its key, and then the errors. A connection that had failed keeps its own error, and one that was not tried fails with `std.socket.connect`. Bytes that the socket had read and not given come before the error of their stream, by the same rules of pause and place. Those still with the system are lost.

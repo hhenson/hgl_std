@@ -92,6 +92,7 @@ struct TcpSend_hgl
 struct TcpCommands_hgl
 {
     ::hgraph::Int attempt_hgl;
+    ::hglrt::set<::hgraph::Int> taken_hgl;
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::TcpAddress_hgl> listen_hgl;
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::TcpAddress_hgl> unlisten_hgl;
     ::hglrt::list<::hgl_native::std_hgl::socket_hgl::n_::TcpConnect_hgl> connect_hgl;

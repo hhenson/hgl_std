@@ -1,18 +1,9 @@
 module std_tests.socket_held
 
 use std.socket::{TcpAccepted, TcpAddress, TcpCommands, TcpEvent, TcpPause, TcpPiece, TcpStream, tcp_channel, tcp_close, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_service}
-use std_tests.socket_network::{HERE, THERE, octets, whole, word}
+use std_tests.socket_network::{HERE, THERE, at, each_word, first_of, holding, octets, telling, together, told, whole}
 
 # What `tcp_service` keeps for a paused stream, where a piece was on its way at the pause.
-
-fn holding(stream: TcpStream, hold: bool) -> str {
-    tcp_pause(TcpPause(stream: stream, paused: hold))
-    return word(tcp_received(stream))
-}
-
-fn first_of(words: dict<i64, str>) -> str {
-    when modified(words) { for key, one in delta_value(words).updated { return one } }
-}
 
 # One connection comes in. At its pause a piece is on its way. The other side breaks the connection
 # `wait` after the pause, or after the close if `at_close`: first the error comes, and `wait` later
@@ -43,8 +34,9 @@ fn broken(commands: atomic<TcpCommands>, const at_close: bool, const wait: durat
     }
 }
 
-adaptor breaks{at_close: bool, wait: duration} serves tcp_channel {
+adaptor breaks{at_close: bool, wait: duration} serves tcp_channel, told {
     tcp_channel = broken(tcp_channel.send, at_close, wait)
+    told = telling(tcp_channel.send)
 }
 
 fn heard_by_handlers(on: atomic<TcpAddress>, hold: bool) -> str =>
@@ -64,10 +56,6 @@ test a_paused_handler_gets_the_piece_and_the_error_behind_it {
     bind tcp_service
     bind breaks{at_close: false, wait: 1us}
     assert eval heard_by_handlers(on: [0us: HERE], hold: [0us: true, 50us: false]) == [500us: "a !std.socket.read"]
-}
-
-fn at(stream: TcpStream, tick: signal) -> TcpStream {
-    when modified(tick) && valid(stream) { return stream }
 }
 
 fn holding_until_closed(stream: TcpStream, tick: signal) -> bool {
@@ -124,8 +112,96 @@ test a_close_drops_what_waited {
     assert eval heard_after_close(on: [0us: HERE], hold: [0us: true, 50us: false], tick: [90us: true]) == [52us: "a"]
 }
 
-# Stream 1 has a piece on its way when it is paused. Stream 2 is behind two steps after the
-# resume of 1, which is the cycle in which that piece would come.
+/** What the program hears in one cycle, and what the channel is told in it. */
+fn heard_and_told(heard: str, said: str) -> str {
+    when modified(heard, said) && valid([]) {
+        return (if modified(heard) && valid(heard) { heard } else { "" }) + (if modified(said) && valid(said) { said } else { "" })
+    }
+}
+
+fn taken_by_handlers(on: atomic<TcpAddress>, hold: bool) -> str =>
+    whole(heard_and_told(first_of(map(holding, tcp_listen(on).streams, hold)), told()))
+
+/**
+The channel is told when the program has the piece that waited, and not before: until then the
+stream keeps its place. It is free in the cycle of the error, for a program that connects again.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-28, STDSOCKET-29
+*/
+test a_piece_that_waited_is_said_to_be_taken {
+    bind tcp_service
+    bind breaks{at_close: false, wait: 1us}
+    assert eval taken_by_handlers(on: [0us: HERE], hold: [0us: true, 50us: false]) ==
+        [500us: " listen:here  receive1 pause1 a !std.socket.read taken1 resume1  leave1 finish1"]
+}
+
+# A piece comes ten steps after the connection.
+fn sent_later(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+    inject out, scheduler
+    when modified(commands) {
+        for asked in commands.connect {
+            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(opened: asked, pressure: false)})
+            schedule(scheduler, 10us)
+        }
+    }
+    when scheduled() {
+        out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
+    }
+}
+
+adaptor later_piece serves tcp_channel, told {
+    tcp_channel = sent_later(tcp_channel.send)
+    told = telling(tcp_channel.send)
+}
+
+fn paused_with_it(to: atomic<TcpAddress>, hold: bool) -> str =>
+    whole(heard_and_told(holding(ok_value(tcp_connect(to).outcome), hold), told()))
+
+/**
+A piece that comes in the very cycle of the pause does not wait, and the channel is told so.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-22, STDSOCKET-28
+*/
+test a_piece_that_comes_with_the_pause_is_taken {
+    bind tcp_service
+    bind later_piece
+    assert eval paused_with_it(to: [0us: HERE], hold: [0us: false, 11us: true]) ==
+        [500us: " connect:here  receive1 a pause1  taken1"]
+}
+
+fn watching(stream: TcpStream, hold: bool) -> str {
+    holding(stream, hold)
+    return each_word(tcp_pressure(stream))
+}
+
+fn pressure_words(on: atomic<TcpAddress>, hold: bool) -> str =>
+    whole(first_of(map(watching, tcp_listen(on).streams, hold)))
+
+/**
+A `false` that the channel says again, as with a failure, is no tick of `tcp_pressure`.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21
+*/
+test a_pressure_that_does_not_change_is_told_once {
+    bind tcp_service
+    bind breaks{at_close: false, wait: 1us}
+    assert eval pressure_words(on: [0us: HERE], hold: [0us: true, 50us: false]) == [500us: "free"]
+}
+
+# Stream 1 has a piece on its way when it is paused. Stream 2 is behind 22 steps after the start,
+# which is the cycle in which that piece would come after a resume of 1 at 20us.
 fn rising(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
     inject out, scheduler
     when modified(commands) {
@@ -135,8 +211,8 @@ fn rising(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
         }
         if has(commands.pause, 1) {
             out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
+            schedule(scheduler, 20us)
         }
-        if has(commands.resume, 1) { schedule(scheduler, 1us) }
     }
     when scheduled() {
         out = delta<dict<i64, TcpEvent>>(updated: {2: delta<TcpEvent>(pressure: true)})
@@ -145,14 +221,6 @@ fn rising(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
 
 adaptor rises serves tcp_channel {
     tcp_channel = rising(tcp_channel.send)
-}
-
-/** What comes in one cycle, as one text. */
-fn together(behind: bool, said: str) -> str {
-    when modified(behind, said) && valid([]) {
-        let first = if modified(behind) && valid(behind) { if behind { "behind" } else { "free" } } else { "" }
-        return first + (if modified(said) && valid(said) { said } else { "" })
-    }
 }
 
 fn beside_pressure(to: atomic<TcpAddress>, other: atomic<TcpAddress>, hold: bool) -> str {
@@ -174,4 +242,41 @@ test a_piece_that_waited_comes_behind_the_pressure {
     bind rises
     assert eval beside_pressure(to: [0us: HERE], other: [0us: THERE], hold: [0us: true, 20us: false]) ==
         [1us: "free", 22us: "behind", 23us: "a"]
+}
+
+# One update has a piece of stream 1 and the pressure of stream 2.
+fn at_once(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+    inject out, scheduler
+    when modified(commands) {
+        for asked in commands.connect {
+            let number = if asked.to == HERE { 1 } else { 2 }
+            out = delta<dict<i64, TcpEvent>>(updated: {number: delta<TcpEvent>(opened: asked, pressure: false)})
+            schedule(scheduler, 10us)
+        }
+    }
+    when scheduled() {
+        out = delta<dict<i64, TcpEvent>>(updated: {
+            1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a")))), 2: delta<TcpEvent>(pressure: true),
+        })
+    }
+}
+
+adaptor both_at_once serves tcp_channel {
+    tcp_channel = at_once(tcp_channel.send)
+}
+
+/**
+Nor does one that the channel gives beside that pressure.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-21
+*/
+test a_piece_beside_pressure_comes_behind_it {
+    bind tcp_service
+    bind both_at_once
+    assert eval beside_pressure(to: [0us: HERE], other: [0us: THERE], hold: [0us: false]) ==
+        [1us: "free", 11us: "behind", 12us: "a"]
 }
