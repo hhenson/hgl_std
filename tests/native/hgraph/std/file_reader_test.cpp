@@ -348,30 +348,39 @@ void follow_a_cut_right_after_a_read() {
 #endif
 }
 
-// Cut in part and then whole, with the bytes back between the two looks of one check. The
-// first size is above that of the open, so only the second one shows the cut (STDFILE-6).
+// Cut, with bytes back where the last one was, and cut whole between the two looks of one
+// check (STDFILE-6). Cut in part at first, the size falls at the second look. Cut whole both
+// times, it is zero as at the opening: the time and the text show that it was written anew.
 void follow_a_cut_between_two_sizes() {
 #ifdef __linux__
-    const Folder folder;
-    const auto name = folder.file("events");
-    write(name, "");
-    auto options = named(name);
-    options.on_short = [&](int) {
-        append(name, "rag");
-        before_size = [&] { fs::resize_file(name, 0); };
-        after_size = [&] { append(name, "fresh\n"); };
+    struct Case {
+        std::uintmax_t cut_to;
+        const char* added;
     };
-    const Given given = follow(options, {{"opened 0", [&] {
-                                              append(name, "a\nfrag");
-                                              before_size = [&] { fs::resize_file(name, 3); };
-                                          }},
-                                         {"rewound 0"}, {"end 6"}});
-    CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+    for (const Case& one : {Case{3, "rag"}, Case{0, "other\n"}}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, "");
+        // Long ago, so that a write shows in the time however coarse the clock is.
+        fs::last_write_time(name, fs::last_write_time(name) - std::chrono::hours(1));
+        auto options = named(name);
+        options.on_short = [&](int) {
+            append(name, one.added);
+            before_size = [&] { fs::resize_file(name, 0); };
+            after_size = [&] { append(name, "fresh\n"); };
+        };
+        const Given given = follow(options, {{"opened 0", [&] {
+                                                  append(name, "a\nfrag");
+                                                  before_size = [&] { fs::resize_file(name, one.cut_to); };
+                                              }},
+                                             {"rewound 0"}, {"end 6"}});
+        CHECK((given == Given{"[connected]", "ok a", "ok fresh"}));
+    }
 #endif
 }
 
 // What was read comes before the failure to ask for the size, a line that fails too (STDFILE-8).
-void follow_a_size_that_fails_after_a_read() {
+void a_size_that_fails_after_a_read() {
 #ifdef __linux__
     const std::pair<const char*, const char*> cases[] = {{"ok\n", "err std.file.read"},
                                                          {"ok\n\xff\n", "err std.file.encoding"}};
@@ -382,6 +391,12 @@ void follow_a_size_that_fails_after_a_read() {
         const Given given = follow(named(name), {{"opened 0", [] { next_size_fails = true; }},
                                                  {"closed " + std::to_string(std::strlen(bytes))}});
         CHECK((given == Given{"[connected]", "ok ok", error}));
+
+        auto options = named(name);
+        options.on_event = [](FileEvent event, std::uint64_t) {
+            if (event == FileEvent::opened) next_size_fails = true;
+        };
+        CHECK((read_once(options).given == given));
     }
 #endif
 }
@@ -416,6 +431,52 @@ void follow_two_cuts_and_two_appends() {
                                          {"end 6", [&] { fs::resize_file(name, 0); }},
                                          {"rewound 0"}, {"rewound 0"}, {"end 6"}});
     CHECK((given == Given{"[connected]", "ok a", "ok other", "ok fresh"}));
+#endif
+}
+
+// A file that tells no size and grows is not read again from byte zero, though its time
+// changes: what was read is still there. The second text is longer than what is compared.
+void follow_a_file_that_tells_no_size_and_grows() {
+#ifdef __linux__
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "ok\n");
+    fs::last_write_time(name, fs::last_write_time(name) - std::chrono::hours(1));
+    struct stat info{};
+    CHECK(::stat(name.c_str(), &info) == 0);
+    sizeless = info.st_ino;
+    const std::string text(600, 'x');
+    const Given given = follow(named(name, 1000), {{"opened 0"},
+                                                   {"end 3", [&] { append(name, text + "\n"); }},
+                                                   {"end 604", [&] { append(name, "c\n"); }},
+                                                   {"end 606"}});
+    sizeless = 0;
+    CHECK((given == Given{"[connected]", "ok ok", "ok " + text, "ok c"}));
+#endif
+}
+
+// A file whose text is made for each read is not read again from byte zero while its
+// modification time stays, whatever else changes: its size, or its permissions.
+void follow_a_file_with_new_text_at_each_read() {
+#ifdef __linux__
+    for (const off_t told : {0, 1}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, "a\nb\n");
+        struct stat info{};
+        CHECK(::stat(name.c_str(), &info) == 0);
+        sizeless = info.st_ino;
+        const Given given = follow(named(name), {{"opened 0"}, {"end 4", [&] {
+            const auto time = fs::last_write_time(name);
+            std::fstream(name, std::ios::binary | std::ios::in | std::ios::out) << "c\nde";
+            fs::last_write_time(name, time);
+            CHECK(::chmod(name.c_str(), 0600) == 0);
+            told_size = told;
+        }}, {"end 4"}, {"end 4"}});
+        sizeless = 0;
+        told_size = 0;
+        CHECK((given == Given{"[connected]", "ok a", "ok b"}));
+    }
 #endif
 }
 
@@ -589,7 +650,89 @@ void a_file_that_grows_and_is_cut_back_ends() {
         if (!text.empty()) wanted.insert(wanted.end(), {"ok a", "ok b"});
         wanted.insert(wanted.end(), {"end", "[not_connected]"});
         CHECK(trace.given == wanted);
-        CHECK(cuts == 1);
+        // One look for each read: that of the text, if there is any, and the one past it.
+        CHECK(cuts == (text.empty() ? 1 : 2));
+    }
+#endif
+}
+
+// Cut while it is read, and still smaller than it was: what is there now may have been added,
+// and a line that the cut divides is no line (STDFILE-3).
+void read_once_a_file_that_is_cut() {
+    struct Case {
+        const char* text;
+        std::size_t read_size;
+        std::uintmax_t cut_to;
+        const char* added;
+    };
+    for (const Case& one : {Case{"a\nold\n", 2, 2, "x\n"}, Case{"a\nolder\n", 4, 4, ""}}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, one.text);
+        auto options = named(name);
+        options.read_size = one.read_size;
+        Signal over;
+        Trace trace(over);
+        trace.on_line = [&](std::string_view line) {
+            if (line != "a") return;
+            fs::resize_file(name, one.cut_to);
+            append(name, one.added);
+        };
+        FileReader::read_here(options, trace);
+        CHECK((trace.given == Given{"[connected]", "ok a", "end", "[not_connected]"}));
+    }
+}
+
+// A change of the file's metadata ends the read of one whose size is no count of its bytes,
+// wherever that is: the lines so far are given, and no failure (STDFILE-3, STDFILE-14).
+void read_once_ends_early_inside_a_line() {
+#ifdef __linux__
+    struct Case {
+        const char* text;
+        off_t told;
+        int looks;  // the look at the size that the change comes before
+        Given lines;
+    };
+    const Case cases[] = {
+        {"\xC3\xA9\n", 1, 2, {}},  // inside a character
+        {"a\n\xC3\xA9\n", 3, 2, {"ok a"}},
+        {"a\nbc\n", 3, 2, {"ok a", "ok b"}},  // all that the file said that it had
+        {"ab\ncdef\n", 1, 3, {"ok ab"}},      // past that, inside a line
+        {"a\n\xFF\xC3\xA9\n", 4, 2, {"ok a", "err std.file.encoding"}},
+    };
+    for (const auto& one : cases) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, one.text);
+        struct stat info{};
+        CHECK(::stat(name.c_str(), &info) == 0);
+        auto options = named(name);
+        options.read_size = 4;
+        int left = one.looks;
+        std::function<void()> look = [&] {
+            if (--left > 0) {
+                before_size = look;
+                return;
+            }
+            // The time, as a change of the permissions can fall in the clock tick of the write.
+            fs::last_write_time(name, fs::last_write_time(name) - std::chrono::hours(1));
+        };
+        options.on_event = [&](FileEvent event, std::uint64_t) {
+            if (event == FileEvent::opened) before_size = look;
+        };
+        told_size = one.told;
+        sizeless = info.st_ino;
+        const Read read = read_once(options);
+        sizeless = 0;
+        told_size = 0;
+        before_size = {};
+        Given wanted{"[connected]"};
+        wanted.insert(wanted.end(), one.lines.begin(), one.lines.end());
+        if (!wanted.back().starts_with("err")) {
+            wanted.insert(wanted.end(), {"end", "[not_connected]"});
+        }
+        CHECK(read.given == wanted);
+        CHECK(left == 0);
     }
 #endif
 }
@@ -1315,16 +1458,20 @@ int main() {
     follow_a_static_file_with_zero_reported_size();
     follow_a_static_file_of_any_filesystem();
     follow_two_cuts_and_two_appends();
+    follow_a_file_with_new_text_at_each_read();
+    follow_a_file_that_tells_no_size_and_grows();
     follow_a_static_file_that_tells_too_little();
     follow_a_cut_right_after_a_read();
     follow_a_cut_between_two_sizes();
-    follow_a_size_that_fails_after_a_read();
+    a_size_that_fails_after_a_read();
     follow_a_cut_before_a_fast_append();
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
     read_on_the_callers_thread();
     a_file_that_grows_is_read_to_the_size_it_had();
     a_file_that_grows_and_is_cut_back_ends();
+    read_once_a_file_that_is_cut();
+    read_once_ends_early_inside_a_line();
     read_once_a_file_that_tells_too_little();
     read_once_a_file_with_zero_reported_size();
     failure_to_open();
