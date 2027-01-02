@@ -1115,6 +1115,7 @@ private:
     // then (STDSOCKET-11). `unseen`: cycles that came with the stop, of which nothing was done.
     void leave_the_rest(std::vector<Cycle> unseen) {
         std::set<std::int64_t> more;  // more than its end was not told
+        std::set<std::int64_t> unclaimed_ends;  // unclaimed bare `last: true` pieces in `news_`
         std::map<std::int64_t, std::size_t> asked;  // where in `carried_.asked` a stream is
         for (auto& news : news_) {
             if (news.opened) {
@@ -1133,11 +1134,7 @@ private:
                 defer(std::move(news));
                 continue;
             }
-            if (news.piece && news.piece->last) {
-                if (const auto it = streams_.find(news.stream); it != streams_.end()) {
-                    it->second.end_given = false;
-                }
-            }
+            if (news.piece && news.piece->last) unclaimed_ends.insert(news.stream);
             const auto told = carried_.told.find(news.stream);
             if (told != carried_.told.end() && news.over && more.count(news.stream) == 0) {
                 told->second.closed = true;
@@ -1145,17 +1142,28 @@ private:
         }
         // What is still with the system is lost with the connection.
         for (auto& [number, stream] : streams_) {
-            const bool known = carried_.told.contains(number) || asked.contains(number);
+            const auto told = carried_.told.find(number);
+            const bool known = told != carried_.told.end() || asked.contains(number);
             if (stream.over || stream.finishing || nobody_receives(stream) || !known) continue;
-            bool read_over = stream.read_over && !stream.end_given;
+            const bool already_ended = told != carried_.told.end() && told->second.ended;
+            bool read_over = stream.read_over && !stream.end_given && !already_ended;
             if (stream.deferred) {
-                if (stream.deferred->piece->last) read_over = true;
+                if (stream.deferred->piece->last && !already_ended) read_over = true;
                 auto& blocks = stream.deferred->piece->blocks;
                 stream.held.insert(stream.held.begin(), std::make_move_iterator(blocks.begin()),
                                    std::make_move_iterator(blocks.end()));
             }
             if (stream.held.empty() && !read_over) continue;
             carried_.left[number] = {std::move(stream.held), stream.receiving, stream.used, stream.paused, read_over};
+        }
+        // An unclaimed bare end may outlive its stream in `streams_` (already `over` or erased).
+        for (const auto number : unclaimed_ends) {
+            const auto told = carried_.told.find(number);
+            const bool known = told != carried_.told.end() || asked.contains(number);
+            const bool already_ended = told != carried_.told.end() && told->second.ended;
+            if (!known || already_ended) continue;
+            if (const auto it = streams_.find(number); it != streams_.end() && it->second.finishing) continue;
+            carried_.left[number].read_over = true;
         }
         for (const auto& [number, listener] : listeners_)
             carried_.listening.emplace_back(listener.on, listener.attempt);
@@ -1224,7 +1232,7 @@ private:
                     const bool ended = told.ended || at->second.read_over;
                     auto failure = told.failure.value_or(
                         TcpFailure{ended ? "std.socket.write" : "std.socket.read", why});
-                    go_on(number, std::move(at->second), std::move(failure), told.pressed, 0);
+                    go_on(number, std::move(at->second), std::move(failure), told.pressed, told.ended, 0);
                     continue;
                 }
                 auto failure = told.failure.value_or(
@@ -1244,7 +1252,7 @@ private:
                 const bool ended = at->second.read_over;
                 auto failure = each.failure.value_or(
                     TcpFailure{ended ? "std.socket.write" : "std.socket.read", why});
-                go_on(each.number, std::move(at->second), std::move(failure), false, each.number);
+                go_on(each.number, std::move(at->second), std::move(failure), false, false, each.number);
                 continue;
             }
             TcpNews news = news_of(each.number);
@@ -1257,7 +1265,7 @@ private:
 
     // A stream that failed, and whose bytes or observed end wait: `deliver` gives them, the
     // failure and the end.
-    void go_on(std::int64_t number, Carried::Left&& left, TcpFailure&& failure, bool pressed,
+    void go_on(std::int64_t number, Carried::Left&& left, TcpFailure&& failure, bool pressed, bool end_given,
                std::int64_t after_open) {
         Stream& stream = streams_[number];
         stream.number = number;
@@ -1267,6 +1275,7 @@ private:
         stream.used = left.used;
         stream.paused = left.paused;
         stream.read_over = left.read_over;
+        stream.end_given = end_given;
         stream.held = std::move(left.held);
         for (const auto& block : stream.held) stream.held_bytes += block.size;
         stream.queued = stream.held_bytes;

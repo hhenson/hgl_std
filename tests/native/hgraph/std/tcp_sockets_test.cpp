@@ -4061,6 +4061,76 @@ void a_restart_keeps_an_observed_end_before_failure() {
     }
 }
 
+// Stopping after the sender claims a final piece with bytes, while `last_piece` and `stopping`
+// arrive in the same mailbox batch, must not emit a duplicate `last` on restart (STDSOCKET-9).
+void a_stop_after_claiming_last_piece_does_not_repeat_end() {
+    Script script;
+    int pair[2];
+    local_pair(pair);
+    script.options.pending_socket = [&] { return pair[0]; };
+    std::atomic<int> claims = 0;
+    Signal offered, proceed;
+    script.options.before_claim = [&] {
+        if (++claims == 2) {
+            offered.say();
+            proceed.wait();
+        }
+    };
+    WaitAtPoll gate;
+    gate.install(script.options);
+    Holds output;
+    ScriptedSockets sockets(script.options, output);
+    sockets.start();
+    need(::write(pair[1], "a", 1) == 1, "last bytes");
+    need(::shutdown(pair[1], SHUT_WR) == 0, "last end");
+    TcpCommands start;
+    start.connect.push_back({{}, {"127.0.0.1", 80}});
+    start.receive.push_back(1);
+    sockets.send(std::move(start));
+    CHECK(offered.within(5s));
+    // Hold the worker before poll, let the sender claim `1 a|` (queuing `last_piece`),
+    // then stop before releasing the worker so both arrive in one mailbox batch.
+    gate.hold(sockets);
+    proceed.say();
+    CHECK((output.wait_for(2) == Said{"1 opened", "1 a|"}));
+    sockets.stop();
+    gate.release();
+    sockets.start();
+    CHECK((output.wait_for(4) == Said{"1 opened", "1 a|", "1 std.socket.write", "1 over"}));
+    ::close(pair[1]);
+}
+
+// An unclaimed bare end replayed after a restart survives a second restart even though the
+// stream already ended and was erased from `streams_` (STDSOCKET-9).
+void a_second_restart_keeps_an_unclaimed_empty_end() {
+    WaitAtPoll gate;
+    std::atomic<bool> trap = false;
+    Signal offered, proceed;
+    QueuedBehindToken q(
+        "", 262'144, {},
+        [&](TcpSocketsOptions& options) {
+            gate.install(options);
+            options.before_claim = [&] {
+                if (trap.exchange(false)) {
+                    offered.say();
+                    proceed.wait();
+                }
+            };
+        });
+    need(::shutdown(q.pair[1], SHUT_WR) == 0, "shutdown");
+    gate.hold(*q.sockets);
+    q.sockets->stop();
+    gate.release();
+    // Hold the sender before claiming the replayed empty `last` and stop a second time.
+    trap = true;
+    q.sockets->start();
+    CHECK(offered.within(5s));
+    q.sockets->stop();
+    proceed.say();
+    q.sockets->start();
+    CHECK((q.output.wait_for(5) == Said{"1 opened", "1 a", "1 |", "1 std.socket.write", "1 over"}));
+}
+
 // Repeated commands after `stop` fold per stream rather than queuing unbounded records.
 void commands_after_stop_fold_per_stream() {
     QueuedBehindToken q("b");
@@ -4810,6 +4880,8 @@ const Test units[] = {
     TEST(a_restart_keeps_the_bytes_before_a_failure),
     TEST(a_restart_drops_what_nobody_takes),
     TEST(a_restart_keeps_an_observed_end_before_failure),
+    TEST(a_stop_after_claiming_last_piece_does_not_repeat_end),
+    TEST(a_second_restart_keeps_an_unclaimed_empty_end),
     TEST(commands_after_stop_fold_per_stream),
     TEST(an_orderly_end_counts_while_paused_piece_waits),
     TEST(unlisten_before_offer),
