@@ -515,6 +515,119 @@ void read_on_the_callers_thread() {
     CHECK((read(named(folder.file("none"))).given == Given{"err std.file.open"}));
 }
 
+// Each line that is read has another one written, so the file always has more. The
+// writer gives up after many, so that a reader without the bound fails and does not hang.
+void a_file_that_grows_is_read_to_the_size_it_had() {
+    for (const bool here : {true, false}) {
+        for (const std::size_t size : {1, 3, 64}) {
+            const Folder folder;
+            const auto name = folder.file("events");
+            write(name, "a\nb\nlast");
+            auto options = named(name);
+            options.read_size = size;
+            Signal over;
+            Trace trace(over);
+            int written = 0;
+            trace.on_line = [&](std::string_view) {
+                if (++written <= 100) append(name, "more\nmore\n");
+            };
+            if (here) {
+                FileReader::read_here(options, trace);
+            } else {
+                FileReader reader(options, trace);
+                reader.start();
+                over.wait();
+            }
+            CHECK((trace.given ==
+                   Given{"[connected]", "ok a", "ok b", "ok last", "end", "[not_connected]"}));
+        }
+    }
+
+    // Empty when it was opened, and written to before the first read.
+    const Folder folder;
+    const auto name = folder.file("events");
+    write(name, "");
+    auto options = named(name);
+    options.on_event = [&](FileEvent event, std::uint64_t) {
+        if (event == FileEvent::opened) append(name, "late\n");
+    };
+    CHECK((read_once(options).given == Given{"[connected]", "end", "[not_connected]"}));
+}
+
+// The size alone cannot tell such a writer: each time the reader has read past the size
+// the file had, the file is cut back to it before the reader asks for the size, and grows
+// again after. The writer gives up after many, so that a wrong reader does not hang.
+void a_file_that_grows_and_is_cut_back_ends() {
+#ifdef __linux__
+    for (const std::string text : {"", "a\nb\n"}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, text);
+        // Long ago, so that a write shows in the time however coarse the clock is.
+        fs::last_write_time(name, fs::last_write_time(name) - std::chrono::hours(1));
+        int cuts = 0;
+        std::function<void()> cut = [&] {
+            fs::resize_file(name, text.size());
+            after_size = [&] {
+                if (++cuts > 100) return;
+                append(name, std::string(text.size() + 64 * cuts, 'x') + "\nlate\n");
+                before_size = cut;
+            };
+        };
+        auto options = named(name, 1 << 20);
+        options.on_event = [&](FileEvent event, std::uint64_t) {
+            if (event != FileEvent::opened) return;
+            append(name, "late\n");
+            before_size = cut;
+        };
+        Signal over;
+        Trace trace(over);
+        FileReader::read_here(options, trace);
+        before_size = {};
+        after_size = {};
+        Given wanted{"[connected]"};
+        if (!text.empty()) wanted.insert(wanted.end(), {"ok a", "ok b"});
+        wanted.insert(wanted.end(), {"end", "[not_connected]"});
+        CHECK(trace.given == wanted);
+        CHECK(cuts == 1);
+    }
+#endif
+}
+
+// A size that is no count of the bytes does not cut the text off, on any filesystem: the
+// answers of the system are changed here. It may be zero, or hold a part of the text.
+void read_once_a_file_that_tells_too_little() {
+#ifdef __linux__
+    for (const int told : {0, 3, 4}) {
+        const Folder folder;
+        const auto name = folder.file("events");
+        write(name, "ab\ncd\nlast");
+        struct stat info{};
+        CHECK(::stat(name.c_str(), &info) == 0);
+        told_size = told;
+        sizeless = info.st_ino;
+        const Read read = read_once(named(name));
+        sizeless = 0;
+        told_size = 0;
+        CHECK((read.given ==
+               Given{"[connected]", "ok ab", "ok cd", "ok last", "end", "[not_connected]"}));
+    }
+#endif
+}
+
+// A file of /proc reports a size of zero, and is read all the same.
+void read_once_a_file_with_zero_reported_size() {
+#ifdef __linux__
+    const std::string name = "/proc/version";
+    struct stat info{};
+    if (::stat(name.c_str(), &info) != 0 || info.st_size != 0) return;
+    std::string line;
+    CHECK(std::getline(std::ifstream(name), line));
+    CHECK((read_once(named(name, 4096)).given ==
+           Given{"[connected]", "ok " + line, "end", "[not_connected]"}));
+#endif
+}
+
 void failure_to_open() {
     const Folder folder;
     const Read missing = read_once(named(folder.file("none")));
@@ -1210,6 +1323,10 @@ int main() {
     follow_a_cut_during_the_first_read();
     follow_probe_failure();
     read_on_the_callers_thread();
+    a_file_that_grows_is_read_to_the_size_it_had();
+    a_file_that_grows_and_is_cut_back_ends();
+    read_once_a_file_that_tells_too_little();
+    read_once_a_file_with_zero_reported_size();
     failure_to_open();
     failure_to_read();
     checks_2_to_6_follow();

@@ -56,20 +56,28 @@ void a_wrong_quote() {
     CHECK(hgl_std::split_csv("a,\"b", ",", "\"").fields.empty());
 }
 
-// A long text is cut in a message, and never inside a character.
+// A message repeats 200 bytes of the field and of the line, and never a part of a
+// character (STDCSV-4).
 void a_long_text_is_cut() {
-    for (std::size_t before = 196; before < 202; ++before) {
-        const auto found = hgl_std::split_csv(
-            "\"" + std::string(before, 'a') + "\xE2\x82\xAC\xE2\x82\xAC\xE2\x82\xAC", ",", "\"");
-        CHECK(found.problem.has_value());
-        if (!found.problem) continue;
-        const std::string& problem = *found.problem;
-        CHECK(problem.size() < 500);
-        const auto cut = problem.find("...");
-        CHECK(cut != std::string::npos);
-        const auto last = problem.substr(0, cut);
-        CHECK(last.ends_with('a') || last.ends_with("\xE2\x82\xAC"));
-    }
+    const std::string euro = "\xE2\x82\xAC";
+    const auto unclosed = [](const std::string& line, const std::string& field_shown,
+                             const std::string& line_shown) {
+        const auto found = hgl_std::split_csv(line, ",", "\"");
+        CHECK(found.problem == "field 2 has a quote that does not close: " + field_shown +
+                                   " (line: " + line_shown + ")");
+    };
+    const auto as = [](std::size_t count) { return std::string(count, 'a'); };
+    // The line has two bytes more than the field, `b,`.
+    unclosed("b,\"" + as(197), "\"" + as(197), "b,\"" + as(197));
+    unclosed("b,\"" + as(198), "\"" + as(198), "b,\"" + as(197) + "...");
+    unclosed("b,\"" + as(199), "\"" + as(199), "b,\"" + as(197) + "...");
+    unclosed("b,\"" + as(200), "\"" + as(199) + "...", "b,\"" + as(197) + "...");
+    // A character of three bytes that ends at the limit, and one that the limit divides.
+    unclosed("b,\"" + as(196) + euro + "a", "\"" + as(196) + euro + "...",
+             "b,\"" + as(196) + "...");
+    unclosed("b,\"" + as(194) + euro + euro, "\"" + as(194) + euro + "...",
+             "b,\"" + as(194) + euro + "...");
+    unclosed("b,\"" + as(197) + euro, "\"" + as(197) + "...", "b,\"" + as(197) + "...");
 }
 
 // Every text of up to five of these characters, as one field and as two.

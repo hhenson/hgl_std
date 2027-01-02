@@ -43,6 +43,22 @@ private:
     int descriptor_ = -1;
 };
 
+// Whether a file's size, modification time and status-change time are the same in two looks.
+// A write changes the times, also where the file is cut to its old size afterwards, but not
+// within one tick of the file's clock. A change of the permissions alone shows too.
+bool untouched(const struct stat& left, const struct stat& right) {
+    const auto same = [](const timespec& one, const timespec& other) {
+        return one.tv_sec == other.tv_sec && one.tv_nsec == other.tv_nsec;
+    };
+#ifdef __APPLE__
+    return left.st_size == right.st_size && same(left.st_mtimespec, right.st_mtimespec) &&
+           same(left.st_ctimespec, right.st_ctimespec);
+#else
+    return left.st_size == right.st_size && same(left.st_mtim, right.st_mtim) &&
+           same(left.st_ctim, right.st_ctim);
+#endif
+}
+
 // A file that is open keeps its number, so no other file has it meanwhile.
 bool same_file(const struct stat& left, const struct stat& right) {
     return left.st_dev == right.st_dev && left.st_ino == right.st_ino;
@@ -77,6 +93,7 @@ struct FileReader::Run {
     File next_file;                // replacement held open while draining `file`
     std::uint64_t most = 0;        // the largest size that the system has told of `file`
     std::uint64_t offset = 0;      // how far `file` has been read
+    std::optional<struct stat> once;  // of a file that is read once, as it was opened
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
     // Each step below gives false where the reader is done: it has failed, and has said
@@ -234,13 +251,32 @@ struct FileReader::Run {
 
     // Reads until the file has no more. A file that is followed and is shorter than what
     // was read is read again from byte zero (STDFILE-6).
+    // One that is read once ends at the size it had when it was opened: one that grows
+    // faster than it is read would have no end (STDFILE-3). Bytes past that size count only
+    // where the size is no count of them, such as zero in /proc and in some of FUSE: after
+    // each such read the file still has to look untouched. So a writer whose change shows ends
+    // the read.
     bool read_to_end() {
         while (!stopped()) {
-            const auto count = ::pread(file.descriptor(), buffer.data(), buffer.size(),
+            const auto end = once ? static_cast<std::uint64_t>(once->st_size) : 0;
+            const bool past = once && offset >= end;
+            std::size_t wanted = buffer.size();
+            if (once && !past) {
+                wanted = static_cast<std::size_t>(std::min<std::uint64_t>(wanted, end - offset));
+            }
+            const auto count = ::pread(file.descriptor(), buffer.data(), wanted,
                                        static_cast<off_t>(offset));
             if (count < 0) {
                 if (errno == EINTR) continue;
                 return read_failed(errno);
+            }
+            if (count > 0 && past) {
+                struct stat now{};
+                if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
+                if (!untouched(*once, now)) {
+                    event(FileEvent::end);
+                    return !stopped();
+                }
             }
             if (count > 0) {
                 offset += static_cast<std::uint64_t>(count);
@@ -312,6 +348,8 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
+                once.reset();
+                if (!options.follow) once = first.found;
                 begin(std::move(first.file), first.found);
                 if (stopped()) return false;
                 output.status(FileStatus::connected);

@@ -17,6 +17,12 @@ namespace hgl_native::std_hgl::file_hgl::n_
 {
 namespace
 {
+// Below zero is zero: only blank lines are short enough (STDFILE-8).
+::std::size_t line_limit(::hgraph::Int max_line_length)
+{
+    return static_cast<::std::size_t>(::std::max<::hgraph::Int>(max_line_length, 0));
+}
+
 class reader final : public file_reader_hgl, private ::hgl_std::FileOutput
 {
 public:
@@ -31,8 +37,7 @@ private:
         ::hgl_std::FileReaderOptions read;
         read.file_name = given.file_name_hgl;
         read.follow = given.follow_hgl;
-        // Below zero is zero: only blank lines are short enough.
-        read.max_line_length = static_cast<::std::size_t>(::std::max<::hgraph::Int>(given.max_line_length_hgl, 0));
+        read.max_line_length = line_limit(given.max_line_length_hgl);
         return read;
     }
 
@@ -97,7 +102,7 @@ FileLines_hgl read_file_lines_hgl(const ::hgraph::Str& file_name_hgl, ::hgraph::
 {
     ::hgl_std::FileReaderOptions options;
     options.file_name = file_name_hgl;
-    options.max_line_length = static_cast<::std::size_t>(::std::max<::hgraph::Int>(max_line_length_hgl, 0));
+    options.max_line_length = line_limit(max_line_length_hgl);
     kept_lines kept;
     ::hgl_std::FileReader::read_here(::std::move(options), kept);
     return ::std::move(kept.read);

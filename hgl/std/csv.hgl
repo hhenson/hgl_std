@@ -154,6 +154,9 @@ Examples:
     assert csv_text(none) == ""
     ~~~
 
+Notes:
+    Holds: nothing, for the library's candidates.
+
 Rules:
     STD-17, STDCSV-7, STDCSV-8
 */
@@ -253,6 +256,7 @@ Rules:
 */
 export const fn to_csv<R>{separator: str = ",", quote: str = "\""}(row: R) -> str
     requires R in struct && each T in field_types(R) { csv_text(T) -> str }
+    expect csv_settings(separator, quote) raises "std.csv.setting"
 {
     var fields: list<str> = []
     for name, value in row { append(fields, csv_text(value)) }
@@ -302,6 +306,7 @@ Rules:
 */
 export const fn csv_header<R>{separator: str = ",", quote: str = "\""}(row: R) -> str
     requires R in struct
+    expect csv_settings(separator, quote) raises "std.csv.setting"
 {
     var fields: list<str> = []
     for name in row { append(fields, name) }
