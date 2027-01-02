@@ -284,8 +284,9 @@ run exposure()
 
 The feed gives a quote or an `err`, and `exposure` gives a failure on (STD-47,
 STD-58). `known` makes an `ok` of each quote of the history. `quote_of` makes an
-`err` of a file that cannot be read and of a line that is not `BID,ASK`, and the next
-quote still arrives. The end of the file gives nothing.
+`err` of a line that is not `BID,ASK`, and the quotes after it still arrive. A
+failure to read the file is an `err` too, and the last thing the feed gives
+(STDFILE-8). The end of the file gives nothing.
 
 `january_5` is a value function that gives the history. It is HGL source, so
 this back-test plays no file. Playing one, from the lines that `read_lines`

@@ -1,0 +1,12 @@
+/** Throwaway: which modes `convert` has for a text that is no number. Each line is wrong on purpose. */
+module std_tests.convert_probe
+
+const fn mode_unknown(text: str) -> f64 => convert<f64>(text, invalid: .no_such_mode)
+const fn mode_null(text: str) -> bool => convert<f64>(text, invalid: .null)
+const fn mode_err(text: str) -> bool => convert<f64>(text, invalid: .err)
+const fn mode_error(text: str) -> bool => convert<f64>(text, invalid: .error)
+const fn mode_nan(text: str) -> bool => convert<f64>(text, invalid: .nan)
+const fn mode_none(text: str) -> bool => convert<f64>(text)
+const fn to_nullable(text: str) -> bool => convert<f64?>(text)
+const fn to_result(text: str) -> bool => convert<result<f64, error>>(text)
+const fn option_unknown(text: str) -> f64 => convert<f64>(text, no_such_option: 1)
