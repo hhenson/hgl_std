@@ -93,9 +93,15 @@ struct TcpSend {
     bool last = false;
 };
 
-// All of one cycle, done in this order. The numbers of streams that are over do nothing.
+// All of one cycle, done in this order. The numbers of streams that are over do nothing,
+// except in `taken` and `resume` (for their place among `max_connections`).
 struct TcpCommands {
     std::int64_t attempt = 0;
+    // The program has had every piece of these, or will have none. A piece that was given after
+    // the `pause` of its stream is kept by who sends these, and keeps its place among
+    // `max_connections` until then, or until the `resume` (STDSOCKET-28). Together with
+    // `resume`, this still releases the place of a stream that is over.
+    std::vector<std::int64_t> taken;
     std::vector<TcpAddress> listen;
     std::vector<TcpAddress> unlisten;
     std::vector<TcpConnect> connect;
@@ -239,13 +245,13 @@ public:
     // `start`, `send` and `stop` are called one at a time, on any thread, and never wait for
     // the network. Only a `send` from inside `give` may come beside another call.
 
-    // Also after a `stop`. What was open before is then told as broken, and what listened
-    // as failed. It joins the previous threads, as the destructor does. Throws
+    // Also after a `stop`. What was open before is then told as broken, behind the bytes that
+    // had been read of it, and what listened as failed. It joins the previous threads, as the destructor does. Throws
     // `std::system_error` where the system has no pipe, queue or thread for it, and
     // `std::invalid_argument` where `refusal` has something to say.
     void start();
     // What the program says in one cycle (STDSOCKET-5 counts from its call). It does nothing
-    // before a `start` and after a `stop`.
+    // before a `start`. After a `stop` it says only who takes the bytes that the next start gives.
     void send(TcpCommands commands);
     // Nothing more is given, but by a call already under way. Then every connection and
     // listener is closed, and bytes not yet written are lost (STDSOCKET-11).
