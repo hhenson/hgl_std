@@ -181,49 +181,57 @@ END {
 ' recipe.toml tests.toml - <<'ROWS'
 # Event, changed path, and the steps in the order of recipe.toml and tests.toml.
 # `train` is any event that no step names: a step without `on` starts for it.
+# A change and a landing train only compile. The tests run on landed main.
 
 # One input of one socket part
-pull-request tests/live/socket_peer_live.hgl.in compiler socket-live-change
-pull-request scripts/socket-live compiler socket-live-change
-pull-request scripts/test-live compiler socket-live-change
-pull-request scripts/socket-peer compiler socket-peer-change
-pull-request scripts/native-socket-live compiler native-cpp-programs socket-sources native-socket-live socket-sanitizers
-pull-request scripts/pack-socket-checks compiler socket-sources socket-sanitizers
-pull-request tests/native/hgraph/std/tcp_sockets_test.cpp compiler native-cpp-programs socket-sources native-cpp native-socket-live socket-sanitizers
+pull-request tests/live/socket_peer_live.hgl.in compiler
+pull-request scripts/socket-live compiler
+pull-request scripts/test-live compiler
+pull-request scripts/socket-peer compiler
+pull-request scripts/native-socket-live compiler native-cpp-programs socket-sources
+pull-request scripts/pack-socket-checks compiler socket-sources
+pull-request tests/native/hgraph/std/tcp_sockets_test.cpp compiler native-cpp-programs socket-sources native-cpp
 
 # Shared sources
-pull-request native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
-pull-request native/hgraph/std/tcp_sockets.hpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
-pull-request native/hgraph/std/socket.cpp compiler native-cpp-programs tests-cpp native-cpp socket-live-change socket-peer-change
-pull-request native/hgraph/std/socket.hpp compiler native-cpp-programs tests-cpp native-cpp socket-live-change socket-peer-change
-pull-request native/hgraph/std/file.cpp compiler native-cpp-programs tests-cpp native-cpp
-pull-request hgl/std/socket.hgl compiler tests-cpp socket-live-change socket-peer-change
-pull-request hgl/std/socket/service.hgl compiler tests-cpp socket-live-change socket-peer-change
-pull-request hgl/std/stream.hgl compiler tests-cpp socket-live-change
-pull-request hgl/std/math.hgl compiler tests-cpp
-pull-request hgl.toml compiler tests-cpp socket-live-change
+pull-request native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources native-cpp
+pull-request native/hgraph/std/tcp_sockets.hpp compiler native-cpp-programs socket-sources native-cpp
+pull-request native/hgraph/std/socket.cpp compiler native-cpp-programs native-cpp
+pull-request native/hgraph/std/socket.hpp compiler native-cpp-programs native-cpp
+pull-request native/hgraph/std/file.cpp compiler native-cpp-programs native-cpp
+pull-request hgl/std/socket.hgl compiler
+pull-request hgl/std/socket/service.hgl compiler
+pull-request hgl/std/stream.hgl compiler
+pull-request hgl/std/math.hgl compiler
+pull-request hgl.toml compiler
 
 # Other tests
-pull-request tests/socket.hgl compiler tests-cpp
-pull-request tests/file_live.hgl compiler tests-cpp
-pull-request tests/data/lines.txt compiler tests-cpp
+pull-request tests/socket.hgl compiler
+pull-request tests/file_live.hgl compiler
+pull-request tests/data/lines.txt compiler
 pull-request tests/native/hgraph/std/octet_search_test.cpp native-cpp-programs native-cpp
 
 # A path that is no longer there, or not yet
-pull-request hgl/std/socket/gone.hgl compiler tests-cpp socket-live-change socket-peer-change
-pull-request native/hgraph/std/gone.cpp compiler native-cpp-programs tests-cpp native-cpp
+pull-request hgl/std/socket/gone.hgl compiler
+pull-request native/hgraph/std/gone.cpp compiler native-cpp-programs native-cpp
 
-pull-request recipe.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
-pull-request tests.toml compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-live-change socket-peer-change native-socket-live socket-sanitizers
+pull-request recipe.toml compiler native-cpp-programs socket-sources native-cpp
+pull-request tests.toml compiler native-cpp-programs socket-sources native-cpp
 pull-request README.md -
 pull-request spec/socket.md -
 
-# The three socket parts stay out of the landing train.
-train native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-sanitizers
-train hgl/std/socket.hgl compiler tests-cpp
+# A landing train
+train native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources native-cpp
+train hgl/std/socket.hgl compiler
 train scripts/socket-live compiler
 
-# At night and by hand, the full steps take their place, each for its paths.
+# On landed main, each test for its paths
+main native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp native-cpp socket-sanitizers
+main hgl/std/socket.hgl compiler tests-cpp
+main hgl/std/math.hgl compiler tests-cpp
+main tests/data/lines.txt compiler tests-cpp
+main scripts/socket-live compiler
+
+# At night and by hand, the full steps run too, each for its paths.
 nightly native/hgraph/std/tcp_sockets.cpp compiler native-cpp-programs socket-sources tests-cpp tests-live socket-peer native-cpp native-socket-live socket-sanitizers
 nightly hgl/std/math.hgl compiler tests-cpp tests-live socket-peer
 nightly hgl.toml compiler tests-cpp tests-live
