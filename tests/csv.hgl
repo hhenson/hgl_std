@@ -147,7 +147,8 @@ test a_wrong_quote_is_an_error {
 }
 
 /**
-A field is quoted only where it has to be, and the fields come back.
+A field is quoted only where it has to be, and the fields come back. No field
+comes back as one empty field.
 
 Status:
     proposed
@@ -163,6 +164,7 @@ test a_line_gives_its_fields_back {
     for fields in [["a,b", "\"", "", "é\n"], [""], ["", ""], ["a\"b", ",\","]] {
         assert fields_of(csv_line(fields)) == fields
     }
+    assert fields_of(csv_line([])) == [""]
 }
 
 /**

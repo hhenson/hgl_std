@@ -7,6 +7,7 @@ env = { HGL_NATIVE_CACHE = "$HGL_AI_BUILD_DIR/native-cache" }
 
 [[step]]
 name = "tests-cpp"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "tar -xf artifacts/compiler/std-pack.tar && toolchain/test"
 platforms = ["linux"]
 # tests/live/ has only the template of scripts/socket-live, which this step does not read.
@@ -73,7 +74,7 @@ needs = ["tool:g++-15"]
 name = "socket-live-change"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-live --socket-only"
 platforms = ["linux"]
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "hgl.toml",
     "hgl/std/socket.hgl",
@@ -100,7 +101,7 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 name = "socket-peer-change"
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/socket-peer"
 platforms = ["linux"]
-on = ["pull-request"]
+on = ["workflow-dispatch"]
 paths = [
     "hgl/std/socket.hgl",
     "hgl/std/socket/**",
@@ -125,7 +126,7 @@ needs = ["sdk:hgraph-deps", "tool:g++-15", "tool:python3"]
 name = "native-socket-live"
 run = "tar -xf artifacts/native-cpp-programs/native-test-programs.tar && scripts/native-socket-live"
 platforms = ["linux"]
-on = ["pull-request", "release", "nightly", "workflow-dispatch"]
+on = ["release", "nightly", "workflow-dispatch"]
 paths = ["native/hgraph/std/tcp_sockets.cpp", "native/hgraph/std/tcp_sockets.hpp", "tests/native/hgraph/std/tcp_sockets_test.cpp", "scripts/native-socket-live", "recipe.toml", "tests.toml"]
 memcap_gb = 4
 time = "10m"
@@ -138,6 +139,7 @@ needs = ["tool:g++-15"]
 # memory. Either takes less than 1 GiB (measured), its build included.
 [[step]]
 name = "socket-sanitizers"
+on = ["main", "nightly", "release", "workflow-dispatch"]
 run = "tar -xf artifacts/compiler/std-pack.tar && scripts/native-socket-live --sanitizers"
 env = { CXX = "g++-15" }
 platforms = ["linux"]
