@@ -643,6 +643,7 @@ fn let_go(
     state kept: dict<i64, bool> = {:}               # `keeping`
     state eased: dict<i64, bool> = {:}              # resumed, and the channel is not told yet
     state once_held: dict<i64, bool> = {:}          # open, and was paused
+    state shut: dict<i64, bool> = {:}               # open, and the program has closed it
     when modified(events, keeping, listens, receives, presses, outputs, holds, said) && valid(requests, listens, receives, presses) {
         var finish: list<i64> = []
         var silent: list<TcpAddress> = []
@@ -697,11 +698,10 @@ fn let_go(
                 }
                 remove(unused, number)
                 remove(left, number)
-                # A piece that came behind a close was dropped.
-                if has(once_held, number) {
-                    remove(once_held, number)
-                    append(taken, number)
-                }
+                # A piece that came behind a close was dropped, and nothing else tells of it.
+                if has(once_held, number) && has(shut, number) { append(taken, number) }
+                remove(once_held, number)
+                remove(shut, number)
             }
         }
         var paused: list<i64> = []
@@ -747,7 +747,12 @@ fn let_go(
                 }
             }
             for number in said.leave { if has(open, number) { append(unread, number) } }
-            for number in said.close { if has(open, number) { append(closed, number) } }
+            for number in said.close {
+                if has(open, number) {
+                    append(closed, number)
+                    shut[number] = true
+                }
+            }
             for number in unread { left[number] = true }
         }
         if modified(receives) {

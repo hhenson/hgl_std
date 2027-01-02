@@ -177,6 +177,45 @@ test a_piece_that_comes_with_the_pause_is_taken {
         [500us: " connect:here  receive1 a pause1  taken1"]
 }
 
+# A piece is on its way when the stream is closed, and the removal comes behind it.
+fn sent_at_close(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
+    inject out, scheduler
+    when modified(commands) {
+        for asked in commands.connect {
+            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(opened: asked, pressure: false)})
+        }
+        if has(commands.close, 1) {
+            out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: ok(TcpPiece(data: octets("a"))))})
+            schedule(scheduler, 1us)
+        }
+    }
+    when scheduled() { out = delta<dict<i64, TcpEvent>>(removed: {1,}) }
+}
+
+adaptor piece_at_close serves tcp_channel, told {
+    tcp_channel = sent_at_close(tcp_channel.send)
+    told = telling(tcp_channel.send)
+}
+
+fn paused_and_closed(to: atomic<TcpAddress>, hold: bool, tick: signal) -> str =>
+    whole(heard_and_told(holding_and_closing(ok_value(tcp_connect(to).outcome), hold, tick), told()))
+
+/**
+A piece that a close drops is said to be taken too, or its stream would keep its place.
+
+Status:
+    proposed
+
+Rules:
+    STDSOCKET-26, STDSOCKET-28
+*/
+test a_piece_that_a_close_drops_is_said_to_be_taken {
+    bind tcp_service
+    bind piece_at_close
+    assert eval paused_and_closed(to: [0us: HERE], hold: [0us: true], tick: [30us: true]) ==
+        [500us: " connect:here  receive1 pause1  close1  taken1"]
+}
+
 fn watching(stream: TcpStream, hold: bool) -> str {
     holding(stream, hold)
     return each_word(tcp_pressure(stream))
