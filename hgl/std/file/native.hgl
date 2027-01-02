@@ -11,13 +11,16 @@ Options:
       its size, modification time or status-change time changes, as the
       last does with its permissions. The access time does not count. A file
       that is seen to be smaller than at its opening ends there too. A line
-      that such an end leaves unfinished is dropped. Lines added after the
+      that such an end leaves unfinished is dropped, unless it reaches the
+      size of the opening and no character is divided there. Lines added after the
       opening are given only if they are cut off again so soon that all three
       are as they were, or if the file was cut and grew back to its old size
       between two looks. With `true`, wait for
       the name to exist and then for complete lines. Follow replacements by
       name and restart at byte zero after an observed truncation. Discard an
-      unfinished line on replacement or truncation.
+      unfinished line on replacement or truncation. A file whose size is no
+      count of its bytes restarts too, and gives lines again, where its
+      modification time and the last text read have both changed.
     - `max_line_length`: Maximum bytes per line, excluding LF and any CR
       immediately before it. Defaults to 1,048,576. A negative limit counts as zero.
 
