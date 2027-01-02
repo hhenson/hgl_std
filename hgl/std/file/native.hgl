@@ -18,9 +18,17 @@ Options:
       between two looks. With `true`, wait for
       the name to exist and then for complete lines. Follow replacements by
       name and restart at byte zero after an observed truncation. Discard an
-      unfinished line on replacement or truncation. A file whose size is no
-      count of its bytes restarts too, and gives lines again, where its
-      modification time and the last text read have both changed.
+      unfinished line on replacement or truncation. Where the reported size
+      stays below the read offset without falling and a byte is still at the
+      last read position, as for a file under `/proc`, a restart happens only
+      if the modification time has changed since the opening or last restart
+      and the last bytes read, at most 256, are no longer there. A change of
+      the reported size or status-change time alone does not restart it, so a
+      rewrite whose modification time stays that of the opening or last
+      restart (within one clock tick or restored) or whose bytes in those last
+      positions still match is not noticed; a file whose modification time and
+      those last bytes both change without a cut restarts and gives earlier
+      lines again.
     - `max_line_length`: Maximum bytes per line, excluding LF and any CR
       immediately before it. Defaults to 1,048,576. A negative limit counts as zero.
 

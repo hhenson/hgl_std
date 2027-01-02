@@ -261,7 +261,10 @@ struct FileReader::Run {
         // grown again past it, the size has grown too, so a later append does not hide the cut.
         // It may be cut once more before the second look. Then its modification time is new,
         // and other text is where the last bytes were. Each alone is no sign of a cut: a file
-        // of /proc can have new text at each read, and one that tells no size can grow.
+        // of /proc can have new text at each read, and one that tells no size can grow. Only
+        // the modification time counts, not the status-change time: a metadata change such as
+        // chmod must not restart a generated file, at the cost of missing a rewrite that
+        // restores the old modification time (STDFILE-6).
         char byte;
         ssize_t count;
         do {
