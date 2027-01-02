@@ -345,6 +345,7 @@ Ticks:
     On the initial state and when the told state changes, which can be less
     often than the queue crosses its marks: before the first true is offered,
     repeated crossings give one true, and a false if pressure has cleared.
+    A failure or an end ticks it only where it was true.
     A pressure rise is delivered before any more pieces on any stream.
 
 Validity:
@@ -614,11 +615,11 @@ export struct TcpSend {
 /**
 What the program sends in one cycle. The socket does it in the order of the
 fields. An `i64` is a stream's number. The socket ignores the number of a stream
-that is over.
+that is over, but in `taken` and `resume` (for its place among `max_connections`).
 
 Examples:
     ~~~hgl
-    let batch = TcpCommands(attempt: 1, listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
+    let batch = TcpCommands(attempt: 1, taken: {,}, listen: [TcpAddress(host: "127.0.0.1", port: 9000)],
         unlisten: [], connect: [], receive: {,}, leave: {,}, pause: {,}, resume: {,},
         send: [], finish: {,}, close: {,})
     assert batch.listen[0].port == 9000 && len(batch.connect) == 0
@@ -626,11 +627,16 @@ Examples:
 
 Rules:
     STDSOCKET-3, STDSOCKET-7, STDSOCKET-18, STDSOCKET-19, STDSOCKET-22,
-    STDSOCKET-25, STDSOCKET-26, STDSOCKET-29
+    STDSOCKET-25, STDSOCKET-26, STDSOCKET-28, STDSOCKET-29
 */
 export struct TcpCommands {
     /** Identifies this batch of new listens. Echo with accepts and listen failures. */
     attempt: i64
+    /**
+    The program has the piece that came after their `pause`, or will have none. Until then, or
+    until the `resume`, they count against `max_connections`, also once they are over.
+    */
+    taken: set<i64>
     /** Addresses to start listening on. */
     listen: list<TcpAddress>
     /** Addresses to stop listening on. */
