@@ -43,20 +43,30 @@ private:
     int descriptor_ = -1;
 };
 
+bool same_time(const timespec& left, const timespec& right) {
+    return left.tv_sec == right.tv_sec && left.tv_nsec == right.tv_nsec;
+}
+
+// Whether a file's modification time is the same in two looks. A write or a cut changes it,
+// but not within one tick of the file's clock. A change of the permissions alone does not.
+bool same_modification(const struct stat& left, const struct stat& right) {
+#ifdef __APPLE__
+    return same_time(left.st_mtimespec, right.st_mtimespec);
+#else
+    return same_time(left.st_mtim, right.st_mtim);
+#endif
+}
+
 // Whether a file's size, modification time and status-change time are the same in two looks.
 // A write changes the times, also where the file is cut to its old size afterwards, but not
 // within one tick of the file's clock. A change of the permissions alone shows too.
 bool untouched(const struct stat& left, const struct stat& right) {
-    const auto same = [](const timespec& one, const timespec& other) {
-        return one.tv_sec == other.tv_sec && one.tv_nsec == other.tv_nsec;
-    };
 #ifdef __APPLE__
-    return left.st_size == right.st_size && same(left.st_mtimespec, right.st_mtimespec) &&
-           same(left.st_ctimespec, right.st_ctimespec);
+    const bool same_status = same_time(left.st_ctimespec, right.st_ctimespec);
 #else
-    return left.st_size == right.st_size && same(left.st_mtim, right.st_mtim) &&
-           same(left.st_ctim, right.st_ctim);
+    const bool same_status = same_time(left.st_ctim, right.st_ctim);
 #endif
+    return left.st_size == right.st_size && same_modification(left, right) && same_status;
 }
 
 // A file that is open keeps its number, so no other file has it meanwhile.
@@ -93,7 +103,9 @@ struct FileReader::Run {
     File next_file;                // replacement held open while draining `file`
     std::uint64_t most = 0;        // the largest size that the system has told of `file`
     std::uint64_t offset = 0;      // how far `file` has been read
-    std::optional<struct stat> once;  // of a file that is read once, as it was opened
+    struct stat start{};           // of `file`, as it was opened or last rewound
+    std::string tail;              // the last bytes read of a file that is followed
+    bool cut_off = false;          // a file that is read once ended before all was read
     std::uint64_t line_count = 0;  // the complete lines of `file` so far
 
     // Each step below gives false where the reader is done: it has failed, and has said
@@ -167,12 +179,15 @@ struct FileReader::Run {
     void begin(File&& next, const struct stat& found) {
         file = std::move(next);
         most = static_cast<std::uint64_t>(found.st_size);
+        start = found;
         restart();
         event(FileEvent::opened);
     }
 
     void restart() {
         lines.reset();
+        tail.clear();
+        cut_off = false;
         offset = 0;
         line_count = 0;
     }
@@ -204,6 +219,28 @@ struct FileReader::Run {
         return fail(system_failure("std.file.read", "cannot read " + options.file_name, error));
     }
 
+    static constexpr std::size_t tail_size = 256;
+
+    void keep_tail(std::string_view bytes) {
+        tail.append(bytes.substr(bytes.size() - std::min(bytes.size(), tail_size)));
+        if (tail.size() > tail_size) tail.erase(0, tail.size() - tail_size);
+    }
+
+    // Whether the last bytes read are still where they were. Nothing where a read fails.
+    std::optional<bool> tail_is_there() const {
+        std::string found(tail.size(), '\0');
+        std::size_t have = 0;
+        while (have < found.size()) {
+            const auto count = ::pread(file.descriptor(), found.data() + have, found.size() - have,
+                                       static_cast<off_t>(offset - found.size() + have));
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0) return std::nullopt;
+            if (count == 0) return false;
+            have += static_cast<std::size_t>(count);
+        }
+        return found == tail;
+    }
+
     enum class Size { unchanged, rewound, failed };
 
     Size check_size(const struct stat& now, Opened* pending = nullptr) {
@@ -217,11 +254,17 @@ struct FileReader::Run {
             return Size::failed;
         };
         if (options.on_short) options.on_short(file.descriptor());
-        if (fell) return rewind(size);  // the cut was seen, whatever was written since
+        if (fell) return rewind(now);  // the cut was seen, whatever was written since
         // Some filesystems report a size that is no count of bytes, such as zero in /proc and
         // in some of FUSE. Such a size does not fall. There the last byte read is still there,
         // and the size is too small before and after that look. Where a file was cut and has
         // grown again past it, the size has grown too, so a later append does not hide the cut.
+        // It may be cut once more before the second look. Then its modification time is new,
+        // and other text is where the last bytes were. Each alone is no sign of a cut: a file
+        // of /proc can have new text at each read, and one that tells no size can grow. Only
+        // the modification time counts, not the status-change time: a metadata change such as
+        // chmod must not restart a generated file, at the cost of missing a rewrite that
+        // restores the old modification time (STDFILE-6).
         char byte;
         ssize_t count;
         do {
@@ -234,16 +277,21 @@ struct FileReader::Run {
             // This look counts as the first does: a size that fell since is a cut.
             const auto later = static_cast<std::uint64_t>(after.st_size);
             if (later < offset && later >= most) {
-                most = later;
-                return Size::unchanged;
+                const auto same = same_modification(start, after) ? true : tail_is_there();
+                if (!same) return failed(errno);
+                if (*same) {
+                    most = later;
+                    return Size::unchanged;
+                }
             }
-            return rewind(later);
+            return rewind(after);
         }
-        return rewind(size);
+        return rewind(now);
     }
 
-    Size rewind(std::uint64_t size) {
-        most = size;
+    Size rewind(const struct stat& now) {
+        most = static_cast<std::uint64_t>(now.st_size);
+        start = now;
         restart();
         event(FileEvent::rewound);
         return Size::rewound;
@@ -254,11 +302,13 @@ struct FileReader::Run {
     // One that is read once ends at the size it had when it was opened: one that grows
     // faster than it is read would have no end (STDFILE-3). Bytes past that size count only
     // where the size is no count of them, such as zero in /proc and in some of FUSE: after
-    // each such read the file still has to look untouched. So a writer whose change shows ends
-    // the read.
+    // each such read the file still has to look untouched. Up to that size, a file that is now
+    // smaller than it was has been cut, and what was read may have been added since. So a
+    // writer whose change shows ends the read, and the bytes of that read are dropped.
     bool read_to_end() {
         while (!stopped()) {
-            const auto end = once ? static_cast<std::uint64_t>(once->st_size) : 0;
+            const bool once = !options.follow;
+            const auto end = static_cast<std::uint64_t>(start.st_size);
             const bool past = once && offset >= end;
             std::size_t wanted = buffer.size();
             if (once && !past) {
@@ -270,21 +320,23 @@ struct FileReader::Run {
                 if (errno == EINTR) continue;
                 return read_failed(errno);
             }
-            if (count > 0 && past) {
-                struct stat now{};
-                if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
-                if (!untouched(*once, now)) {
-                    event(FileEvent::end);
-                    return !stopped();
-                }
+            // Looked at here, and minded once the lines are given (STDFILE-8): a write that
+            // comes meanwhile may hide that the file was cut.
+            struct stat now{};
+            int error = 0;
+            if ((count > 0 || !past) && ::fstat(file.descriptor(), &now) != 0) error = errno;
+            // Bytes past the size of the opening count only after a look.
+            if (error != 0 && (count == 0 || past)) return read_failed(error);
+            if (once && error == 0 && (count > 0 || !past) &&
+                (past ? !untouched(start, now) : now.st_size < start.st_size)) {
+                cut_off = true;
+                event(FileEvent::end);
+                return !stopped();
             }
             if (count > 0) {
                 offset += static_cast<std::uint64_t>(count);
-                // Looked at here, and minded once the lines are given (STDFILE-8): a write
-                // that comes meanwhile may hide that the file was cut.
-                struct stat now{};
-                const int error = options.follow && ::fstat(file.descriptor(), &now) != 0 ? errno : 0;
                 const std::string_view bytes(buffer.data(), static_cast<std::size_t>(count));
+                if (options.follow) keep_tail(bytes);
                 if (!check(lines.feed(bytes, [this](std::string&& text) { give(std::move(text)); })))
                     return false;
                 if (stopped()) return false;
@@ -293,8 +345,6 @@ struct FileReader::Run {
                 continue;
             }
             if (options.follow) {
-                struct stat now{};
-                if (::fstat(file.descriptor(), &now) != 0) return read_failed(errno);
                 const auto size = check_size(now);
                 if (size == Size::failed) return false;
                 if (size == Size::rewound) continue;
@@ -348,8 +398,6 @@ struct FileReader::Run {
             if (first.error) return fail(*first.error);
             if (first.file) {
                 if (stopped()) return false;
-                once.reset();
-                if (!options.follow) once = first.found;
                 begin(std::move(first.file), first.found);
                 if (stopped()) return false;
                 output.status(FileStatus::connected);
@@ -366,6 +414,13 @@ struct FileReader::Run {
 
     void read_once() {
         if (!read_to_end()) return;
+        // Text with no LF is a last line where the file ends. Where the read was cut off it
+        // may be a part of one, and is dropped. At the size of the opening it is the last
+        // line that the file had then, unless that size divides a character: then it was no
+        // count of the bytes.
+        if (cut_off && (offset != static_cast<std::uint64_t>(start.st_size) || lines.divided())) {
+            lines.reset();
+        }
         if (!check(lines.finish([this](std::string&& text) { give(std::move(text)); }))) return;
         close();
         if (stopped()) return;
