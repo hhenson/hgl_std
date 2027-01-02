@@ -68,7 +68,6 @@ TcpAddress_hgl address_of(::hgl_std::TcpAddress&& address) { return {::std::move
 {
     ::hgl_std::TcpCommands said;
     said.attempt = given.attempt_hgl;
-    said.taken.assign(given.taken_hgl.begin(), given.taken_hgl.end());
     for (const auto& on : given.listen_hgl) said.listen.push_back(address_of(on));
     for (const auto& on : given.unlisten_hgl) said.unlisten.push_back(address_of(on));
     for (const auto& each : given.connect_hgl)

@@ -213,7 +213,7 @@ export channel tcp_channel(send: atomic<TcpCommands>) -> dict<i64, TcpEvent>
   2. Its pieces follow in order, then the end or the error. When it is over, its key is removed, by an arrival of its own behind its last event.
   3. Where a stream fails or is over while its `pressure` is `true`, a `false` comes with that.
   4. An address that fails has a number of its own, with `not_listening` and the error, and then loses its key.
-  5. It ignores the number of a stream that is over, in every field of `TcpCommands` but `taken`.
+  5. It ignores the number of a stream that is over, in every field of `TcpCommands` but `taken` and `resume` (for its place among `max_connections`).
   6. Each batch of new listens has a fresh `attempt`. The channel returns it with each `accepted` or `not_listening`, even after a stop. The service drops failures and finishes unused connections from earlier attempts.
   7. One piece of a stream may come after the `pause` that names it, where it was handed over before. The service keeps it until the program resumes, with an end, an error or a removal that comes behind it. It says `resume` only once the program has that piece. Where a piece came in the cycle of the `pause` or after it, the stream counts against `max_connections` until `taken` or `resume` names it (STDSOCKET-28).
   8. A start after a stop in the same run gives `opened` for each `connect` that had none, with its key, and then the errors. A connection that had failed keeps its own error, and one that was not tried fails with `std.socket.connect`. Bytes that the socket had read and not given come before the error of their stream, by the same rules of pause and place. Those still with the system are lost.

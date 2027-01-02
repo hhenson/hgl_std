@@ -93,13 +93,14 @@ struct TcpSend {
     bool last = false;
 };
 
-// All of one cycle, done in this order. The numbers of streams that are over do nothing.
+// All of one cycle, done in this order. The numbers of streams that are over do nothing,
+// except in `taken` and `resume` (for their place among `max_connections`).
 struct TcpCommands {
     std::int64_t attempt = 0;
     // The program has had every piece of these, or will have none. A piece that was given after
     // the `pause` of its stream is kept by who sends these, and keeps its place among
-    // `max_connections` until then, or until the `resume` (STDSOCKET-28). The one field that
-    // counts for a stream that is over.
+    // `max_connections` until then, or until the `resume` (STDSOCKET-28). Together with
+    // `resume`, this still releases the place of a stream that is over.
     std::vector<std::int64_t> taken;
     std::vector<TcpAddress> listen;
     std::vector<TcpAddress> unlisten;

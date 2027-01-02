@@ -38,7 +38,7 @@ const fn list_of(name: str, given: set<i64>) -> str {
 
 export fn telling(commands: atomic<TcpCommands>) -> str {
     when modified(commands) {
-        var text = list_of("taken", commands.taken)
+        var text = ""
         for on in commands.listen { text = text + " listen:" + on.host }
         for on in commands.unlisten { text = text + " unlisten:" + on.host }
         for asked in commands.connect { text = text + " connect:" + asked.to.host }

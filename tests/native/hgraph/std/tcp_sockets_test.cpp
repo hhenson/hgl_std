@@ -2852,6 +2852,20 @@ void a_stream_that_breaks_counts_while_a_piece_is_out() {
     }
 }
 
+// Hold `give`, let `far` send `"a"` and be read into stream `number`, pause `number`,
+// then let `give` proceed so the piece arrives behind the pause.
+void pause_with_piece_on_its_way(Program& program, Far& far, std::int64_t number = 1) {
+    program.settle();
+    program.hold(true);
+    CHECK(far.send("a"));
+    program.wait_place(TcpPlace::read, number);
+    program.settle();
+    program.say(&TcpCommands::pause, number);
+    program.settle();
+    program.hold(false);
+    program.wait_bytes(number, 1);
+}
+
 // A piece that was on its way at the pause waits in `tcp_service`. Its stream counts until the
 // service says that the program has taken it, also over a restart (STDSOCKET-28).
 void a_stream_counts_while_the_service_keeps_a_piece() {
@@ -2863,15 +2877,7 @@ void a_stream_counts_while_the_service_keeps_a_piece() {
         program.start();
         program.listen();
         auto fars = come_in(program, 1);
-        program.settle();
-        program.hold(true);
-        CHECK(fars[0]->send("a"));
-        program.wait_place(TcpPlace::read, 1);
-        program.settle();
-        program.say(&TcpCommands::pause, 1);
-        program.settle();
-        program.hold(false);
-        program.wait_bytes(1, 1);
+        pause_with_piece_on_its_way(program, *fars[0]);
         if (restarts) {
             program.settle();
             program.stop();
@@ -2905,15 +2911,7 @@ void a_place_that_is_free_with_the_connect() {
     program.connect(peer.address());
     const auto far = peer.accept();
     program.wait_there(1);
-    program.settle();
-    program.hold(true);
-    CHECK(far->send("a"));
-    program.wait_place(TcpPlace::read, 1);
-    program.settle();
-    program.say(&TcpCommands::pause, 1);
-    program.settle();
-    program.hold(false);
-    program.wait_bytes(1, 1);
+    pause_with_piece_on_its_way(program, *far);
     far->reset();
     program.wait_over(1);
     TcpCommands again;
@@ -2924,6 +2922,59 @@ void a_place_that_is_free_with_the_connect() {
     CHECK(next->send("b"));
     program.wait_bytes(2, 1);
     CHECK((program.said(2) == Said{"opened", "ok b"}));
+}
+
+// A paused stream whose piece token is still held across a restart keeps its place in the new
+// run until both the token and `taken` (or `taken` first) resolve it (STDSOCKET-28).
+void a_restart_keeps_a_paused_claim_whose_token_is_out() {
+    for (const bool taken_before_token : {false, true}) {
+        Peer peer;
+        peer.listen();
+        TcpSocketsOptions options;
+        options.max_connections = 1;
+        Program program(options);
+        program.says_taken = false;
+        program.start();
+        program.connect(peer.address());
+        const auto far = peer.accept();
+        program.wait_there(1);
+        program.keep_tokens();
+        pause_with_piece_on_its_way(program, *far);
+        program.stop();
+        program.start();
+        program.wait_over(1);
+        CHECK((program.said(1) == Said{"opened", "ok a", "err std.socket.read", "over"}));
+        // Still holds the slot while the old token is out.
+        program.connect(peer.address());
+        program.wait_over(2);
+        CHECK((program.said(2) == Said{"opened", "err std.socket.connect", "over"}));
+        if (taken_before_token) {
+            program.say(&TcpCommands::taken, 1);
+            program.settle();
+            program.connect(peer.address());
+            const auto next = peer.accept();
+            CHECK(next->send("b"));
+            program.wait_bytes(3, 1);
+            CHECK((program.said(3) == Said{"opened", "ok b"}));
+            // Letting the old token go afterwards must not re-reserve stream 1.
+            program.let_tokens_go();
+            program.settle();
+        } else {
+            program.let_tokens_go();
+            program.settle();
+            // After token release it is kept until `taken`.
+            program.connect(peer.address());
+            program.wait_over(3);
+            CHECK((program.said(3) == Said{"opened", "err std.socket.connect", "over"}));
+            program.say(&TcpCommands::taken, 1);
+            program.settle();
+            program.connect(peer.address());
+            const auto next = peer.accept();
+            CHECK(next->send("b"));
+            program.wait_bytes(4, 1);
+            CHECK((program.said(4) == Said{"opened", "ok b"}));
+        }
+    }
 }
 
 // After the other side's end it is a failure to write (STDSOCKET-12).
@@ -3303,6 +3354,7 @@ public:
         if (news.piece) {
             line += " ";
             for (const auto& block : news.piece->blocks) line.append(block.buffer->data(), block.size);
+            if (news.piece->last) line += "|";
         }
         if (news.failure) line += " " + news.failure->code;
         if (news.not_listening) line += " not listening";
@@ -3635,7 +3687,7 @@ void piece_before_claim(bool sender_first) {
         } else {
             output.release_tokens();
         }
-        expected.push_back("1 a");
+        expected.push_back("1 a|");
         CHECK(output.wait_for(expected.size()) == expected);
         ::close(pair[1]);
     }
@@ -3868,70 +3920,96 @@ void a_restart_keeps_a_failure_behind_a_piece() {
     ::close(pair[1]);
 }
 
+// Sets up a scripted stream 1 whose first piece `"a"` has its token held, followed by an
+// optional second write that stays queued in the socket.
+struct QueuedBehindToken {
+    Script script;
+    int pair[2] = {-1, -1};
+    Signal first;
+    Signal second;
+    Holds output;
+    std::unique_ptr<ScriptedSockets> sockets;
+
+    QueuedBehindToken(std::string_view more, std::size_t max_piece = 262'144,
+                      std::function<void(TcpPlace)> extra_place = {},
+                      std::function<void(TcpSocketsOptions&)> customize = {}) {
+        local_pair(pair);
+        script.options.pending_socket = [this] { return pair[0]; };
+        script.options.max_piece = max_piece;
+        script.options.on_place = [this, extra = std::move(extra_place)](TcpPlace place) {
+            if (place.kind == TcpPlace::read) (first.within(0s) ? second : first).say();
+            if (extra) extra(place);
+        };
+        if (customize) customize(script.options);
+        sockets = std::make_unique<ScriptedSockets>(script.options, output);
+        sockets->start();
+        TcpCommands said;
+        said.connect.push_back({{}, {"127.0.0.1", 80}});
+        said.receive.push_back(1);
+        sockets->send(std::move(said));
+        need(::write(pair[1], "a", 1) == 1, "a piece");
+        output.wait_for(2);
+        first.wait();
+        if (!more.empty()) {
+            need(::write(pair[1], more.data(), more.size()) == static_cast<ssize_t>(more.size()),
+                 "bytes that wait");
+            second.wait();
+        }
+    }
+    ~QueuedBehindToken() {
+        sockets.reset();
+        if (pair[1] >= 0) ::close(pair[1]);
+    }
+};
+
 // Bytes that the socket has read come before the failure, also over a restart (STDSOCKET-12).
 // A stream that is paused keeps them until its resume, whenever that is said.
 void a_restart_keeps_the_bytes_before_a_failure() {
     enum { before_the_stop, with_the_stop, after_the_stop, after_the_start, never_paused };
     for (const auto resumed : {before_the_stop, with_the_stop, after_the_stop, after_the_start, never_paused}) {
         for (const bool fails : {true, false}) {
-            Script script;
-            int pair[2];
-            local_pair(pair);
-            script.options.pending_socket = [&] { return pair[0]; };
-            script.options.max_piece = 2;
-            Signal first, second, failed;
-            script.options.on_place = [&](TcpPlace place) {
-                if (place.kind == TcpPlace::read) (first.within(0s) ? second : first).say();
-                if (place.kind == TcpPlace::released) failed.say();
-            };
+            Signal failed;
             WaitAtPoll gate, next_gate;
-            gate.install(script.options);
-            next_gate.install(script.options);
-            Holds output;
-            ScriptedSockets sockets(script.options, output);
-            sockets.start();
-            TcpCommands said;
-            said.connect.push_back({{}, {"127.0.0.1", 80}});
-            said.receive.push_back(1);
-            sockets.send(std::move(said));
-            // Its token stays out, so what is read behind it is not given.
-            need(::write(pair[1], "a", 1) == 1, "a piece before the failure");
-            output.wait_for(2);
-            first.wait();
-            need(::write(pair[1], "bcd", 3) == 3, "bytes that wait");
-            second.wait();
+            QueuedBehindToken q(
+                "bcd", 2,
+                [&](TcpPlace place) {
+                    if (place.kind == TcpPlace::released) failed.say();
+                },
+                [&](TcpSocketsOptions& options) {
+                    gate.install(options);
+                    next_gate.install(options);
+                });
             TcpCommands pause;
             if (resumed != never_paused) pause.pause.push_back(1);
             if (fails) {
                 pause.send.push_back({1, data_of(""), true});
                 pause.send.push_back({1, data_of("x"), false});
             }
-            sockets.send(std::move(pause));
+            q.sockets->send(std::move(pause));
             if (fails) failed.wait();  // else the stop could come before the sends are done
             TcpCommands resume;
             resume.resume.push_back(1);
-            if (resumed == before_the_stop) sockets.send(resume);
-            gate.hold(sockets);
-            if (resumed == with_the_stop) sockets.send(resume);
-            sockets.stop();
+            if (resumed == before_the_stop) q.sockets->send(resume);
+            gate.hold(*q.sockets);
+            if (resumed == with_the_stop) q.sockets->send(resume);
+            q.sockets->stop();
             gate.release();
-            if (resumed == after_the_stop) sockets.send(resume);
-            sockets.start();
+            if (resumed == after_the_stop) q.sockets->send(resume);
+            q.sockets->start();
             if (resumed == after_the_start) {
-                next_gate.hold(sockets);
-                CHECK((output.wait_for(2) == Said{"1 opened", "1 a"}));
+                next_gate.hold(*q.sockets);
+                CHECK((q.output.wait_for(2) == Said{"1 opened", "1 a"}));
                 next_gate.release();
-                sockets.send(resume);
+                q.sockets->send(resume);
             }
             // What comes behind a piece waits for its token.
             for (const std::size_t given : {3, 4}) {
-                output.wait_for(given);
-                output.release_tokens();
+                q.output.wait_for(given);
+                q.output.release_tokens();
             }
-            const Said all = output.wait_for(6);
+            const Said all = q.output.wait_for(6);
             CHECK((all == Said{"1 opened", "1 a", "1 bc", "1 d",
                                fails ? "1 std.socket.write" : "1 std.socket.read", "1 over"}));
-            ::close(pair[1]);
         }
     }
 }
@@ -3940,39 +4018,157 @@ void a_restart_keeps_the_bytes_before_a_failure() {
 // stream: what waited goes then, and the next start does not wait for anybody.
 void a_restart_drops_what_nobody_takes() {
     for (const auto what : {&TcpCommands::leave, &TcpCommands::finish, &TcpCommands::close}) {
-        Script script;
-        int pair[2];
-        local_pair(pair);
-        script.options.pending_socket = [&] { return pair[0]; };
-        Signal first, second;
-        script.options.on_place = [&](TcpPlace place) {
-            if (place.kind == TcpPlace::read) (first.within(0s) ? second : first).say();
-        };
-        Holds output;
-        ScriptedSockets sockets(script.options, output);
-        sockets.start();
-        TcpCommands said;
-        said.connect.push_back({{}, {"127.0.0.1", 80}});
-        said.receive.push_back(1);
-        sockets.send(std::move(said));
-        need(::write(pair[1], "a", 1) == 1, "a piece");
-        output.wait_for(2);
-        first.wait();
-        need(::write(pair[1], "b", 1) == 1, "bytes that wait");
-        second.wait();
+        QueuedBehindToken q("b");
         TcpCommands pause;
         pause.pause.push_back(1);
-        sockets.send(std::move(pause));
-        sockets.stop();
-        sockets.start();
-        sockets.stop();
+        q.sockets->send(std::move(pause));
+        q.sockets->stop();
+        q.sockets->start();
+        q.sockets->stop();
         TcpCommands left;
         (left.*what).push_back(1);
-        sockets.send(std::move(left));
-        sockets.start();
-        CHECK((output.wait_for(4) == Said{"1 opened", "1 a", "1 std.socket.read", "1 over"}));
-        ::close(pair[1]);
+        q.sockets->send(std::move(left));
+        q.sockets->start();
+        CHECK((q.output.wait_for(4) == Said{"1 opened", "1 a", "1 std.socket.read", "1 over"}));
     }
+}
+
+// An observed EOF (behind buffered bytes or alone) is preserved across a restart and emitted
+// before the subsequent write failure (STDSOCKET-9/12).
+void a_restart_keeps_an_observed_end_before_failure() {
+    for (const bool with_bytes : {true, false}) {
+        WaitAtPoll gate;
+        QueuedBehindToken q(
+            with_bytes ? "bcd" : "", 2, {},
+            [&](TcpSocketsOptions& options) { gate.install(options); });
+        need(::shutdown(q.pair[1], SHUT_WR) == 0, "shutdown");
+        // Wait until the socket has polled and observed EOF (`recv == 0`).
+        gate.hold(*q.sockets);
+        q.sockets->stop();
+        gate.release();
+        q.sockets->start();
+        if (with_bytes) {
+            for (const std::size_t given : {3, 4}) {
+                q.output.wait_for(given);
+                q.output.release_tokens();
+            }
+            CHECK((q.output.wait_for(6) ==
+                   Said{"1 opened", "1 a", "1 bc", "1 d|", "1 std.socket.write", "1 over"}));
+        } else {
+            CHECK((q.output.wait_for(5) ==
+                   Said{"1 opened", "1 a", "1 |", "1 std.socket.write", "1 over"}));
+        }
+    }
+}
+
+// Repeated commands after `stop` fold per stream rather than queuing unbounded records.
+void commands_after_stop_fold_per_stream() {
+    QueuedBehindToken q("b");
+    TcpCommands pause;
+    pause.pause.push_back(1);
+    q.sockets->send(std::move(pause));
+    q.sockets->stop();
+    Repeated::Counts counts;
+    for (int i = 0; i < 500; ++i) {
+        TcpCommands c;
+        c.send.push_back({1, TcpData::share(Repeated{16, counts}), false});
+        c.pause.push_back(1);
+        q.sockets->send(std::move(c));
+        TcpCommands r;
+        r.resume.push_back(1);
+        q.sockets->send(std::move(r));
+    }
+    CHECK(counts.probes == 0 && counts.ranges == 0 && counts.views == 0);
+    q.sockets->start();
+    q.output.wait_for(3);
+    q.output.release_tokens();
+    CHECK((q.output.wait_for(5) == Said{"1 opened", "1 a", "1 b", "1 std.socket.read", "1 over"}));
+}
+
+// A normal last piece with bytes also holds the stream's place while paused, even if the socket
+// releases and ends the connection before the piece's token is let go (STDSOCKET-28).
+void an_orderly_end_counts_while_paused_piece_waits() {
+    Script script;
+    int pairs[2][2];
+    for (auto& pair : pairs) local_pair(pair);
+    int next_pair = 0;
+    script.options.pending_socket = [&] { return pairs[next_pair++][0]; };
+    script.options.max_connections = 1;
+    {
+        Program program(script.options);
+        program.says_taken = false;
+        program.start();
+        program.connect({"127.0.0.1", 80});
+        program.wait_there(1);
+        program.send(1, "", true);
+        char byte = 0;
+        CHECK(::recv(pairs[0][1], &byte, 1, 0) == 0);
+        program.say(&TcpCommands::pause, 1);
+        program.settle();
+        need(::write(pairs[0][1], "a", 1) == 1, "last bytes");
+        need(::shutdown(pairs[0][1], SHUT_WR) == 0, "last end");
+        program.hold(true);
+        program.say(&TcpCommands::resume, 1);
+        // Claiming the last piece releases and ends the stream while `give` is still blocked.
+        program.wait_place(TcpPlace::released, 1);
+        program.settle();
+        program.say(&TcpCommands::pause, 1);
+        program.settle();
+        program.hold(false);
+        program.wait_over(1);
+        CHECK((program.said(1) == Said{"opened", "ok a", "end", "over"}));
+        program.connect({"127.0.0.1", 80});
+        program.wait_over(2);
+        CHECK((program.said(2) == Said{"opened", "err std.socket.connect", "over"}));
+        program.say(&TcpCommands::taken, 1);
+        program.settle();
+        program.connect({"127.0.0.1", 80});
+        program.wait_there(3);
+        need(::write(pairs[1][1], "b", 1) == 1, "next stream");
+        program.wait_bytes(3, 1);
+        CHECK((program.said(3) == Said{"opened", "ok b"}));
+    }
+    for (auto& pair : pairs) ::close(pair[1]);
+}
+
+// Buffered bytes read before a failure are kept across restart even when the stream's `opened`
+// has not yet been claimed by the sender (STDSOCKET-12/29).
+void a_restart_keeps_bytes_before_an_unclaimed_open() {
+    Peer peer;
+    peer.listen();
+    Signal released;
+    TcpSocketsOptions options;
+    options.on_place = [&](TcpPlace place) {
+        if (place.kind == TcpPlace::released && place.number == 2) released.say();
+    };
+    Holds output;
+    output.hold(1);
+    ScriptedSockets sockets(options, output);
+    sockets.start();
+    TcpCommands first;
+    first.connect.push_back({{}, {"127.0.0.1", 0}});
+    sockets.send(std::move(first));
+    output.wait_for(1);  // sender is blocked inside `give` for stream 1's `opened`
+    TcpCommands second;
+    second.connect.push_back({{}, peer.address()});
+    sockets.send(std::move(second));
+    const auto far = peer.accept();
+    CHECK(far->send("bc"));
+    far->reset();
+    CHECK(released.within(5s));
+    sockets.stop();
+    output.hold(0);
+    sockets.start();
+    // Stream 2's opening is replayed; once subscribed, its buffered bytes precede the error.
+    output.wait_for(4);  // 1 opened, 2 opened, 1 std.socket.connect, 1 over
+    TcpCommands receive;
+    receive.receive.push_back(2);
+    sockets.send(std::move(receive));
+    output.wait_for(5);
+    output.release_tokens();
+    const Said all = output.wait_for(7);
+    CHECK((all == Said{"1 opened", "2 opened", "1 std.socket.connect", "1 over",
+                       "2 bc", "2 std.socket.read", "2 over"}));
 }
 
 // After a stop no more is given than the call that is under way, and the next start tells the
@@ -4613,6 +4809,9 @@ const Test units[] = {
     TEST(a_restart_keeps_a_failure_behind_a_piece),
     TEST(a_restart_keeps_the_bytes_before_a_failure),
     TEST(a_restart_drops_what_nobody_takes),
+    TEST(a_restart_keeps_an_observed_end_before_failure),
+    TEST(commands_after_stop_fold_per_stream),
+    TEST(an_orderly_end_counts_while_paused_piece_waits),
     TEST(unlisten_before_offer),
     TEST(connections_that_are_refused),
     TEST(a_search_deadline),
@@ -4703,6 +4902,8 @@ const Test live[] = {
     TEST(a_stream_that_breaks_counts_while_a_piece_is_out),
     TEST(a_stream_counts_while_the_service_keeps_a_piece),
     TEST(a_place_that_is_free_with_the_connect),
+    TEST(a_restart_keeps_a_paused_claim_whose_token_is_out),
+    TEST(a_restart_keeps_bytes_before_an_unclaimed_open),
     TEST(a_write_after_the_other_side_has_gone),
     TEST(bytes_before_a_failure),
     TEST(more_bytes_before_a_failure_than_may_be_read),
