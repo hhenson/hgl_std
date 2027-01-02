@@ -88,7 +88,8 @@ One line of `fields`, without a line end.
 
 A field is quoted where it holds the separator, the quote, a CR or an LF, and
 a quote inside it is written twice. `csv_fields` with the same settings gives
-the fields back.
+the fields back, except where there are none: that line is empty, and reads as
+one empty field.
 
 Options:
     - `separator`: The one character between two fields. Defaults to a comma.
