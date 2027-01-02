@@ -232,7 +232,10 @@ assert product_error(0.1, 10.0) == 5.551115123125783e-17
 - **STDMATH-32.** Proposed. `with_term` adds `term` to a sum held exactly as a list of parts, the
   smallest first, whose bits do not overlap (Shewchuk, 1997). The empty list is zero, and no part
   is zero. It is exact where the term and every sum along the way are below 1e300 in size. A NaN
-  or an infinity gives no usable parts. It is HGL over core's arithmetic and needs no native. The
+  or an infinity gives no usable parts. Adding the parts in order gives the nearest `f64` to the
+  sum, or its other neighbour where the last addition meets a tie that a smaller part should
+  decide: those of 2^53, 1 and 2^-60 give 2^53, and 2^53 + 2 is nearer. `with_term` with the
+  negated reading gives the parts of what it left out. It is HGL over core's arithmetic and needs no native. The
   library's own statistics hold their sums with it (STD-40): `ewm_mean`, `mean`, `variance`,
   `covariance` and `quantile`. Python's `math.fsum` holds such parts and gives only their total.
 
