@@ -1,10 +1,17 @@
 /** One graph over a feed of quotes, for a back-test and for a live run. */
 module std_tests.replay
 
-use std.file::{file_lines, file_reader, file_service}
+use std.collection::{mean}
+use std.file::{file_input, file_lines, file_reader, file_service}
+use std.math::{is_finite}
 use std.source::{timed}
 use std.testing::{tick_values}
 use std.text::{split}
+
+errors {
+    /** A line of the venue's file is not `BID,ASK`. */
+    "std_tests.replay.line",
+}
 
 /** What the venue bids and asks. */
 export struct Quote {
@@ -12,35 +19,59 @@ export struct Quote {
     ask: f64
 }
 
-/** The venue's quotes. The application chooses where they come from. */
-export feed quotes() -> atomic<Quote>
+/** The venue's quotes, or why there is none. The application chooses where they come from. */
+export feed quotes() -> result<Quote, error>
 
-/** The value of `quantity` at the middle of a quote. */
-fn worth(quote: atomic<Quote>, const quantity: f64) -> f64 {
-    when { return (quote.bid + quote.ask) / 2.0 * quantity }
+/** The value of `quantity` at the middle of a quote. A failure is given on. */
+fn worth(quote: result<Quote, error>, const quantity: f64) -> result<f64, error> {
+    when {
+        if is_err(quote) { return err(quote.error) }
+        # `mean` neither overflows on large prices nor loses the last digit of small ones.
+        return ok(mean([quote.value.bid, quote.value.ask]) * quantity)
+    }
 }
 
 /** The graph. It does not know which adaptor serves its quotes. */
-export fn exposure(const quantity: f64 = 100.0) -> f64 => worth(quotes(), quantity)
+export fn exposure(const quantity: f64 = 100.0) -> result<f64, error> => worth(quotes(), quantity)
+
+fn known(quote: atomic<Quote>) -> result<Quote, error> {
+    when { return ok(quote) }
+}
 
 /** The back-test's adaptor: quotes known before the run, each at its own time. */
 export adaptor quotes_replay{history: list<tuple<datetime, Quote>>} serves quotes {
-    quotes = timed<atomic<Quote>>(history)
+    quotes = known(timed<atomic<Quote>>(history))
 }
 
-const fn parsed(line: str) -> Quote {
+const fn price_of(text: str) -> result<f64, error> => convert<f64>(text, invalid: .error)
+
+/** The quote of a line `BID,ASK`, or an `err` for any other line. */
+const fn parsed(line: str) -> result<Quote, error> {
     let fields = split(line, ",")
-    return Quote(
-        bid: convert<f64>(fields[0], invalid: .fail),
-        ask: convert<f64>(fields[1], invalid: .fail),
-    )
+    if len(fields) != 2 {
+        return err(error(code: "std_tests.replay.line", message: "not BID,ASK: " + line))
+    }
+    let bid = price_of(fields[0])
+    let ask = price_of(fields[1])
+    if is_err(bid) || is_err(ask) {
+        return err(error(code: "std_tests.replay.line", message: "not BID,ASK: " + line))
+    }
+    if !is_finite(bid.value) || !is_finite(ask.value) {
+        return err(error(code: "std_tests.replay.line", message: "not BID,ASK: " + line))
+    }
+    return ok(Quote(bid: bid.value, ask: ask.value))
 }
 
-fn quote_of(line: result<str?, error>) -> atomic<Quote> {
-    when is_ok(line) && line.value != null { return parsed(line.value) }
+/** A failure to read the file is given on. Its end is no quote and no failure. */
+fn quote_of(line: result<str?, error>) -> result<Quote, error> {
+    when {
+        if is_err(line) { return err(line.error) }
+        let text = line.value
+        if text != null { return parsed(text) }
+    }
 }
 
-/** The live adaptor: a quote for each line, `BID,ASK`, that the venue's file gives. */
+/** The live adaptor: a quote or a failure for each line that the venue's file gives. */
 export adaptor quotes_live serves quotes {
     quotes = quote_of(file_lines())
 }
@@ -66,7 +97,43 @@ Rules:
 test a_backtest_plays_the_quotes_at_their_times {
     bind quotes_replay{history: january_5()}
     assert eval{start: @2026-01-05T08:00:00Z, length: 9h} exposure() ==
-        [0s: 10000.0, 2500ms: 10200.0, 8h59m59s: 10300.0]
+        [0s: ok(10000.0), 2500ms: ok(10200.0), 8h59m59s: ok(10300.0)]
+}
+
+const fn large_prices() -> list<tuple<datetime, Quote>> => [
+    (@2026-01-05T08:00:00Z, Quote(bid: 1e308, ask: 1e308)),
+]
+
+/**
+The middle of two prices is finite where their sum is not.
+
+Status:
+    proposed
+
+Rules:
+    STD-40
+*/
+test the_middle_of_large_prices_is_finite {
+    bind quotes_replay{history: large_prices()}
+    assert eval{start: @2026-01-05T08:00:00Z, length: 1s} exposure(quantity: 1.0) == [0s: ok(1e308)]
+}
+
+const fn smallest_prices() -> list<tuple<datetime, Quote>> => [
+    (@2026-01-05T08:00:00Z, Quote(bid: 5e-324, ask: 5e-324)),
+]
+
+/**
+The middle of two equal prices is that price, at the smallest number too.
+
+Status:
+    proposed
+
+Rules:
+    STD-40
+*/
+test the_middle_of_the_smallest_prices_is_kept {
+    bind quotes_replay{history: smallest_prices()}
+    assert eval{start: @2026-01-05T08:00:00Z, length: 1s} exposure(quantity: 1.0) == [0s: ok(5e-324)]
 }
 
 /**
@@ -85,6 +152,100 @@ test a_backtest_that_starts_late_fails {
     }
 }
 
+# HGL in the place of the native reader (STDFILE-13).
+fn written(const lines: list<result<str?, error>>) -> result<str?, error> {
+    for line in lines { yield 1ms: line }
+}
+
+adaptor scripted{lines: list<result<str?, error>>} serves file_input {
+    file_input = written(lines)
+}
+
+/** A word for each result, so that a failure is compared by its code. */
+fn word(worth: result<f64, error>) -> str {
+    when {
+        if is_ok(worth) { return "ok" }
+        let code = worth.error.code
+        return if code == null { "no code" } else { code }
+    }
+}
+
+fn outcomes() -> str => word(exposure())
+
+/**
+A file that cannot be read gives its failure, and an empty one nothing.
+
+Status:
+    proposed
+
+Rules:
+    STD-47, STD-58, STDFILE-3, STDFILE-8
+*/
+test a_missing_file_is_not_an_empty_one {
+    bind quotes_live
+    bind file_service
+    bind scripted{lines: [err(error(code: "std.file.open", message: "cannot open quotes.csv"))]}
+    assert eval outcomes() == [1.001ms: "std.file.open"]
+}
+
+/**
+An empty file is its end alone, which is no quote and no failure.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-3
+*/
+test an_empty_file_gives_nothing {
+    bind quotes_live
+    bind file_service
+    bind scripted{lines: [ok(null)]}
+    assert eval outcomes() == []
+}
+
+/**
+A line that is not `BID,ASK` is a failure, and the quote after it still arrives.
+
+Status:
+    proposed
+
+Rules:
+    STD-47, STD-58
+*/
+test a_line_that_is_no_quote_is_a_failure {
+    bind quotes_live
+    bind file_service
+    bind scripted{lines: [ok("99"), ok("99.0,x"), ok(",101.0"), ok("nan,101.0"), ok("99.0,101.0")]}
+    assert eval outcomes() == [
+        1.001ms: "std_tests.replay.line", 2.001ms: "std_tests.replay.line",
+        3.001ms: "std_tests.replay.line", 4.001ms: "std_tests.replay.line",
+        5.001ms: "ok",
+    ]
+}
+
+/**
+A quote takes any finite `f64` text that `convert` accepts, and rejects what is
+not a finite number as an `err`.
+
+Status:
+    proposed
+
+Rules:
+    STD-47
+*/
+test prices_take_finite_numbers {
+    for text in ["99", "101.5", "-0.25", "007", "1e3", "100000000000000000000000000000000", "1e308", "1e-300"] {
+        assert is_ok(parsed(text + "," + text))
+    }
+    let scaled = parsed("1e3,100000000000000000000000000000000")
+    assert is_ok(scaled) && scaled.value.bid == 1000.0 && scaled.value.ask == 1e32
+    for text in ["", "-", ".", "x", "1.2.3", "nan", "inf", "-inf", "1e500"] {
+        assert is_err(parsed(text + ",1.0"))
+        assert is_err(parsed("1.0," + text))
+    }
+}
+
 /**
 The run of the application `std_tests.replay_live`: the same graph over the
 native reader, in real time.
@@ -99,5 +260,22 @@ integration_test the_same_graph_runs_live {
     bind quotes_live
     bind file_service
     bind file_reader{file_name: "tests/data/quotes.csv"}
-    assert tick_values(run{length: 5s} exposure()) == [10000.0, 10200.0]
+    let expected: list<result<f64, error>> = [ok(10000.0), ok(10200.0)]
+    assert tick_values(run{length: 5s} exposure()) == expected
+}
+
+/**
+The native reader's failure to open its file reaches the graph's result.
+
+Status:
+    proposed
+
+Rules:
+    STDFILE-7, STDFILE-8
+*/
+integration_test a_missing_file_reaches_the_result {
+    bind quotes_live
+    bind file_service
+    bind file_reader{file_name: "tests/data/absent.txt"}
+    assert tick_values(run{length: 5s} outcomes()) == ["std.file.open"]
 }
