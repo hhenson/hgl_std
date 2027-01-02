@@ -37,6 +37,10 @@ public:
     // line is; a CR at its end stays, because no LF follows.
     LineError finish(const std::function<void(std::string&&)>& line);
 
+    // Whether the unfinished text is UTF-8 but for a character at its end that is right as
+    // far as it goes.
+    bool divided() const;
+
     // What the line of the last error holds, as UTF-8: around the first wrong byte for
     // `encoding`, and its start for `line_length`. Empty without an error.
     const std::string& excerpt() const { return excerpt_; }
@@ -180,6 +184,13 @@ inline LineError LineReader::finish(const std::function<void(std::string&&)>& li
     // No LF follows, so a CR at the end is part of the line and counts.
     if (unfinished_.size() > max_line_length_) return too_long({});
     return give(line);
+}
+
+inline bool LineReader::divided() const {
+    const auto valid = detail::valid_size(unfinished_);
+    bool divided = false;
+    if (valid < unfinished_.size()) detail::character_size(unfinished_, valid, &divided);
+    return divided;
 }
 
 inline void LineReader::reset() {
