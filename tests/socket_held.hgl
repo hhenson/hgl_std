@@ -322,8 +322,8 @@ test a_piece_beside_pressure_comes_behind_it {
 
 const OTHER: TcpAddress = TcpAddress(host: "other", port: 3)
 
-# Stream 1 sends a piece each step unless paused, while streams 2 and 3 alternate rising
-# pressure for four steps before clearing.
+# Stream 1 sends up to three pieces while unpaused, while streams 2 and 3 alternate rising
+# pressure for five steps before clearing.
 fn alternating_pressure(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
     inject out, scheduler
     state step: i64 = 0
@@ -340,9 +340,10 @@ fn alternating_pressure(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
     }
     when scheduled() {
         step += 1
-        if !paused && sent < 2 {
+        if !paused && sent < 3 {
             sent += 1
-            let piece: result<TcpPiece, error> = ok(TcpPiece(data: octets(if sent == 1 { "a" } else { "b" })))
+            let text = if sent == 1 { "a" } else if sent == 2 { "b" } else { "c" }
+            let piece: result<TcpPiece, error> = ok(TcpPiece(data: octets(text)))
             if step == 1 {
                 out = delta<dict<i64, TcpEvent>>(updated: {
                     1: delta<TcpEvent>(received: piece), 2: delta<TcpEvent>(pressure: true),
@@ -359,7 +360,12 @@ fn alternating_pressure(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
                 })
             } else if step == 4 {
                 out = delta<dict<i64, TcpEvent>>(updated: {
-                    1: delta<TcpEvent>(received: piece), 2: delta<TcpEvent>(pressure: false),
+                    1: delta<TcpEvent>(received: piece),
+                    2: delta<TcpEvent>(pressure: false), 3: delta<TcpEvent>(pressure: true),
+                })
+            } else if step == 5 {
+                out = delta<dict<i64, TcpEvent>>(updated: {
+                    1: delta<TcpEvent>(received: piece), 3: delta<TcpEvent>(pressure: false),
                 })
             } else {
                 out = delta<dict<i64, TcpEvent>>(updated: {1: delta<TcpEvent>(received: piece)})
@@ -376,10 +382,14 @@ fn alternating_pressure(commands: atomic<TcpCommands>) -> dict<i64, TcpEvent> {
                     2: delta<TcpEvent>(pressure: true), 3: delta<TcpEvent>(pressure: false),
                 })
             } else if step == 4 {
-                out = delta<dict<i64, TcpEvent>>(updated: {2: delta<TcpEvent>(pressure: false)})
+                out = delta<dict<i64, TcpEvent>>(updated: {
+                    2: delta<TcpEvent>(pressure: false), 3: delta<TcpEvent>(pressure: true),
+                })
+            } else if step == 5 {
+                out = delta<dict<i64, TcpEvent>>(updated: {3: delta<TcpEvent>(pressure: false)})
             }
         }
-        if step < 7 { schedule(scheduler, 1us) }
+        if step < 12 { schedule(scheduler, 1us) }
     }
 }
 
@@ -412,6 +422,6 @@ Rules:
 test a_piece_beside_repeated_pressure_pauses_its_stream {
     bind tcp_service
     bind repeated_pressure
-    assert eval under_alternating_pressure(first: [0us: HERE], second: [0us: THERE], third: [0us: OTHER]) ==
-        [500us: " connect:here connect:there connect:other  receive1  pause1 a b resume1"]
+    assert eval under_alternating_pressure(first: [0us: HERE], second: [1us: THERE], third: [2us: OTHER]) ==
+        [500us: " connect:here  connect:there receive1  connect:other  pause1 a b  resume1 c"]
 }
