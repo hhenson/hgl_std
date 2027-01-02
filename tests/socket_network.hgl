@@ -36,9 +36,9 @@ const fn list_of(name: str, given: set<i64>) -> str {
     return text
 }
 
-fn telling(commands: atomic<TcpCommands>) -> str {
+export fn telling(commands: atomic<TcpCommands>) -> str {
     when modified(commands) {
-        var text = ""
+        var text = list_of("taken", commands.taken)
         for on in commands.listen { text = text + " listen:" + on.host }
         for on in commands.unlisten { text = text + " unlisten:" + on.host }
         for asked in commands.connect { text = text + " connect:" + asked.to.host }
@@ -285,6 +285,34 @@ export fn whole(said: str) -> str {
     start { schedule(scheduler, 500us) }
     when modified(said) { all = if all == "" { said } else { all + " " + said } }
     when scheduled() { return all }
+}
+
+/** What a stream gives, while `hold` does not pause it. */
+export fn holding(stream: TcpStream, hold: bool) -> str {
+    tcp_pause(TcpPause(stream: stream, paused: hold))
+    return word(tcp_received(stream))
+}
+
+export fn first_of(words: dict<i64, str>) -> str {
+    when modified(words) { for key, one in delta_value(words).updated { return one } }
+}
+
+/** `stream`, at each tick of `tick`. */
+export fn at(stream: TcpStream, tick: signal) -> TcpStream {
+    when modified(tick) && valid(stream) { return stream }
+}
+
+/** A word for each tick, an equal one too. */
+export fn each_word(behind: bool) -> str {
+    when modified(behind) { return if behind { "behind" } else { "free" } }
+}
+
+/** What comes in one cycle, as one text. */
+export fn together(behind: bool, said: str) -> str {
+    when modified(behind, said) && valid([]) {
+        let first = if modified(behind) && valid(behind) { if behind { "behind" } else { "free" } } else { "" }
+        return first + (if modified(said) && valid(said) { said } else { "" })
+    }
 }
 
 # The handlers of spec/socket.md. They give a `bool`, because core's `map` by key takes no

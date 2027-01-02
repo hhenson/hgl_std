@@ -1,16 +1,11 @@
 module std_tests.socket_ending
 
 use std.socket::{TcpAddress, TcpOutput, TcpPause, TcpStream, tcp_close, tcp_connect, tcp_listen, tcp_pause, tcp_pressure, tcp_received, tcp_send, tcp_service}
-use std_tests.socket_network::{FAR, HERE, THERE, client, echo, memory_network, octets, told, whole, word}
+use std_tests.socket_network::{FAR, HERE, THERE, at, client, each_word, echo, memory_network, octets, together, told, whole, word}
 
 # How a stream ends, what a reader gets that comes late, and what happens in one cycle.
 
 # ---- Closing -------------------------------------------------------------------------
-
-/** `stream`, at each tick of `when_`. */
-fn at(stream: TcpStream, tick: signal) -> TcpStream {
-    when modified(tick) && valid(stream) { return stream }
-}
 
 fn closing(to: atomic<TcpAddress>, said: str, tick: signal) -> str {
     map(echo, tcp_listen(HERE).streams)
@@ -397,11 +392,6 @@ test a_reader_that_comes_with_the_end_of_a_silent_stream_gets_the_error {
         [500us: "y:!std.socket.closed"]
 }
 
-/** A word for each tick, an equal one too. */
-fn each_word(behind: bool) -> str {
-    when modified(behind) { return if behind { "behind" } else { "free" } }
-}
-
 fn presser(name: str, stream: TcpStream) -> str => each_word(tcp_pressure(stream))
 
 fn pressed_by(to: atomic<TcpAddress>, pressers: dict<str, str>, tick: signal) -> str {
@@ -464,14 +454,6 @@ fn deaf(stream: TcpStream) -> bool {
     tcp_pause(TcpPause(stream: stream, paused: true))
     tcp_received(stream)
     return true
-}
-
-/** What comes in one cycle, as one text. */
-fn together(behind: bool, said: str) -> str {
-    when modified(behind, said) && valid([]) {
-        let first = if modified(behind) && valid(behind) { if behind { "behind" } else { "free" } } else { "" }
-        return first + (if modified(said) && valid(said) { said } else { "" })
-    }
 }
 
 fn paused_when_behind(to: atomic<TcpAddress>, said: str) -> str {
