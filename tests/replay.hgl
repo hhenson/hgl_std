@@ -3,9 +3,10 @@ module std_tests.replay
 
 use std.collection::{mean}
 use std.file::{file_input, file_lines, file_reader, file_service}
+use std.math::{is_finite}
 use std.source::{timed}
 use std.testing::{tick_values}
-use std.text::{contains, split, starts_with}
+use std.text::{split}
 
 errors {
     /** A line of the venue's file is not `BID,ASK`. */
@@ -42,37 +43,23 @@ export adaptor quotes_replay{history: list<tuple<datetime, Quote>>} serves quote
     quotes = known(timed<atomic<Quote>>(history))
 }
 
-const fn all_digits(text: str) -> bool {
-    for i in 0..<len(text) {
-        if !contains("0123456789", text[i:i + 1]) { return false }
-    }
-    return len(text) > 0
-}
+const fn price_of(text: str) -> result<f64, error> => convert<f64>(text, invalid: .error)
 
-/** Whether `text` is a plain decimal, such as `-0.25`. At 32 characters it is finite. */
-const fn is_price(text: str) -> bool {
-    let size = if starts_with(text, "-") { text[1:len(text)] } else { text }
-    let pieces = split(size, ".")
-    if len(pieces) > 2 || len(text) > 32 { return false }
-    for piece in pieces {
-        if !all_digits(piece) { return false }
-    }
-    return true
-}
-
-/**
-The quote of a line `BID,ASK`, or an `err` for any other line. The fields are
-checked first, since `convert` would stop the run at a text that is no number.
-*/
+/** The quote of a line `BID,ASK`, or an `err` for any other line. */
 const fn parsed(line: str) -> result<Quote, error> {
     let fields = split(line, ",")
-    if len(fields) != 2 || !is_price(fields[0]) || !is_price(fields[1]) {
+    if len(fields) != 2 {
         return err(error(code: "std_tests.replay.line", message: "not BID,ASK: " + line))
     }
-    return ok(Quote(
-        bid: convert<f64>(fields[0], invalid: .fail),
-        ask: convert<f64>(fields[1], invalid: .fail),
-    ))
+    let bid = price_of(fields[0])
+    let ask = price_of(fields[1])
+    if is_err(bid) || is_err(ask) {
+        return err(error(code: "std_tests.replay.line", message: "not BID,ASK: " + line))
+    }
+    if !is_finite(bid.value) || !is_finite(ask.value) {
+        return err(error(code: "std_tests.replay.line", message: "not BID,ASK: " + line))
+    }
+    return ok(Quote(bid: bid.value, ask: ask.value))
 }
 
 /** A failure to read the file is given on. Its end is no quote and no failure. */
@@ -229,15 +216,17 @@ Rules:
 test a_line_that_is_no_quote_is_a_failure {
     bind quotes_live
     bind file_service
-    bind scripted{lines: [ok("99"), ok("99.0,x"), ok(",101.0"), ok("99.0,101.0")]}
+    bind scripted{lines: [ok("99"), ok("99.0,x"), ok(",101.0"), ok("nan,101.0"), ok("99.0,101.0")]}
     assert eval outcomes() == [
         1.001ms: "std_tests.replay.line", 2.001ms: "std_tests.replay.line",
-        3.001ms: "std_tests.replay.line", 4.001ms: "ok",
+        3.001ms: "std_tests.replay.line", 4.001ms: "std_tests.replay.line",
+        5.001ms: "ok",
     ]
 }
 
 /**
-A price is digits with at most one point between them, and may be negative.
+A quote takes any finite `f64` text that `convert` accepts, and rejects what is
+not a finite number as an `err`.
 
 Status:
     proposed
@@ -245,9 +234,16 @@ Status:
 Rules:
     STD-47
 */
-test prices_are_plain_decimals {
-    for text in ["99", "101.5", "-0.25", "007"] { assert is_ok(parsed(text + "," + text)) }
-    for text in ["", "-", ".", "1.", ".5", "1.2.3", "1e3", "nan", " 1", "+1"] { assert is_err(parsed(text + ",1.0")) }
+test prices_take_finite_numbers {
+    for text in ["99", "101.5", "-0.25", "007", "1e3", "100000000000000000000000000000000", "1e308", "1e-300"] {
+        assert is_ok(parsed(text + "," + text))
+    }
+    let scaled = parsed("1e3,100000000000000000000000000000000")
+    assert is_ok(scaled) && scaled.value.bid == 1000.0 && scaled.value.ask == 1e32
+    for text in ["", "-", ".", "x", "1.2.3", "nan", "inf", "-inf", "1e500"] {
+        assert is_err(parsed(text + ",1.0"))
+        assert is_err(parsed("1.0," + text))
+    }
 }
 
 /**
